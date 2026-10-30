@@ -1,0 +1,108 @@
+/* 7 Shared view parts ------------------------------------------------------ */
+
+.main { min-width: 0; min-height: 0; overflow: auto; container-type: inline-size; }
+.view { max-width: 1060px; padding: 30px 36px 48px; }
+.view-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px 24px; margin-bottom: 26px; }
+.title { display: flex; align-items: center; gap: 10px; }
+.title h1 { font-size: 28px; line-height: 1.12; letter-spacing: -0.03em; }
+h1:focus { outline: none; }
+.eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
+.head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.section { margin-top: 36px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
+.section-head h2, .h2 { display: flex; align-items: center; gap: 8px; font-size: 15.5px; letter-spacing: -0.01em; }
+.hint { font-size: 12.5px; color: var(--ink-3); }
+
+/* Small label over a value: the default way to show a fact. */
+.kv { display: grid; align-content: start; gap: 1px; min-width: 0; }
+.kv > span:first-child, .kv dt { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.kv b, .kv dd { margin: 0; font-weight: 500; }
+.facts { display: flex; flex-wrap: wrap; gap: 14px 36px; margin: 0; }
+.facts dd { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+
+.stats { display: flex; flex-wrap: wrap; gap: 18px 48px; margin: 0; }
+.stats dd { margin: 2px 0 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.stats dd small { font-size: 13px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; }
+
+.model {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 11px 4px 9px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 500; white-space: nowrap;
+}
+.tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.tag .icon { width: 13px; height: 13px; }
+.tag--owner { color: var(--you); font-weight: 500; }
+.you-pill {
+  display: inline-block; padding: 0 6px; border-radius: 999px;
+  background: var(--you); color: #fff;
+  font-size: 10px; font-weight: 600; line-height: 16px; letter-spacing: 0.02em; vertical-align: 1px;
+}
+.meter { position: relative; display: block; height: 5px; min-width: 48px; border-radius: 999px; background: rgba(14, 28, 33, 0.08); overflow: hidden; }
+.meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--c, var(--accent)); }
+.members-meter { display: grid; grid-template-columns: auto auto minmax(48px, 1fr); align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.members-meter .icon { color: var(--ink-3); }
+.members-meter b { font-weight: 500; }
+
+/* The thread motif: a three-strand braid in the loom's colour, drawn with a mask. */
+.braid {
+  position: absolute; left: 24px; right: 24px; top: -6px; height: 12px;
+  background: var(--c); pointer-events: none; opacity: 0.9;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.2'%3E%3Cpath d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.62' transform='translate(16 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.36' transform='translate(32 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 48px 12px repeat-x, linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  -webkit-mask-composite: source-in;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.2'%3E%3Cpath d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.62' transform='translate(16 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.36' transform='translate(32 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 48px 12px repeat-x, linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  mask-composite: intersect;
+}
+/* A plain thread for list rows. */
+.thread { width: 3px; align-self: stretch; border-radius: 3px; background: var(--c); flex: none; }
+
+.net-chip { display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 18px; color: var(--ink-2); background: var(--wash); white-space: nowrap; }
+.badge {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: var(--ink); color: #f4f8f8; font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--accent); background: rgba(11, 124, 118, 0.08); white-space: nowrap; }
+.pill-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 3px; border: 0; border-radius: 999px; background: var(--wash); font-size: 12px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.pill-btn:hover { color: var(--ink); background: rgba(14, 28, 33, 0.07); }
+
+/* Status of a machine in a loom. */
+.status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; flex: none; background: rgba(14, 28, 33, 0.22); }
+.status--serving::before { background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.14); }
+.status--covering::before { background: rgba(11, 124, 118, 0.55); }
+.status--downloading::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.status--paused::before, .status--standby::before, .status--waiting::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.status--offline { color: var(--ink-3); }
+.status-block { display: grid; gap: 3px; min-width: 0; }
+.status-block .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-block .meter { max-width: 120px; }
+
+/* Stacked segment bar: model split by layer, memory by loom. */
+.segs { display: flex; gap: 3px; }
+.segs__item { --seg: var(--c); flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.segs__bar { height: 12px; border-radius: 3px; background: var(--seg); }
+.segs__item:first-child .segs__bar { border-top-left-radius: 999px; border-bottom-left-radius: 999px; }
+.segs__item:last-child .segs__bar { border-top-right-radius: 999px; border-bottom-right-radius: 999px; }
+.segs__item.is-you { --seg: var(--you); }
+.segs__item.is-pending .segs__bar {
+  background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--seg) 60%, #fff) 0 4px, color-mix(in srgb, var(--seg) 22%, #fff) 4px 8px);
+}
+.segs__item.is-free .segs__bar { background: rgba(14, 28, 33, 0.06); }
+.segs__cap { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.segs__cap b { font-weight: 500; color: var(--ink); }
+.segs__item.is-you .segs__cap b { color: var(--you); }
+.segs-scale { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--ink-3); }
+
+/* Tables: hairlines between rows, no outer box. */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 11px 14px; vertical-align: middle; }
+th:first-child, td:first-child { padding-left: 0; }
+th:last-child, td:last-child { padding-right: 0; }
+thead th { font-size: 12px; font-weight: 500; color: var(--ink-3); padding-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody tr + tr > * { border-top: 1px solid var(--line); }
+tbody th { font-weight: 500; }
+
+.empty { padding: 36px 0; text-align: center; color: var(--ink-3); }
+.field-msg { min-height: 0; font-size: 12.5px; color: var(--bad); }
+.field-msg:empty { display: none; }

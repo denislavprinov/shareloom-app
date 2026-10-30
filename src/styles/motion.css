@@ -1,0 +1,7 @@
+/* 15 Motion -------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; }
+  .spin, .typing i { animation: none; }
+  .spinner { animation-duration: 1.6s; }
+}

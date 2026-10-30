@@ -1,0 +1,52 @@
+{
+  "rules": {
+    "acl": {
+      "$loomId": {
+        ".read": "auth != null && (!data.exists() || data.child('owner').val() === auth.uid || data.child('members').child(auth.uid).val() === true)",
+        ".write": "auth != null && !newData.exists() && (!data.exists() || data.child('owner').val() === auth.uid)",
+        "owner": {
+          ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && newData.exists() && newData.parent().child('members').child(newData.val()).val() === true))",
+          ".validate": "newData.isString()"
+        },
+        "members": {
+          "$uid": {
+            ".write": "auth != null && (newData.parent().parent().child('owner').val() === auth.uid || data.parent().parent().child('owner').val() === auth.uid || (auth.uid === $uid && !newData.exists()))",
+            ".validate": "newData.val() === true"
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    },
+    "presence": {
+      "$loomId": {
+        ".read": "auth != null && (root.child('acl').child($loomId).child('owner').val() === auth.uid || root.child('acl').child($loomId).child('members').child(auth.uid).val() === true)",
+        "$machineId": {
+          ".write": "auth != null && (newData.exists() ? (root.child('acl').child($loomId).child('members').child(auth.uid).val() === true && newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid)) : (!data.exists() || data.child('uid').val() === auth.uid || root.child('acl').child($loomId).child('owner').val() === auth.uid))",
+          ".validate": "newData.hasChildren(['uid', 'state', 'load', 'givenMemoryGB', 'lastSeen'])",
+          "uid": { ".validate": "newData.isString()" },
+          "state": { ".validate": "newData.isString() && newData.val().matches(/^(serving|loading|downloading|paused|idle)$/)" },
+          "load": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1" },
+          "givenMemoryGB": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+          "layers": {
+            ".validate": "newData.hasChildren(['0', '1'])",
+            "0": { ".validate": "newData.isNumber()" }, "1": { ".validate": "newData.isNumber()" }, "$other": { ".validate": false }
+          },
+          "nodeAddr": { ".validate": "newData.isString() && newData.val().length <= 1024" },
+          "lastSeen": { ".validate": "newData.isNumber() && newData.val() <= now" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    "head": {
+      "$loomId": {
+        ".read": "auth != null && root.child('acl').child($loomId).child('members').child(auth.uid).val() === true",
+        ".write": "auth != null && (newData.exists() ? (root.child('acl').child($loomId).child('members').child(auth.uid).val() === true && newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid || !root.child('presence').child($loomId).child(data.child('machineId').val()).exists())) : (!data.exists() || data.child('uid').val() === auth.uid || root.child('acl').child($loomId).child('owner').val() === auth.uid || (root.child('acl').child($loomId).child('members').child(auth.uid).val() === true && !root.child('presence').child($loomId).child(data.child('machineId').val()).exists())))",
+        ".validate": "newData.hasChildren(['machineId', 'uid', 'since']) && root.child('presence').child($loomId).child(newData.child('machineId').val()).child('uid').val() === auth.uid",
+        "machineId": { ".validate": "newData.isString()" },
+        "uid": { ".validate": "newData.isString()" },
+        "since": { ".validate": "newData.isNumber() && newData.val() <= now" },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}

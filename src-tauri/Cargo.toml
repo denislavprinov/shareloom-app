@@ -1,0 +1,41 @@
+[package]
+name = "shareloom-app"
+version = "0.1.0"
+description = "Shareloom desktop app"
+authors = ["you"]
+license = ""
+repository = ""
+edition = "2024"
+rust-version = "1.99"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "shareloom_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.3", features = [] }
+
+[dependencies]
+serde_json = "=1.0.154"
+serde = { version = "=1.0.229", features = ["derive"] }
+log = "=0.4.34"
+tauri = { version = "=2.12.4", features = ["tray-icon"] }
+tauri-plugin-log = "=2.10.1"
+tauri-plugin-opener = "=2.7.2"
+tauri-plugin-single-instance = "=2.5.4"
+iroh-base = { version = "=1.3.0", features = ["key"] }
+uuid = { version = "=1.28.0", features = ["v4"] }
+getrandom = "=0.4.3"
+base64 = "=0.23.1"
+reqwest = { version = "=0.13.5", features = ["json", "form"] }
+url = "=2.5.8"
+sha2 = "=0.11.1"
+thiserror = "=2.0.21"
+tokio = { version = "=1.53.3", features = ["net", "time", "sync", "io-util", "macros", "rt"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+tauri = { version = "=2.12.4", features = ["tray-icon", "test"] }
+tokio = { version = "=1.53.3", features = ["test-util"] }

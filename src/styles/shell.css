@@ -1,0 +1,78 @@
+/* The window body: sidebar and main area. The OS window replaces the mockup's .window, .titlebar
+   and .page (mockup section 5). */
+.shell { height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+
+/* 6 Sidebar --------------------------------------------------------------- */
+
+.sidebar {
+  display: flex; flex-direction: column; gap: 26px; min-height: 0;
+  padding: 20px 14px 14px;
+  border-right: 1px solid var(--line);
+}
+.logo { font: 300 25px/1 var(--font-logo); letter-spacing: -0.01em; color: var(--ink); padding: 2px 10px 0; }
+.nav { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.nav a {
+  display: flex; align-items: center; gap: 11px;
+  height: 40px; padding: 0 12px; border-radius: 12px;
+  color: var(--ink-2); font-size: 13.5px; font-weight: 500; text-decoration: none; white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s;
+}
+.nav a:hover { background: var(--wash); color: var(--ink); }
+.nav a[aria-current] {
+  color: var(--ink);
+  background: linear-gradient(180deg, #fff, rgba(255, 255, 255, 0.78));
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(14, 28, 33, 0.06), 0 1px 2px rgba(18, 44, 54, 0.08), 0 6px 16px -6px rgba(18, 44, 54, 0.26);
+}
+.nav .icon { color: var(--ink-3); flex: none; }
+.nav a[aria-current] .icon { color: var(--accent); }
+.nav__badge { margin-left: 6px; }
+.nav__count { margin-left: auto; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.sidebar__foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+.account-wrap { position: relative; }
+.account {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 16px;
+  border: 0; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+}
+/* The account menu: a disclosure panel above the chip (below it in a top bar, section 14). */
+.account-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; display: grid; padding: 6px; border-radius: 16px; }
+.account-menu button {
+  height: 36px; padding: 0 12px; border: 0; border-radius: 11px; background: transparent; cursor: pointer;
+  text-align: left; font-size: 13.5px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s;
+}
+.account-menu button:hover { background: var(--wash); color: var(--ink); }
+.avatar {
+  width: 32px; height: 32px; border-radius: 50%; flex: none;
+  display: grid; place-items: center;
+  background: var(--you); color: #fff; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+}
+.account__text { min-width: 0; display: grid; line-height: 1.3; }
+.account__text b { font-size: 13px; font-weight: 500; }
+.account__text span { font-size: 11.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.machine-line { display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
+.machine-line:hover { color: var(--ink); }
+.online { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.15); }
+.online.is-offline { background: var(--ink-3); box-shadow: none; }
+
+/* 14 Narrow windows: the sidebar becomes a top bar ----------------------------- */
+
+/* shell.css loads before views.css and a media query adds no specificity, so .main and .view are
+   qualified by .shell to win over section 7. The explicit rows stop the two implicit auto rows from
+   sharing the free height, which would grow the top bar to half the window. */
+@media (max-width: 800px) {
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100vh; }
+  .sidebar { flex-direction: row; align-items: center; gap: 8px; padding: 8px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .logo { font-size: 21px; padding: 0 6px 0 4px; }
+  .nav { flex-direction: row; flex: 1; min-width: 0; gap: 2px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
+  .nav a { height: 34px; padding: 0 10px; gap: 7px; }
+  .nav__count { margin-left: 2px; }
+  .sidebar__foot { margin: 0; }
+  .account { padding: 3px; border-radius: 999px; }
+  .account-menu { top: calc(100% + 8px); bottom: auto; left: auto; width: 180px; }
+  .account__text, .machine-line { display: none; }
+  .shell > .main { overflow: visible; }
+  .shell .view { padding: 24px 18px 34px; }
+}
+
+@media (max-width: 760px) {
+  .nav .icon { display: none; }
+}

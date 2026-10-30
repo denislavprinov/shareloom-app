@@ -1,0 +1,29 @@
+/* 1 Tokens ---------------------------------------------------------------- */
+
+:root {
+  /* One light world: white paper, ink, liquid glass for the controls. The colour lives in the
+     threads. Each model gets a thread colour (see DATA.models); --you marks you and this machine.
+     Threads are evened to one luminance at load (evenThreads), as the design source does, so no
+     loom reads brighter than another. */
+  --paper: #fff;
+  --ink: #0e1c21;
+  --ink-2: #44575d;
+  --ink-3: #62767c;
+  --accent: #0b7c76;
+  --p0: #0c8a80;
+  --p1: #2d68d8;
+  --p2: #7650d6;
+  --p3: #995f16;
+  --p4: #397a25;
+  --p5: #b54b27;
+  --p6: #1b84a8;
+  --p7: #6b6f1d;
+  --you: #c92f82;
+  --bad: #c42c3a;
+  --line: rgba(14, 28, 33, 0.08);
+  --wash: rgba(14, 28, 33, 0.04);
+  --font-ui: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-logo: 'Outfit', var(--font-ui);
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  color-scheme: light;
+}

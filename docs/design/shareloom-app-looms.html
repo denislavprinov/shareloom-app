@@ -1,0 +1,2585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shareloom Looms</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@300&family=Poppins:wght@400;500;600&display=swap">
+<style>
+/* ==========================================================================
+   Shareloom desktop app, looms: a clickable mockup.
+   Visual system from docs/design/shareloom-signin.html.
+   Sections: 1 Tokens · 2 Base · 3 Liquid glass · 4 Controls · 5 Page and window
+   · 6 Sidebar · 7 Shared view parts · 8 Discover · 9 Join check · 10 My looms
+   · 11 Loom · 12 Create · 13 This machine · 14 Narrow windows · 15 Motion
+   ========================================================================== */
+
+/* 1 Tokens ---------------------------------------------------------------- */
+
+:root {
+  /* One light world: white paper, ink, liquid glass for the controls. The colour lives in the
+     threads. Each model gets a thread colour (see DATA.models); --you marks you and this machine.
+     Threads are evened to one luminance at load (evenThreads), as the design source does, so no
+     loom reads brighter than another. */
+  --paper: #fff;
+  --ink: #0e1c21;
+  --ink-2: #44575d;
+  --ink-3: #62767c;
+  --accent: #0b7c76;
+  --p0: #0c8a80;
+  --p1: #2d68d8;
+  --p2: #7650d6;
+  --p3: #995f16;
+  --p4: #397a25;
+  --p5: #b54b27;
+  --p6: #1b84a8;
+  --p7: #6b6f1d;
+  --you: #c92f82;
+  --bad: #c42c3a;
+  --line: rgba(14, 28, 33, 0.08);
+  --wash: rgba(14, 28, 33, 0.04);
+  --font-ui: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-logo: 'Outfit', var(--font-ui);
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+/* 2 Base ------------------------------------------------------------------ */
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { background: var(--paper); }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 14px/1.5 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.sr {
+  position: absolute; width: 1px; height: 1px; margin: 0; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.num, table, output { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-size: 0.92em; letter-spacing: 0.01em; }
+.muted { color: var(--ink-3); }
+.is-warn { color: var(--bad); }
+
+/* 3 Liquid glass (from the design source) --------------------------------- */
+
+.glass {
+  --lift: 0 1px 2px rgba(18, 44, 54, 0.06), 0 14px 30px -16px rgba(18, 44, 54, 0.22), 0 40px 90px -40px rgba(18, 44, 54, 0.32);
+  position: relative;
+  isolation: isolate;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0.36) 38%, rgba(255, 255, 255, 0.24) 62%, rgba(255, 255, 255, 0.48) 100%);
+  -webkit-backdrop-filter: blur(var(--blur, 22px)) saturate(190%);
+  backdrop-filter: blur(var(--blur, 22px)) saturate(190%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.5),
+    inset 0 0 24px -6px rgba(255, 255, 255, 0.6),
+    inset 3px 0 5px -4px rgba(70, 190, 255, 0.4),
+    inset -3px 0 5px -4px rgba(255, 96, 190, 0.32),
+    var(--lift);
+}
+.glass::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(135deg, #fff 0%, rgba(255, 255, 255, 0.25) 28%, rgba(255, 255, 255, 0) 50%, rgba(255, 255, 255, 0.2) 72%, rgba(255, 255, 255, 0.95) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.glass::after {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(140% 70% at 18% -12%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 55%);
+}
+.glass--chip {
+  --blur: 14px;
+  --lift: 0 1px 2px rgba(18, 44, 54, 0.07), 0 8px 18px -10px rgba(18, 44, 54, 0.3);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background: rgba(248, 251, 251, 0.92); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background: rgba(248, 251, 251, 0.95); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* 4 Controls -------------------------------------------------------------- */
+
+/* Segmented control with a sliding glass thumb (design source). */
+.seg { position: relative; display: inline-flex; gap: 2px; padding: 4px; border-radius: 999px; max-width: 100%; }
+.seg__thumb {
+  position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 0; width: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fff, rgba(255, 255, 255, 0.78));
+  box-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(18, 44, 54, 0.05), 0 1px 2px rgba(18, 44, 54, 0.08), 0 6px 16px -6px rgba(18, 44, 54, 0.26);
+}
+.seg.is-ready .seg__thumb { transition: transform 0.5s cubic-bezier(0.3, 1.3, 0.45, 1), width 0.5s cubic-bezier(0.3, 1.3, 0.45, 1); }
+.seg button {
+  position: relative; z-index: 1;
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 7px 16px; border-radius: 999px;
+  font-size: 13px; font-weight: 500; color: var(--ink-2); white-space: nowrap;
+  transition: color 0.2s;
+}
+.seg button:hover, .seg button[aria-pressed='true'] { color: var(--ink); }
+.seg--inset {
+  background: rgba(14, 28, 33, 0.055);
+  box-shadow: inset 0 1px 2px rgba(14, 28, 33, 0.09), 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+.seg--inset button { padding: 7px 16px; font-size: 13px; }
+.seg--sm button { padding: 5px 12px; font-size: 12.5px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--c); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85); }
+
+/* Buttons (design source, plus small sizes for app density). */
+.btn {
+  height: 52px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  font-size: 15px; font-weight: 500; cursor: pointer; white-space: nowrap; text-decoration: none;
+  border: 1px solid transparent;
+  transition: background-color 0.15s, box-shadow 0.2s, transform 0.1s;
+}
+.btn:active { transform: scale(0.985); }
+.btn[disabled] { opacity: 0.55; cursor: default; transform: none; }
+.btn--primary {
+  justify-content: space-between; padding: 0 6px 0 24px;
+  background: linear-gradient(180deg, #1f3339, #0e1c21);
+  color: #f4f8f8;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 12px 26px -14px rgba(14, 28, 33, 0.6);
+}
+.btn--primary .arrow {
+  width: 40px; height: 40px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: linear-gradient(180deg, #fff, #e6eeee); color: var(--ink);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.08);
+}
+.btn--primary:hover, .btn--dark:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 0 0 4px rgba(11, 124, 118, 0.14), 0 16px 30px -14px rgba(14, 28, 33, 0.65); }
+.btn--dark {
+  background: linear-gradient(180deg, #1f3339, #0e1c21);
+  color: #f4f8f8;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 10px 20px -12px rgba(14, 28, 33, 0.6);
+}
+.btn--glass {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.5));
+  border-color: rgba(255, 255, 255, 0.95);
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(14, 28, 33, 0.07), 0 1px 2px rgba(18, 44, 54, 0.06), 0 8px 18px -12px rgba(18, 44, 54, 0.32);
+}
+.btn--glass:hover { background: rgba(255, 255, 255, 0.92); box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(14, 28, 33, 0.12), 0 1px 2px rgba(18, 44, 54, 0.08), 0 10px 20px -12px rgba(18, 44, 54, 0.4); }
+.btn--sm { height: 36px; padding: 0 15px; font-size: 13.5px; gap: 7px; }
+.btn--xs { height: 28px; padding: 0 10px; font-size: 12.5px; gap: 5px; }
+.btn--danger { color: var(--bad); }
+.btn.is-static { pointer-events: none; }
+.btn .lbl { min-width: 3.2em; text-align: left; }
+.btn--icon { width: 36px; padding: 0; }
+
+/* Inputs (design source; a hairline added so they read on plain white). */
+.input {
+  width: 100%; height: 50px; padding: 0 16px;
+  border-radius: 15px;
+  border: 1px solid rgba(14, 28, 33, 0.11);
+  background: linear-gradient(180deg, rgba(250, 252, 252, 0.9), #fff);
+  box-shadow: inset 0 1px 3px rgba(18, 44, 54, 0.08), 0 1px 0 rgba(255, 255, 255, 0.7);
+  font-size: 15px;
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+}
+.input::placeholder { color: var(--ink-3); opacity: 0.85; }
+.input:hover { border-color: rgba(14, 28, 33, 0.2); }
+.input:focus {
+  outline: none;
+  border-color: rgba(11, 124, 118, 0.55);
+  background: #fff;
+  box-shadow: inset 0 1px 3px rgba(18, 44, 54, 0.06), 0 0 0 4px rgba(11, 124, 118, 0.14);
+}
+.input[aria-invalid='true'] { border-color: rgba(196, 44, 58, 0.6); box-shadow: 0 0 0 4px rgba(196, 44, 58, 0.12); }
+.input[disabled] { opacity: 0.5; }
+.input[readonly] { background: rgba(14, 28, 33, 0.025); box-shadow: none; }
+.input--sm { height: 38px; padding: 0 12px; border-radius: 12px; font-size: 14px; }
+textarea.input { height: auto; padding: 9px 12px; resize: vertical; line-height: 1.45; }
+select.input {
+  appearance: none; padding-right: 34px; cursor: pointer;
+  background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%2362767c' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center;
+}
+.input-unit { position: relative; display: flex; align-items: center; }
+.input-unit .input { padding-right: 52px; }
+.input-unit .unit { position: absolute; right: 12px; font-size: 12.5px; color: var(--ink-3); pointer-events: none; }
+
+.check { position: relative; display: inline-flex; align-items: center; gap: 9px; cursor: pointer; color: var(--ink-2); font-size: 13.5px; }
+.check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.box {
+  width: 18px; height: 18px; border-radius: 6px; flex: none;
+  border: 1px solid rgba(14, 28, 33, 0.18);
+  background: rgba(255, 255, 255, 0.7);
+  box-shadow: inset 0 1px 2px rgba(18, 44, 54, 0.08);
+  display: grid; place-items: center; color: #fff;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.box svg { opacity: 0; }
+.check input:checked + .box { background: var(--accent); border-color: var(--accent); }
+.check input:checked + .box svg { opacity: 1; }
+.check input:focus-visible + .box { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Range slider: thread-coloured fill up to the thumb. JS keeps --fill in step. */
+input[type='range'] {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer;
+  --fill: 50%;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 999px;
+  background: linear-gradient(90deg, var(--c, var(--accent)) var(--fill), rgba(14, 28, 33, 0.09) var(--fill));
+}
+input[type='range']::-moz-range-track { height: 6px; border-radius: 999px; background: rgba(14, 28, 33, 0.09); }
+input[type='range']::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--c, var(--accent)); }
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%;
+  background: linear-gradient(180deg, #fff, #eef3f3);
+  box-shadow: 0 0 0 1px rgba(14, 28, 33, 0.12), 0 2px 6px rgba(18, 44, 54, 0.25);
+}
+input[type='range']::-moz-range-thumb {
+  width: 20px; height: 20px; border: 0; border-radius: 50%;
+  background: linear-gradient(180deg, #fff, #eef3f3);
+  box-shadow: 0 0 0 1px rgba(14, 28, 33, 0.12), 0 2px 6px rgba(18, 44, 54, 0.25);
+}
+input[type='range']:focus-visible { outline: none; }
+input[type='range']:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); }
+input[type='range']:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); }
+
+/* Switch: a checkbox with role="switch". */
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13.5px; color: var(--ink-2); }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch__track {
+  position: relative; width: 38px; height: 22px; border-radius: 999px; flex: none;
+  background: rgba(14, 28, 33, 0.14); box-shadow: inset 0 1px 2px rgba(14, 28, 33, 0.12);
+  transition: background-color 0.2s;
+}
+.switch__track::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
+  background: linear-gradient(180deg, #fff, #eef3f3); box-shadow: 0 1px 3px rgba(18, 44, 54, 0.3);
+  transition: transform 0.25s cubic-bezier(0.3, 1.3, 0.45, 1);
+}
+.switch input:checked + .switch__track { background: var(--ink); }
+.switch input:checked + .switch__track::after { transform: translateX(16px); }
+.switch input:focus-visible + .switch__track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Info hint: a small "?" button; its text shows in one floating tooltip. */
+.tip { display: inline-flex; vertical-align: middle; }
+.tip__btn {
+  width: 18px; height: 18px; padding: 0; border-radius: 50%; flex: none;
+  display: grid; place-items: center;
+  border: 1px solid rgba(14, 28, 33, 0.16); background: #fff; color: var(--ink-3);
+  font-size: 11px; font-weight: 600; line-height: 1; cursor: help;
+}
+.tip__btn:hover, .tip__btn:focus-visible { color: var(--ink); border-color: rgba(14, 28, 33, 0.35); }
+.floating-tip {
+  position: fixed; z-index: 100; max-width: 260px;
+  padding: 8px 11px; border-radius: 11px;
+  background: var(--ink); color: #f4f8f8;
+  font-size: 12.5px; line-height: 1.45;
+  box-shadow: 0 10px 24px -10px rgba(14, 28, 33, 0.5);
+}
+
+/* Spinner */
+.spin {
+  display: inline-block; width: 14px; height: 14px; border-radius: 50%; flex: none;
+  border: 2px solid rgba(14, 28, 33, 0.12); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 5 Page and window -------------------------------------------------------- */
+
+.page {
+  min-height: 100vh;
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  padding: 18px 24px 18px;
+  overflow-x: clip;
+}
+.caption, .page__foot { width: min(1180px, 100%); font-size: 13px; color: var(--ink-3); }
+.caption b { color: var(--ink); font-weight: 500; }
+.page__foot { text-align: center; font-size: 12.5px; }
+
+.window {
+  width: min(1180px, 100%);
+  height: clamp(620px, calc(100vh - 92px), 880px);
+  display: grid; grid-template-rows: 36px minmax(0, 1fr);
+  border-radius: 14px; background: var(--paper);
+  box-shadow: 0 0 0 1px rgba(14, 28, 33, 0.1), 0 2px 4px rgba(18, 44, 54, 0.05), 0 24px 60px -28px rgba(18, 44, 54, 0.3), 0 60px 120px -60px rgba(18, 44, 54, 0.28);
+  overflow: clip;
+}
+.titlebar {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+  padding: 0 14px; border-bottom: 1px solid var(--line);
+  font-size: 12.5px; font-weight: 500; color: var(--ink-3); user-select: none;
+}
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: rgba(14, 28, 33, 0.11); }
+.window__body { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 0; }
+
+/* 6 Sidebar --------------------------------------------------------------- */
+
+.sidebar {
+  display: flex; flex-direction: column; gap: 26px; min-height: 0;
+  padding: 20px 14px 14px;
+  border-right: 1px solid var(--line);
+}
+.logo { font: 300 25px/1 var(--font-logo); letter-spacing: -0.01em; color: var(--ink); padding: 2px 10px 0; }
+.nav { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.nav a {
+  display: flex; align-items: center; gap: 11px;
+  height: 40px; padding: 0 12px; border-radius: 12px;
+  color: var(--ink-2); font-size: 13.5px; font-weight: 500; text-decoration: none; white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s;
+}
+.nav a:hover { background: var(--wash); color: var(--ink); }
+.nav a[aria-current] {
+  color: var(--ink);
+  background: linear-gradient(180deg, #fff, rgba(255, 255, 255, 0.78));
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(14, 28, 33, 0.06), 0 1px 2px rgba(18, 44, 54, 0.08), 0 6px 16px -6px rgba(18, 44, 54, 0.26);
+}
+.nav .icon { color: var(--ink-3); flex: none; }
+.nav a[aria-current] .icon { color: var(--accent); }
+.nav__badge { margin-left: 6px; }
+.nav__count { margin-left: auto; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.sidebar__foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+.account-wrap { position: relative; }
+.account {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 16px;
+  border: 0; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+}
+/* The account menu: a disclosure panel above the chip (below it in a top bar, section 14). */
+.account-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; display: grid; padding: 6px; border-radius: 16px; }
+.account-menu button {
+  height: 36px; padding: 0 12px; border: 0; border-radius: 11px; background: transparent; cursor: pointer;
+  text-align: left; font-size: 13.5px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s;
+}
+.account-menu button:hover { background: var(--wash); color: var(--ink); }
+.avatar {
+  width: 32px; height: 32px; border-radius: 50%; flex: none;
+  display: grid; place-items: center;
+  background: var(--you); color: #fff; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+}
+.account__text { min-width: 0; display: grid; line-height: 1.3; }
+.account__text b { font-size: 13px; font-weight: 500; }
+.account__text span { font-size: 11.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.machine-line { display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
+.machine-line:hover { color: var(--ink); }
+.online { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.15); }
+.online.is-offline { background: var(--ink-3); box-shadow: none; }
+
+/* 7 Shared view parts ------------------------------------------------------ */
+
+.main { min-width: 0; min-height: 0; overflow: auto; container-type: inline-size; }
+.view { max-width: 1060px; padding: 30px 36px 48px; }
+.view-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px 24px; margin-bottom: 26px; }
+.title { display: flex; align-items: center; gap: 10px; }
+.title h1 { font-size: 28px; line-height: 1.12; letter-spacing: -0.03em; }
+h1:focus { outline: none; }
+.eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
+.head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.section { margin-top: 36px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
+.section-head h2, .h2 { display: flex; align-items: center; gap: 8px; font-size: 15.5px; letter-spacing: -0.01em; }
+.hint { font-size: 12.5px; color: var(--ink-3); }
+
+/* Small label over a value: the default way to show a fact. */
+.kv { display: grid; align-content: start; gap: 1px; min-width: 0; }
+.kv > span:first-child, .kv dt { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.kv b, .kv dd { margin: 0; font-weight: 500; }
+.facts { display: flex; flex-wrap: wrap; gap: 14px 36px; margin: 0; }
+.facts dd { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+
+.stats { display: flex; flex-wrap: wrap; gap: 18px 48px; margin: 0; }
+.stats dd { margin: 2px 0 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.stats dd small { font-size: 13px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; }
+
+.model {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 11px 4px 9px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 500; white-space: nowrap;
+}
+.tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.tag .icon { width: 13px; height: 13px; }
+.tag--owner { color: var(--you); font-weight: 500; }
+.you-pill {
+  display: inline-block; padding: 0 6px; border-radius: 999px;
+  background: var(--you); color: #fff;
+  font-size: 10px; font-weight: 600; line-height: 16px; letter-spacing: 0.02em; vertical-align: 1px;
+}
+.meter { position: relative; display: block; height: 5px; min-width: 48px; border-radius: 999px; background: rgba(14, 28, 33, 0.08); overflow: hidden; }
+.meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--c, var(--accent)); }
+.members-meter { display: grid; grid-template-columns: auto auto minmax(48px, 1fr); align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.members-meter .icon { color: var(--ink-3); }
+.members-meter b { font-weight: 500; }
+
+/* The thread motif: a three-strand braid in the loom's colour, drawn with a mask. */
+.braid {
+  position: absolute; left: 24px; right: 24px; top: -6px; height: 12px;
+  background: var(--c); pointer-events: none; opacity: 0.9;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.2'%3E%3Cpath d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.62' transform='translate(16 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.36' transform='translate(32 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 48px 12px repeat-x, linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  -webkit-mask-composite: source-in;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.2'%3E%3Cpath d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.62' transform='translate(16 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.36' transform='translate(32 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 48px 12px repeat-x, linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
+  mask-composite: intersect;
+}
+/* A plain thread for list rows. */
+.thread { width: 3px; align-self: stretch; border-radius: 3px; background: var(--c); flex: none; }
+
+.net-chip { display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 18px; color: var(--ink-2); background: var(--wash); white-space: nowrap; }
+.badge {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: var(--ink); color: #f4f8f8; font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--accent); background: rgba(11, 124, 118, 0.08); white-space: nowrap; }
+.pill-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 3px; border: 0; border-radius: 999px; background: var(--wash); font-size: 12px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.pill-btn:hover { color: var(--ink); background: rgba(14, 28, 33, 0.07); }
+
+/* Status of a machine in a loom. */
+.status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; flex: none; background: rgba(14, 28, 33, 0.22); }
+.status--serving::before { background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.14); }
+.status--covering::before { background: rgba(11, 124, 118, 0.55); }
+.status--downloading::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.status--paused::before, .status--standby::before, .status--waiting::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.status--offline { color: var(--ink-3); }
+.status-block { display: grid; gap: 3px; min-width: 0; }
+.status-block .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-block .meter { max-width: 120px; }
+
+/* Stacked segment bar: model split by layer, memory by loom. */
+.segs { display: flex; gap: 3px; }
+.segs__item { --seg: var(--c); flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.segs__bar { height: 12px; border-radius: 3px; background: var(--seg); }
+.segs__item:first-child .segs__bar { border-top-left-radius: 999px; border-bottom-left-radius: 999px; }
+.segs__item:last-child .segs__bar { border-top-right-radius: 999px; border-bottom-right-radius: 999px; }
+.segs__item.is-you { --seg: var(--you); }
+.segs__item.is-pending .segs__bar {
+  background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--seg) 60%, #fff) 0 4px, color-mix(in srgb, var(--seg) 22%, #fff) 4px 8px);
+}
+.segs__item.is-free .segs__bar { background: rgba(14, 28, 33, 0.06); }
+.segs__cap { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.segs__cap b { font-weight: 500; color: var(--ink); }
+.segs__item.is-you .segs__cap b { color: var(--you); }
+.segs-scale { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--ink-3); }
+
+/* Tables: hairlines between rows, no outer box. */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 11px 14px; vertical-align: middle; }
+th:first-child, td:first-child { padding-left: 0; }
+th:last-child, td:last-child { padding-right: 0; }
+thead th { font-size: 12px; font-weight: 500; color: var(--ink-3); padding-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody tr + tr > * { border-top: 1px solid var(--line); }
+tbody th { font-weight: 500; }
+
+.empty { padding: 36px 0; text-align: center; color: var(--ink-3); }
+.field-msg { min-height: 0; font-size: 12.5px; color: var(--bad); }
+.field-msg:empty { display: none; }
+
+/* 8 Discover --------------------------------------------------------------- */
+
+.join-id { display: flex; align-items: flex-start; gap: 8px; }
+.join-id__field { display: grid; gap: 4px; }
+.join-id .input { width: 156px; text-transform: uppercase; }
+.join-id .input::placeholder { text-transform: none; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin-bottom: 26px; }
+.search { position: relative; flex: 1 1 260px; max-width: 420px; }
+.search .icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
+.search .input { padding-left: 38px; }
+.net-name { display: inline-flex; align-items: center; gap: 8px; }
+.toolbar__count { margin-left: auto; font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(286px, 1fr)); gap: 26px 20px; }
+.card { display: flex; flex-direction: column; gap: 14px; padding: 22px 20px 16px; border-radius: 22px; min-width: 0; }
+.card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.card__name { font-size: 16.5px; line-height: 1.25; letter-spacing: -0.015em; min-width: 0; }
+.card__tags { display: flex; align-items: center; gap: 8px; flex: none; }
+.card__desc { margin-top: 3px; font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 12.5px; color: var(--ink-3); }
+.placeholder { color: var(--ink-3); font-weight: 400; }
+.reqs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 12.5px; }
+.reqs li { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.reqs li span { color: var(--ink-3); margin-right: 4px; }
+.reqs li.is-short { color: var(--bad); }
+.reqs li.is-short span { color: inherit; opacity: 0.8; }
+.card__foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
+.state { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; min-width: 0; }
+.state .icon { flex: none; }
+.state--qualify { color: var(--accent); }
+.state--below { color: var(--bad); }
+.state--full, .state--requested { color: var(--ink-3); }
+.state--requested .dot { --c: var(--ink-3); }
+.state--member, .state--owner { color: var(--you); }
+.state--member .dot, .state--owner .dot { --c: var(--you); }
+
+/* 9 Join check ------------------------------------------------------------- */
+
+.summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 36px; margin-bottom: 34px; }
+.checks-head { margin-bottom: 8px; }
+.checks th[scope='row'] { width: 26%; }
+.checks td { width: 26%; }
+.checks td.res-cell { width: auto; }
+.checks td b { display: block; font-weight: 500; }
+.checks td small { display: block; font-size: 11.5px; color: var(--ink-3); }
+.checks tr.is-fail td:nth-child(2) b { color: var(--bad); }
+.checks .group th { padding-top: 22px; padding-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); border-top: 0; }
+.checks tbody:first-of-type .group th { padding-top: 14px; }
+.checks .group + tr > * { border-top: 0; }
+.testing, .waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); }
+.res { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.res--pass { color: var(--accent); }
+.res--fail { color: var(--bad); }
+.outcome { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+.result { margin-top: 30px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 18px 28px; }
+.result h2 { display: flex; align-items: center; gap: 10px; font-size: 19px; letter-spacing: -0.02em; }
+.result--pass h2 .icon { color: var(--accent); }
+.result--fail h2 .icon { color: var(--bad); }
+.result p { margin-top: 4px; }
+.result__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.result__actions .btn--primary { min-width: 200px; }
+.shortfalls { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.shortfalls b { font-weight: 500; }
+.shortfalls .gap { color: var(--bad); font-weight: 500; }
+
+/* 10 My looms --------------------------------------------------------------- */
+
+.rows { display: grid; }
+.row {
+  display: grid; align-items: center; gap: 12px 24px;
+  grid-template-columns: 3px minmax(170px, 1.6fr) minmax(110px, 0.8fr) minmax(150px, 1.1fr) minmax(92px, 0.5fr) auto;
+  padding: 18px 0;
+}
+.row + .row { border-top: 1px solid var(--line); }
+.row__name h3 { font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 6px; }
+.row__actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* 11 Loom -------------------------------------------------------------------- */
+
+.loom-head { margin-bottom: 26px; }
+.loom-head .title { margin-bottom: 12px; }
+.loom-head .facts { margin-top: 22px; }
+.id-value { display: inline-flex; align-items: center; gap: 8px; }
+.tabs-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 30px; }
+.panel-gap > * + * { margin-top: 38px; }
+
+.members .is-you > * { background: color-mix(in srgb, var(--you) 5%, transparent); }
+.members th:first-child, .members td:first-child { padding-left: 10px; }
+.members th:last-child, .members td:last-child { padding-right: 10px; }
+.members .is-you .who { color: var(--you); }
+.who { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.members td { color: var(--ink-2); }
+.members td.share { color: var(--ink); white-space: nowrap; }
+.members td.share small { color: var(--ink-3); margin-left: 6px; }
+
+.members td.act { text-align: right; white-space: nowrap; }
+.req-list { display: grid; }
+.req { display: grid; grid-template-columns: minmax(140px, 0.6fr) minmax(0, 2fr) auto; gap: 12px 28px; align-items: start; padding: 18px 0; }
+.req + .req { border-top: 1px solid var(--line); }
+.req__who { display: grid; gap: 1px; min-width: 0; }
+.req__who b { font-weight: 500; font-size: 15px; }
+.req .facts { gap: 10px 26px; font-size: 13px; }
+.req .chips { grid-column: 2; }
+.req__actions { grid-column: 3; grid-row: 1 / 3; display: grid; justify-items: end; gap: 8px; }
+.req__btns { display: flex; gap: 8px; }
+.req__actions .hint { max-width: 190px; text-align: right; }
+
+.use-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 36px; align-items: start; }
+.chat { display: flex; flex-direction: column; padding: 14px 18px 16px; border-radius: 22px; }
+.chat__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; }
+.chat__log { list-style: none; margin: 0; padding: 10px 4px 16px 0; display: flex; flex-direction: column; gap: 14px; min-height: 300px; max-height: 470px; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; }
+.msg { display: flex; flex-direction: column; gap: 4px; max-width: 86%; }
+.msg--you { align-self: flex-end; align-items: flex-end; }
+.msg__who { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
+.bubble { padding: 9px 13px; border-radius: 16px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.msg--you .bubble { background: var(--ink); color: #f4f8f8; border-bottom-right-radius: 6px; }
+.msg--model .bubble { background: rgba(14, 28, 33, 0.045); border-bottom-left-radius: 6px; }
+.bubble code { font-family: var(--font-mono); font-size: 12.5px; padding: 1px 5px; border-radius: 6px; background: rgba(14, 28, 33, 0.07); }
+.typing { display: inline-flex; gap: 4px; padding: 13px 14px; }
+.typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: blink 1s infinite; }
+.typing i:nth-child(2) { animation-delay: 0.15s; }
+.typing i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes blink { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+.chat__form { display: flex; gap: 8px; }
+.chat__form .input { flex: 1; min-width: 0; }
+.api { display: grid; gap: 16px; }
+.api .field { display: grid; gap: 6px; }
+.copy-field { display: flex; gap: 6px; }
+.copy-field .input { flex: 1; min-width: 0; }
+.code {
+  margin: 0; padding: 11px 13px; border-radius: 12px;
+  background: rgba(14, 28, 33, 0.04);
+  font: 11.5px/1.6 var(--font-mono); color: var(--ink-2);
+  overflow-x: auto; white-space: pre;
+}
+
+.form-grid { display: grid; gap: 18px; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.field > label, .label, legend.label { display: flex; align-items: center; gap: 6px; padding: 0; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.field__top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.field__top output { font-size: 13px; font-weight: 600; }
+.field > .seg { align-self: flex-start; }
+.label-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.create__form .label-row, .settings .label-row { margin-bottom: 14px; }
+.field .label-row, .create__form .field .label-row, .settings .field .label-row { margin-bottom: 0; }
+.label-row > h2.h2 { margin: 0; }
+.mem-line { margin-bottom: 10px; font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.mem-line b { color: var(--ink); font-weight: 600; }
+.mem-note { margin-top: 8px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
+.gpu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.gpu-row .input-unit { width: 108px; }
+.os-row { display: flex; flex-wrap: wrap; gap: 8px 20px; padding-top: 2px; }
+.cap-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px; align-items: center; gap: 14px; }
+.form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; }
+.settings { max-width: 620px; }
+.settings .h2 { margin-bottom: 14px; }
+.inline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.inline-row .input { width: auto; min-width: 200px; }
+.confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 13.5px; }
+
+/* 12 Create ------------------------------------------------------------------- */
+
+.create { display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 44px; align-items: start; }
+.create__form section + section { margin-top: 36px; }
+.create__form .h2 { margin-bottom: 14px; }
+.create__submit { margin-top: 34px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.create__submit .btn--primary { min-width: 220px; }
+.create__preview { position: sticky; top: 0; display: grid; gap: 22px; padding-top: 6px; }
+.preview-label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
+.model-list { display: grid; gap: 6px; border: 0; margin: 0; padding: 0; }
+.model-opt {
+  position: relative;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 1px 12px;
+  padding: 9px 14px; border-radius: 14px; cursor: pointer;
+  transition: box-shadow 0.15s, background-color 0.15s;
+}
+.model-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.model-opt .dot { grid-row: 1 / 3; }
+.model-opt__name { font-weight: 500; font-size: 14px; }
+.model-opt__meta { grid-column: 2; font-size: 12px; color: var(--ink-3); }
+.model-opt__need { grid-column: 3; grid-row: 1 / 3; text-align: right; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.model-opt:hover { background: var(--wash); }
+.model-opt:has(input:checked) {
+  background: color-mix(in srgb, var(--c) 5%, #fff);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, #fff), 0 8px 18px -12px rgba(18, 44, 54, 0.35);
+}
+.model-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.capacity { display: grid; gap: 8px; --c: var(--accent); }
+.capacity.is-short { --c: var(--bad); }
+.capacity__title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; }
+.capacity.is-ok .capacity__title .icon { color: var(--accent); }
+.capacity.is-short .capacity__title { color: var(--bad); }
+.capacity__legend { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.created { display: grid; gap: 14px; justify-items: start; }
+.created__mark { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--accent); }
+.created h2 { font-size: 22px; letter-spacing: -0.02em; }
+.created h2:focus { outline: none; }
+.id-box { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.id-box__id { font-size: 26px; font-weight: 600; letter-spacing: 0.04em; }
+
+/* 13 This machine ---------------------------------------------------------- */
+
+.spec { display: flex; flex-wrap: wrap; gap: 18px 44px; margin: 0; }
+.spec dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.spec dd small { display: block; font-size: 12px; font-weight: 400; color: var(--ink-3); letter-spacing: 0; }
+.speed { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 44px; }
+.speed .stats dd { font-size: 22px; }
+.speed__when { font-size: 12.5px; color: var(--ink-3); }
+.config { display: grid; grid-template-columns: 3px minmax(0, 1fr); gap: 0 22px; padding: 22px 0; }
+.config + .config { border-top: 1px solid var(--line); }
+.config__head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 18px; }
+.config__head h3 { font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 6px; }
+.config__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 36px; }
+.disk td.size { text-align: right; white-space: nowrap; }
+.disk tfoot td { padding-top: 12px; border-top: 1px solid var(--line); font-weight: 600; }
+
+/* Layouts that follow the width of the main area, not the window. */
+@container (max-width: 900px) {
+  .row { grid-template-columns: 3px minmax(0, 1fr) auto; }
+  .row__cells { grid-column: 2 / -1; }
+  .use-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container (min-width: 901px) {
+  .row__cells { display: contents; }
+}
+@container (max-width: 900px) {
+  .row__cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; }
+  .row__actions { grid-column: 3; grid-row: 1; }
+  .row .thread { grid-row: 1 / 3; }
+}
+@container (max-width: 760px) {
+  .create { grid-template-columns: minmax(0, 1fr); }
+  .create__preview { position: static; }
+  .req { grid-template-columns: minmax(0, 1fr) auto; }
+  .req .facts, .req .chips { grid-column: 1 / -1; }
+  .req__actions { grid-column: 2; grid-row: 1; }
+  .config__grid { grid-template-columns: minmax(0, 1fr); }
+  .checks th[scope='row'], .checks td { width: auto; }
+}
+@container (max-width: 620px) {
+  .members .col-city { display: none; }
+  .row__cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 14 Narrow windows: the sidebar becomes a top bar ----------------------------- */
+
+@media (max-width: 800px) {
+  .page { padding: 12px 12px 16px; }
+  .window { height: auto; }
+  .window__body { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { flex-direction: row; align-items: center; gap: 8px; padding: 8px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .logo { font-size: 21px; padding: 0 6px 0 4px; }
+  .nav { flex-direction: row; flex: 1; min-width: 0; gap: 2px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
+  .nav a { height: 34px; padding: 0 10px; gap: 7px; }
+  .nav__count { margin-left: 2px; }
+  .sidebar__foot { margin: 0; }
+  .account { padding: 3px; border-radius: 999px; }
+  .account-menu { top: calc(100% + 8px); bottom: auto; left: auto; width: 180px; }
+  .account__text, .machine-line { display: none; }
+  .main { overflow: visible; }
+  .view { padding: 24px 18px 34px; }
+}
+
+@media (max-width: 760px) {
+  .nav .icon { display: none; }
+}
+
+/* 15 Motion -------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; }
+  .spin, .typing i { animation: none; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <p class="caption"><b>Shareloom desktop app, looms.</b> Clickable mockup with example data.</p>
+
+  <div class="window">
+    <div class="titlebar" aria-hidden="true"><span class="lights"><i></i><i></i><i></i></span><span>Shareloom</span><span></span></div>
+    <div class="window__body">
+      <nav class="sidebar" aria-label="Main">
+        <span class="logo">Shareloom</span>
+        <ul class="nav" id="nav"></ul>
+        <div class="sidebar__foot">
+          <div class="account-wrap">
+            <button type="button" class="account glass glass--chip" id="account" aria-expanded="false" aria-controls="account-menu"></button>
+            <div class="account-menu glass" id="account-menu" hidden>
+              <button type="button" id="sign-out">Sign out</button>
+            </div>
+          </div>
+          <a class="machine-line" href="#machine" id="machine-line"></a>
+        </div>
+      </nav>
+      <main class="main" id="main">
+        <div class="view" id="view"></div>
+      </main>
+    </div>
+  </div>
+
+  <p class="page__foot">Mockup. Looms, people and machines are examples.</p>
+</div>
+<div class="floating-tip" id="floating-tip" aria-hidden="true" hidden></div>
+<div class="sr" id="announcer" aria-live="polite"></div>
+
+<script>
+'use strict';
+
+/* ==========================================================================
+   Example data. Everything the mockup shows comes from here.
+   Layers are inclusive ranges, [first, last]. A member's `copyOf` is a standby copy.
+   A loom's `network` is 'local' (split by layers, `lan` is its network) or 'internet' (every member
+   holds the whole model; a member's `served` is its requests today).
+   ========================================================================== */
+const DATA = {
+  you: { name: 'Mira Lindqvist', initials: 'ML', email: 'mira.lindqvist@fastmail.com', city: 'Berlin' },
+
+  machine: {
+    name: 'Mira’s MacBook Pro',
+    device: 'MacBook Pro, M3 Pro 36 GB', // how other members see it
+    chip: 'Apple M3 Pro',
+    cpuCores: 12, cpuDetail: '6 performance, 6 efficiency',
+    gpu: '18-core GPU', vramGB: 27, // what the GPU may use of the unified memory
+    ramGB: 36,
+    network: 'Home-5G',
+    os: 'macOS', osVersion: 'macOS 15.4',
+    diskFreeGB: 412, diskTotal: '1 TB',
+    net: { down: 480, up: 42, latency: 18, tested: 'Today, 09:12' },
+    nextTest: { down: 466, up: 44, latency: 17 }, // what "Run again" finds
+  },
+
+  // "Example: fails" in the join check tests this machine instead.
+  failExample: {
+    label: 'MacBook Air M2, 16 GB, café Wi-Fi',
+    chip: 'Apple M2', cpuCores: 8, gpu: '10-core GPU', vramGB: 11, ramGB: 16,
+    os: 'macOS', osVersion: 'macOS 14.6', network: 'Café Wi-Fi',
+    net: { down: 120, up: 9, latency: 64 },
+  },
+
+  latencyLimit: 100, // ms, the same for every loom
+  endpoint: 'http://localhost:4141/v1',
+  apiKey: 'sl_live_4Qm9Tz2Vx8Kc1Rw7Hn3f',
+
+  // Thread colours are CSS tokens (--p0 to --p5). `needGB` is memory across the whole loom.
+  models: {
+    'qwen-3.8': { name: 'Qwen 3.8', thread: 'p0', params: '235B MoE', quant: '4-bit', downloadGB: 132, needGB: 150, layers: 94 },
+    'deepseek-v3.1': { name: 'DeepSeek V3.1', thread: 'p1', params: '671B MoE', quant: '4-bit', downloadGB: 377, needGB: 420, layers: 61 },
+    'gemma-3-27b': { name: 'Gemma 3 27B', thread: 'p2', params: '27B', quant: '16-bit', downloadGB: 54, needGB: 62, layers: 62 },
+    'llama-4-scout': { name: 'Llama 4 Scout', thread: 'p3', params: '109B MoE', quant: '8-bit', downloadGB: 108, needGB: 125, layers: 48 },
+    'mistral-small-3.2': { name: 'Mistral Small 3.2', thread: 'p4', params: '24B', quant: '16-bit', downloadGB: 48, needGB: 55, layers: 40 },
+    'gpt-oss-120b': { name: 'gpt-oss 120B', thread: 'p5', params: '117B MoE', quant: 'MXFP4', downloadGB: 65, needGB: 80, layers: 36 },
+    'qwen-3-14b': { name: 'Qwen 3 14B', thread: 'p6', params: '14B', quant: '4-bit', downloadGB: 9, needGB: 12, layers: 40 },
+    'gemma-3-12b': { name: 'Gemma 3 12B', thread: 'p7', params: '12B', quant: '8-bit', downloadGB: 13, needGB: 16, layers: 48 },
+  },
+
+  /* Looms. `you` is set on looms this machine is in (role and its model configuration).
+     `joinShare` is what this machine would hold if it joined a Local loom. Looms without a member
+     list give `memberCount` instead. `requests` are people waiting for the owner; `myRequest` is
+     this machine's own request, waiting for the owner. */
+  looms: [
+    {
+      id: 'LM-T4GN-8RVA', name: 'Translators’ Guild', model: 'qwen-3-14b', network: 'internet', visibility: 'public',
+      owner: 'Sofia Marchetti', description: 'First drafts and terminology checks.', cap: 12,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 32, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
+      stats: { requestsToday: 4080, tokensPerSec: 34, uptime: 99.1 },
+      members: [
+        { name: 'Sofia Marchetti', city: 'Bologna', device: 'Mac Studio, M2 Max 64 GB', served: 1120, status: 'serving', owner: true },
+        { name: 'Pierre Lambert', city: 'Lyon', device: 'RTX 4090', served: 940, status: 'serving' },
+        { name: 'Ana Ferreira', city: 'Lisbon', device: '2× RTX 3090', served: 810, status: 'serving' },
+        { name: 'Jakub Nowak', city: 'Kraków', device: 'RTX 4080', served: 520, status: 'serving' },
+        { name: 'Elif Yıldız', city: 'Istanbul', device: 'Mac mini, M4 Pro 48 GB', served: 480, status: 'serving' },
+        { name: 'Mateo García', city: 'Valencia', device: 'RTX 3090', served: 210, status: 'serving' },
+        { name: 'Hannah Schmidt', city: 'Graz', device: 'MacBook Pro, M4 Max 64 GB', served: 0, status: 'offline', lastSeen: 'yesterday' },
+      ],
+    },
+    {
+      id: 'LM-D5VX-3NHC', name: 'Long Context Lab', model: 'gemma-3-12b', network: 'internet', visibility: 'public',
+      owner: 'Kenji Watanabe', description: 'Long documents, careful answers.', cap: 12,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 32, os: ['macOS', 'Linux'], down: 200, up: 40 },
+      you: { role: 'member', memGB: 18, gpuCap: 60, when: 'always', paused: true, pausedSince: '14:20', servedToday: 846 },
+      stats: { requestsToday: 11236, tokensPerSec: 26, uptime: 99.6 },
+      members: [
+        { name: 'Kenji Watanabe', city: 'Tokyo', device: '2× RTX 4090', served: 2210, status: 'serving', owner: true },
+        { name: 'Daniel Brooks', city: 'Toronto', device: 'Mac Studio, M2 Ultra 192 GB', served: 1850, status: 'serving' },
+        { you: true, status: 'serving' },
+        { name: 'Aoife Byrne', city: 'Dublin', device: 'RTX 4080', served: 1220, status: 'serving' },
+        { name: 'Omar Haddad', city: 'Dubai', device: '4× RTX 4090', served: 1980, status: 'serving' },
+        { name: 'Hana Sato', city: 'Osaka', device: 'Mac Studio, M3 Ultra 256 GB', served: 1560, status: 'serving' },
+        { name: 'Lucas Martin', city: 'Lyon', device: 'RTX 3090', served: 640, status: 'serving' },
+        { name: 'Chen Wei', city: 'Singapore', device: 'Mac Studio, M2 Max 96 GB', served: 410, status: 'serving' },
+        { name: 'Ingrid Solberg', city: 'Oslo', device: 'RTX 4090', served: 330, status: 'serving' },
+        { name: 'Rafael Costa', city: 'São Paulo', device: '2× RTX 3090', served: 190, status: 'offline', lastSeen: '3 h ago' },
+        { name: 'Arjun Mehta', city: 'Bengaluru', device: 'RTX 4080', served: 0, status: 'downloading', progress: 80 },
+      ],
+    },
+    {
+      id: 'LM-W9HF-4MJR', name: 'Night Owls Inference', model: 'gpt-oss-120b', network: 'internet', visibility: 'public',
+      owner: 'Marcus Reid', description: 'Agents and coding tools, overnight.', cap: 20, memberCount: 9,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 80 }, ram: 96, os: ['macOS', 'Windows', 'Linux'], down: 200, up: 40 },
+    },
+    {
+      id: 'LM-N6SK-4BZW', name: 'Open Science Nairobi', model: 'qwen-3-14b', network: 'internet', visibility: 'public',
+      owner: 'David Otieno', description: 'Paper summaries and grant drafts.', cap: 10,
+      min: { cpu: 6, gpu: { mode: 'any', gb: 8 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
+      myRequest: { when: '2 days ago' },
+      stats: { requestsToday: 640, tokensPerSec: 32, uptime: 96.4 },
+      members: [
+        { name: 'David Otieno', city: 'Nairobi', device: 'RTX 4070 Ti', served: 210, status: 'serving', owner: true },
+        { name: 'Achieng Odhiambo', city: 'Kisumu', device: 'Mac mini, M4 24 GB', served: 160, status: 'serving' },
+        { name: 'Samuel Mwangi', city: 'Nairobi', device: 'RTX 3060 12 GB', served: 120, status: 'serving' },
+        { name: 'Zawadi Njeri', city: 'Mombasa', device: 'MacBook Pro, M2 Pro 32 GB', served: 90, status: 'serving' },
+        { name: 'Yusuf Abdi', city: 'Kampala', device: 'RTX 3080 12 GB', served: 60, status: 'serving' },
+      ],
+    },
+    {
+      id: 'LM-Q3LE-6TXN', name: 'Indie Game Writers', model: 'gemma-3-12b', network: 'internet', visibility: 'public',
+      owner: 'Elena Petrova', description: 'Dialogue, quests and lore checks.', cap: 16, memberCount: 16,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
+    },
+    {
+      id: 'LM-H8CU-2DAS', name: 'Thesis Helpers', model: 'gemma-3-27b', network: 'internet', visibility: 'public',
+      owner: 'Lucía Romero', description: 'Feedback on structure and citations.', cap: 16, memberCount: 6,
+      min: { cpu: 6, gpu: { mode: 'vram', gb: 64 }, ram: 64, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 50 },
+    },
+    {
+      id: 'LM-F3BA-6LKW', name: 'Kreuzberg Flatshare', model: 'gemma-3-27b', network: 'local', lan: 'Home-5G', visibility: 'public',
+      owner: 'Lena Vogel', description: 'A home server for the flat.', cap: 6,
+      min: { cpu: 8, gpu: { mode: 'none', gb: 8 }, ram: 32, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
+      joinShare: { layers: [26, 40], standby: true },
+      stats: { requestsToday: 130, tokensPerSec: 19, uptime: 97.2 },
+      members: [
+        { name: 'Lena Vogel', city: 'Berlin', device: 'Mac Studio, M2 Max 64 GB', layers: [0, 25], status: 'serving', owner: true },
+        { name: 'Ben Vogel', city: 'Berlin', device: 'RTX 4090', layers: [26, 40], status: 'serving' },
+        { name: 'Anton Richter', city: 'Berlin', device: 'MacBook Pro, M3 Max 48 GB', layers: [41, 61], status: 'serving' },
+      ],
+    },
+    {
+      id: 'LM-C8TR-2PYH', name: 'Hinterhof Studio', model: 'llama-4-scout', network: 'local', lan: 'Home-5G', visibility: 'public',
+      owner: 'Greta Brandt', description: 'Office assistant on our own network.', cap: 8,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 32, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
+      joinShare: { layers: [32, 47], standby: true },
+      stats: { requestsToday: 410, tokensPerSec: 17, uptime: 98.3 },
+      members: [
+        { name: 'Greta Brandt', city: 'Berlin', device: 'Mac Studio, M3 Ultra 96 GB', layers: [0, 19], status: 'serving', owner: true },
+        { name: 'Olaf Peters', city: 'Berlin', device: 'Mac Studio, M2 Max 64 GB', layers: [20, 31], status: 'serving' },
+        { name: 'Pia Santos', city: 'Berlin', device: 'MacBook Pro, M4 Max 48 GB', layers: [32, 47], status: 'serving' },
+        { name: 'Ravi Iyer', city: 'Berlin', device: 'Mac mini, M4 Pro 48 GB', copyOf: [32, 47], status: 'standby' },
+      ],
+    },
+    {
+      id: 'LM-7K3Q-92XD', name: 'Berlin Indie Hackers', model: 'qwen-3.8', network: 'local', lan: 'Home-5G', visibility: 'private',
+      owner: 'Mira Lindqvist', description: 'Code review for Thursday hack nights.', cap: 10,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
+      you: { role: 'owner', memGB: 13, gpuCap: 80, when: 'plugged', paused: false, servedToday: 312 },
+      stats: { requestsToday: 2418, tokensPerSec: 16, uptime: 98.7 },
+      requests: [
+        { id: 'r1', name: 'Clara Neumann', city: 'Berlin', device: 'Mac Studio, M2 Ultra 128 GB', mem: '128 GB', gpu: '76-core GPU', os: 'macOS 15.3', down: 940, up: 110, ago: '12 min ago' },
+        { id: 'r2', name: 'Emil Roth', city: 'Berlin', device: 'Desktop, RTX 4080', mem: '32 GB', gpu: 'RTX 4080 16 GB', os: 'Windows 11', down: 520, up: 60, ago: '2 h ago' },
+      ],
+      members: [
+        { you: true, layers: [0, 7], status: 'serving', owner: true },
+        { name: 'Jonas Weber', city: 'Berlin', device: 'RTX 4090', layers: [8, 21], status: 'serving' },
+        { name: 'Lea Hoffmann', city: 'Berlin', device: 'Mac Studio, M2 Max 64 GB', layers: [22, 44], status: 'serving' },
+        { name: 'Tomás Ruiz', city: 'Berlin', device: '2× RTX 3090', layers: [45, 62], status: 'serving' },
+        { name: 'Priya Nair', city: 'Berlin', device: 'Mac mini, M4 Pro 48 GB', layers: [63, 72], status: 'serving' },
+        { name: 'Sven Larsen', city: 'Berlin', device: 'RTX 4080', layers: [73, 80], status: 'serving' },
+        { name: 'Aylin Demir', city: 'Berlin', device: 'RTX 3090', layers: [81, 93], status: 'serving' },
+        { name: 'Noor Haddad', city: 'Berlin', device: 'Mac Studio, M1 Ultra 64 GB', copyOf: [22, 44], status: 'standby' },
+        { name: 'Felix Brandt', city: 'Berlin', device: 'RTX 4070 Ti', copyOf: [63, 72], status: 'downloading', progress: 41 },
+      ],
+    },
+    {
+      id: 'LM-G2PM-7YQE', name: 'Gemma for Classrooms', model: 'gemma-3-12b', network: 'internet', visibility: 'private',
+      owner: 'Amara Nwosu', description: 'A tutor for secondary schools.', cap: 30,
+      min: { cpu: 4, gpu: { mode: 'vram', gb: 16 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
+      you: { role: 'member', memGB: 16, gpuCap: 70, when: 'idle', paused: false, servedToday: 0 },
+      stats: { requestsToday: 1204, tokensPerSec: 27, uptime: 97.9 },
+      members: [
+        { name: 'Amara Nwosu', city: 'Lagos', device: 'RTX 4060 Ti 16 GB', served: 310, status: 'serving', owner: true },
+        { name: 'Grace Mensah', city: 'Accra', device: 'Mac mini, M4 24 GB', served: 280, status: 'serving' },
+        { name: 'Tunde Adeyemi', city: 'Lagos', device: 'RTX 4070 Ti Super', served: 240, status: 'serving' },
+        { name: 'Wanjiru Kamau', city: 'Nairobi', device: 'Mac mini, M2 Pro 32 GB', served: 220, status: 'serving' },
+        { you: true, status: 'downloading', progress: 62 },
+        { name: 'Kofi Boateng', city: 'Kumasi', device: 'RTX 4060 Ti 16 GB', served: 90, status: 'serving' },
+        { name: 'Fatima Bello', city: 'Abuja', device: 'MacBook Air, M3 24 GB', served: 64, status: 'serving' },
+      ],
+    },
+    {
+      // A private loom. Any other valid-looking ID typed in Discover opens this one.
+      id: 'LM-R8WD-5KTP', name: 'Saturday Robotics Club', model: 'qwen-3-14b', network: 'internet', visibility: 'private', foundById: true,
+      owner: 'Tobias Klein', description: 'Build logs, parts lists, Arduino help.', cap: 8,
+      min: { cpu: 4, gpu: { mode: 'none', gb: 8 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
+      stats: { requestsToday: 85, tokensPerSec: 28, uptime: 91.2 },
+      members: [
+        { name: 'Tobias Klein', city: 'Hamburg', device: 'RTX 3090', served: 40, status: 'serving', owner: true },
+        { name: 'Merle Jansen', city: 'Hamburg', device: 'Mac mini, M4 Pro 48 GB', served: 30, status: 'serving' },
+        { name: 'Finn Albers', city: 'Lübeck', device: 'RTX 3060 12 GB', served: 15, status: 'serving' },
+        { name: 'Ida Petersen', city: 'Kiel', device: 'MacBook Air, M3 16 GB', served: 0, status: 'offline', lastSeen: 'last Saturday' },
+      ],
+    },
+  ],
+
+  // The Use tab's example conversation (`backticks` render as code).
+  chat: [
+    { from: 'you', text: 'Regex for a German postcode?' },
+    { from: 'model', text: '`^\\d{5}$`. Keep it as text, or 01067 (Dresden) loses its leading zero.' },
+    { from: 'you', text: 'Commit message: added retry with backoff to the webhook sender.' },
+    { from: 'model', text: 'Retry webhook delivery with exponential backoff' },
+    { from: 'you', text: 'Shorter?' },
+    { from: 'model', text: 'Add backoff to webhook retries' },
+  ],
+
+  // The Create form opens filled with this draft.
+  createDraft: {
+    name: 'Neukölln Writers’ Room', description: 'Drafts and edits, Tuesday evenings.',
+    model: 'gpt-oss-120b', network: 'local', visibility: 'public', cap: 12,
+    min: { cpu: 8, gpu: { mode: 'vram', gb: 12 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
+  },
+
+  defaults: { loom: 'LM-7K3Q-92XD', joinCheck: 'LM-T4GN-8RVA' },
+};
+
+/* ==========================================================================
+   Helpers
+   ========================================================================== */
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const fmt = (n) => Math.round(n).toLocaleString('en-US');
+const one = (n) => (Math.round(n * 10) / 10).toFixed(1);
+const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clampInt = (v, lo, hi, fallback) => { const n = Math.round(Number(v)); return Number.isFinite(n) && String(v).trim() !== '' ? clamp(n, lo, hi) : fallback; };
+const first = (name) => name.split(' ')[0];
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Timers that belong to the current view; cleared on every route change.
+let timers = [];
+const later = (fn, ms) => { timers.push(setTimeout(fn, ms)); };
+const clearTimers = () => { timers.forEach(clearTimeout); timers = []; };
+
+const announce = (text) => { const a = $('#announcer'); a.textContent = ''; requestAnimationFrame(() => { a.textContent = text; }); };
+
+/* Data lookups */
+for (const [id, m] of Object.entries(DATA.models)) m.id = id;
+const loomById = (id) => DATA.looms.find((l) => l.id === id);
+const modelOf = (loom) => DATA.models[loom.model];
+const memberCount = (loom) => (loom.members ? loom.members.length : loom.memberCount);
+const myLooms = () => DATA.looms.filter((l) => l.you).sort((a, b) => (b.you.role === 'owner') - (a.you.role === 'owner'));
+const yourMember = (loom) => loom.members?.find((m) => m.you);
+const nameOf = (m) => (m.you ? DATA.you.name : m.name);
+const span = (r) => (r ? r[1] - r[0] + 1 : 0);
+const rangeText = (r) => `${r[0]}–${r[1]}`;
+const shareGB = (model, r) => (span(r) * model.downloadGB) / model.layers;
+const needGB = (model, r) => shareGB(model, r) * 1.1; // weights plus room for the cache
+const holders = (loom) => (loom.members || []).filter((m) => m.layers).sort((a, b) => a.layers[0] - b.layers[0]);
+const isInternet = (loom) => loom.network === 'internet';
+const usableGB = (v) => (v.vramGB > 0 ? v.vramGB : v.ramGB); // what a machine can give the model
+const requestsOf = (loom) => loom.requests || [];
+const requestedLooms = () => DATA.looms.filter((l) => l.myRequest && !l.you);
+const pendingTotal = () => sum(myLooms().filter((l) => l.you.role === 'owner').map((l) => requestsOf(l).length));
+const servedOf = (loom, m) => (m.you ? loom.you.servedToday : m.served || 0);
+const sharePct = (loom, m) => {
+  const total = sum((loom.members || []).map((x) => servedOf(loom, x)));
+  return total ? Math.round((servedOf(loom, m) / total) * 100) : 0;
+};
+const OS_LIST = ['macOS', 'Windows', 'Linux'];
+const orList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} or ${xs[xs.length - 1]}`);
+
+/* ==========================================================================
+   Small pieces of markup
+   ========================================================================== */
+const ICONS = {
+  discover: '<circle cx="12" cy="12" r="9"/><path d="m15.2 8.8-1.9 4.5-4.5 1.9 1.9-4.5z"/>',
+  looms: '<path d="m12 3.5 8.5 4.5-8.5 4.5L3.5 8z"/><path d="m3.5 12 8.5 4.5 8.5-4.5"/><path d="m3.5 16 8.5 4.5 8.5-4.5"/>',
+  create: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
+  machine: '<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19.5h20"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+  check: '<path d="M5 12.5 10 17.5 19 7"/>',
+  x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
+  arrow: '<path d="M7 17 17 7M8 7h9v9"/>',
+  send: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.5H15"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  users: '<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c.8-3.3 3.4-5 6.5-5s5.7 1.7 6.5 5M15.5 5.2a3.5 3.5 0 0 1 0 6.6M17.5 14.8c2 .6 3.4 2.2 4 4.7"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  lan: '<rect x="9" y="3.5" width="6" height="5" rx="1.2"/><rect x="3" y="15.5" width="6" height="5" rx="1.2"/><rect x="15" y="15.5" width="6" height="5" rx="1.2"/><path d="M12 8.5v3.5M6 15.5V12h12v3.5"/>',
+  cloud: '<path d="M7 18.5a4.2 4.2 0 0 1-.6-8.3A5.6 5.6 0 0 1 17 8.8a4.8 4.8 0 0 1 .3 9.7z"/>',
+  eyeOff: '<path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.9 8.4 2 12 2 12s3.6 7 10 7c1.8 0 3.4-.5 4.8-1.3M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+};
+const icon = (name, size = 18) => `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+const TICK = '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 5 8.6 9.6 3.6"/></svg>';
+const BRAID = '<span class="braid" aria-hidden="true"></span>';
+const YOU = '<span class="you-pill">You</span>';
+
+const modelChip = (m) => `<span class="model glass glass--chip" style="--c: var(--${m.thread})"><i class="dot"></i>${esc(m.name)}</span>`;
+const visTag = (loom) => (loom.visibility === 'private' ? `<span class="tag">${icon('lock', 13)}Private</span>` : `<span class="tag">${icon('globe', 13)}Public</span>`);
+const netChip = (loom) => `<span class="net-chip">${isInternet(loom) ? 'Internet' : 'Local'}</span>`;
+const netTag = (loom) => `<span class="tag">${icon(isInternet(loom) ? 'cloud' : 'lan', 13)}${isInternet(loom) ? 'Internet' : 'Local network'}</span>`;
+const meter = (n, cap) => `<span class="meter" aria-hidden="true"><i style="width: ${clamp((n / cap) * 100, 0, 100)}%"></i></span>`;
+const membersMeter = (loom) => `<span class="members-meter">${icon('users', 15)}<b class="num"><span class="sr">Members </span>${memberCount(loom)} / ${loom.cap}</b>${meter(memberCount(loom), loom.cap)}</span>`;
+const copyBtn = (text, what, size = 'btn--sm') => `<button type="button" class="btn btn--glass ${size}" data-copy="${esc(text)}">${icon('copy', 14)}<span class="lbl">Copy</span><span class="sr"> ${esc(what)}</span></button>`;
+
+/** An info hint: "?" button described by a visually hidden tooltip; shown by the floating tip. */
+let tipSeq = 0;
+function tip(text, about) {
+  const id = `tip-${++tipSeq}`;
+  return `<span class="tip"><button type="button" class="tip__btn" aria-label="About ${esc(about)}" aria-describedby="${id}">?</button><span class="sr" role="tooltip" id="${id}">${esc(text)}</span></span>`;
+}
+
+/** A segmented control. `options` are [value, label] pairs. */
+function seg(id, options, value, labelAttr, size = '') {
+  return `<div class="seg seg--inset${size ? ` seg--${size}` : ''}" role="group" id="${id}" ${labelAttr}>
+    <span class="seg__thumb" aria-hidden="true"></span>
+    ${options.map(([v, text]) => `<button type="button" data-value="${v}" aria-pressed="${v === value}">${text}</button>`).join('')}
+  </div>`;
+}
+
+function gpuText(gpu, compact) {
+  if (gpu.mode === 'none') return compact ? 'not needed' : 'Not required';
+  if (gpu.mode === 'any') return compact ? 'any' : 'Any GPU';
+  return `${gpu.gb} GB${compact ? '' : ' VRAM'}`;
+}
+
+/* ==========================================================================
+   Requirement checks: used by Discover (states) and the join check (rows).
+   ========================================================================== */
+const CHECKS = [
+  { key: 'cpu', group: 'cpu', label: 'CPU', short: 'CPU', ms: 600,
+    yours: (v) => `${v.cpuCores} cores`, detail: (v) => v.chip, need: (m) => `${m.cpu} cores`,
+    pass: (v, m) => v.cpuCores >= m.cpu, gap: (v, m) => `${m.cpu - v.cpuCores} cores short` },
+  { key: 'gpu', group: 'gpu', label: 'GPU', short: 'GPU', ms: 700,
+    yours: (v) => `${v.vramGB} GB VRAM`, detail: (v) => v.gpu, need: (m) => gpuText(m.gpu),
+    pass: (v, m) => m.gpu.mode === 'none' || (m.gpu.mode === 'any' ? v.vramGB > 0 : v.vramGB >= m.gpu.gb),
+    gap: (v, m) => (m.gpu.mode === 'any' ? 'No GPU found' : `${m.gpu.gb - v.vramGB} GB short`) },
+  { key: 'ram', group: 'ram', label: 'RAM', short: 'RAM', ms: 450,
+    yours: (v) => `${v.ramGB} GB`, need: (m) => `${m.ram} GB`,
+    pass: (v, m) => v.ramGB >= m.ram, gap: (v, m) => `${m.ram - v.ramGB} GB short` },
+  { key: 'os', group: 'os', label: 'Operating system', short: 'OS', ms: 300,
+    yours: (v) => v.osVersion, need: (m) => orList(m.os),
+    pass: (v, m) => m.os.includes(v.os), gap: () => 'Not supported' },
+  { key: 'down', group: 'net', label: 'Download', short: 'download', ms: 1300,
+    yours: (v) => `${v.net.down} Mbps`, need: (m) => `${m.down} Mbps`,
+    pass: (v, m) => v.net.down >= m.down, gap: (v, m) => `${m.down - v.net.down} Mbps short` },
+  { key: 'up', group: 'net', label: 'Upload', short: 'upload', ms: 1100,
+    yours: (v) => `${v.net.up} Mbps`, need: (m) => `${m.up} Mbps`,
+    pass: (v, m) => v.net.up >= m.up, gap: (v, m) => `${m.up - v.net.up} Mbps short` },
+  { key: 'latency', group: 'net', label: 'Latency', short: 'latency', ms: 500,
+    yours: (v) => `${v.net.latency} ms`, need: () => `${DATA.latencyLimit} ms or less`,
+    pass: (v) => v.net.latency <= DATA.latencyLimit, gap: (v) => `${v.net.latency - DATA.latencyLimit} ms over` },
+];
+/* Mode checks: a Local loom needs the same network; an Internet loom needs memory for the whole model. */
+const LAN_CHECK = { key: 'lan', group: 'network', label: 'Same network', short: 'network', ms: 400,
+  yours: (v) => v.network, need: () => 'Loom’s network',
+  pass: (v, min, loom) => v.network === loom.lan, gap: () => 'Different network' };
+const WHOLE_CHECK = { key: 'whole', group: 'ram', label: 'Holds whole model', short: 'whole model', ms: 350,
+  yours: (v) => `${usableGB(v)} GB`, detail: (v) => (v.vramGB > 0 ? 'GPU memory' : 'RAM'),
+  need: (min, loom) => `${modelOf(loom).needGB} GB`,
+  pass: (v, min, loom) => usableGB(v) >= modelOf(loom).needGB,
+  gap: (v, min, loom) => `${modelOf(loom).needGB - usableGB(v)} GB short` };
+const checksFor = (loom) => (isInternet(loom) ? [...CHECKS.slice(0, 3), WHOLE_CHECK, ...CHECKS.slice(3)] : [LAN_CHECK, ...CHECKS]);
+const groupsFor = (loom) => (isInternet(loom)
+  ? [['Hardware', ['cpu', 'gpu', 'ram', 'whole', 'os']], ['Internet speed', ['down', 'up', 'latency']]]
+  : [['Network', ['lan']], ['Hardware', ['cpu', 'gpu', 'ram', 'os']], ['Internet speed', ['down', 'up', 'latency']]]);
+const failedChecks = (v, loom) => checksFor(loom).filter((c) => !c.pass(v, loom.min, loom));
+
+/** How a loom relates to this machine, for its Discover card. */
+function loomState(loom) {
+  if (loom.you) return loom.you.role === 'owner' ? { kind: 'owner', text: 'You own this' } : { kind: 'member', text: 'You’re a member' };
+  if (loom.myRequest) return { kind: 'requested', text: 'Request sent' };
+  const fails = failedChecks(DATA.machine, loom);
+  if (fails.length) return { kind: 'below', text: `Below minimum: ${fails.map((c) => c.short).join(', ')}`, groups: fails.map((c) => c.group) };
+  if (memberCount(loom) >= loom.cap) return { kind: 'full', text: 'Full' };
+  return { kind: 'qualify', text: 'You qualify' };
+}
+
+function stateBadge(st) {
+  const mark = { qualify: icon('check', 16), below: icon('x', 16), full: icon('users', 16) }[st.kind] || '<i class="dot"></i>';
+  return `<span class="state state--${st.kind}">${mark}<span>${esc(st.text)}</span></span>`;
+}
+
+/** What a machine is doing in a loom: { kind, label, sub, progress }. */
+function statusOf(loom, member) {
+  const model = modelOf(loom);
+  const r = member.layers || member.copyOf;
+  if (member.you && loom.you?.paused) return { kind: 'paused', label: 'Paused', sub: `since ${loom.you.pausedSince || 'just now'}` };
+  switch (member.status) {
+    case 'serving': return { kind: 'serving', label: 'Serving', sub: isInternet(loom) ? `Full copy · ${sharePct(loom, member)}% of requests` : `layers ${rangeText(r)} of ${model.layers}` };
+    case 'downloading': {
+      const total = r && !isInternet(loom) ? shareGB(model, r) : model.downloadGB;
+      return { kind: 'downloading', label: `Downloading ${member.progress}%`, sub: `${one((total * member.progress) / 100)} of ${one(total)} GB`, progress: member.progress };
+    }
+    case 'standby': return { kind: 'standby', label: 'Standby', sub: r ? `copy of ${rangeText(r)}` : '' };
+    case 'covering': {
+      const covered = loom.members.find((x) => x !== member && x.layers && x.layers[0] === r[0]);
+      return { kind: 'covering', label: 'Covering', sub: `layers ${rangeText(r)}${covered ? ` for ${covered.you ? 'you' : first(covered.name)}` : ''}` };
+    }
+    case 'offline': return { kind: 'offline', label: 'Offline', sub: member.lastSeen ? `last seen ${member.lastSeen}` : '' };
+    default: return { kind: 'waiting', label: 'Waiting for members', sub: `${memberCount(loom)} of ${loom.cap} joined` };
+  }
+}
+function statusHtml(st, withSub = true) {
+  return `<span class="status-block"><span class="status status--${st.kind}">${esc(st.label)}</span>${st.progress != null ? meter(st.progress, 100) : ''}${withSub && st.sub ? `<span class="hint">${esc(st.sub)}</span>` : ''}</span>`;
+}
+
+function reqList(min, shortGroups = []) {
+  const items = [
+    ['cpu', 'CPU', `${min.cpu} cores`],
+    ['gpu', 'GPU', gpuText(min.gpu, true)],
+    ['ram', 'RAM', `${min.ram} GB`],
+    ['os', 'OS', min.os.length ? min.os.join(' / ') : 'none picked'],
+    ['net', 'Net', `${min.down} ↓ / ${min.up} ↑ Mbps`],
+  ];
+  return `<ul class="reqs" aria-label="Minimum requirements">${items.map(([g, k, v]) => `<li${shortGroups.includes(g) ? ' class="is-short"' : ''}><span>${k}</span>${esc(v)}</li>`).join('')}</ul>`;
+}
+
+/** A loom's card, as in Discover. `preview` is the Create view's live card. */
+function loomCard(loom, { preview = false } = {}) {
+  const m = modelOf(loom);
+  const st = preview ? { kind: 'qualify', text: 'You qualify' } : loomState(loom);
+  let action = '';
+  if (preview) action = '<span class="btn btn--dark btn--sm is-static" aria-hidden="true">Join</span>';
+  else if (st.kind === 'qualify') action = `<button type="button" class="btn btn--dark btn--sm" data-go="join-check" data-loom="${loom.id}">Join<span class="sr"> ${esc(loom.name)}</span></button>`;
+  else if (st.kind === 'requested') action = `<button type="button" class="btn btn--glass btn--sm" data-go="join-check" data-loom="${loom.id}">View<span class="sr"> request to ${esc(loom.name)}</span></button>`;
+  else if (st.kind === 'member' || st.kind === 'owner') action = `<button type="button" class="btn btn--glass btn--sm" data-go="loom" data-loom="${loom.id}">Open<span class="sr"> ${esc(loom.name)}</span></button>`;
+  return `
+  <article class="card glass" style="--c: var(--${m.thread})">
+    ${BRAID}
+    <div>
+      <div class="card__head">
+        <h3 class="card__name">${esc(loom.name) || '<span class="placeholder">Name your loom</span>'}</h3>
+        <span class="card__tags">${netChip(loom)}${loom.visibility === 'private' ? visTag(loom) : ''}</span>
+      </div>
+      <p class="card__desc">${esc(loom.description) || '<span class="placeholder">One line on what it’s for</span>'}</p>
+    </div>
+    <div class="card__meta">${modelChip(m)}<span>${esc(loom.owner)}</span></div>
+    ${membersMeter(loom)}
+    ${reqList(loom.min, st.groups)}
+    <footer class="card__foot">${stateBadge(st)}${action}</footer>
+  </article>`;
+}
+
+/* ==========================================================================
+   Segmented controls, sliders, copy, tooltips
+   ========================================================================== */
+function placeThumb(seg) {
+  const on = seg.querySelector('button[aria-pressed="true"]');
+  const thumb = seg.querySelector('.seg__thumb');
+  if (!on || !thumb) return;
+  thumb.style.width = `${on.offsetWidth}px`;
+  thumb.style.transform = `translateX(${on.offsetLeft}px)`;
+}
+function readySegs(root = document) {
+  for (const s of root.querySelectorAll('.seg')) {
+    s.classList.remove('is-ready');
+    placeThumb(s);
+    requestAnimationFrame(() => requestAnimationFrame(() => s.classList.add('is-ready')));
+  }
+}
+function bindSeg(s, onChange) {
+  if (!s) return;
+  s.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.getAttribute('aria-pressed') === 'true') return;
+    for (const x of s.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+    placeThumb(s);
+    onChange(b.dataset.value);
+  });
+}
+const segValue = (s) => s.querySelector('button[aria-pressed="true"]')?.dataset.value;
+
+function setFill(r) {
+  const lo = Number(r.min) || 0, hi = Number(r.max) || 100;
+  r.style.setProperty('--fill', `${((Number(r.value) - lo) / (hi - lo || 1)) * 100}%`);
+}
+const syncRanges = (root) => $$('input[type="range"]', root).forEach(setFill);
+document.addEventListener('input', (e) => { if (e.target.type === 'range') setFill(e.target); });
+
+async function copyText(btn, text) {
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    try {
+      const ta = Object.assign(document.createElement('textarea'), { value: text });
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch { ok = false; }
+  }
+  const lbl = btn.querySelector('.lbl');
+  if (lbl) {
+    lbl.textContent = ok ? 'Copied' : 'Failed';
+    clearTimeout(btn.copyTimer);
+    btn.copyTimer = setTimeout(() => { lbl.textContent = 'Copy'; }, 1600);
+  }
+  announce(ok ? 'Copied' : 'Couldn’t copy. Select the text and copy it instead.');
+}
+
+// One floating tooltip, positioned in the viewport, for every "?" hint.
+const floating = $('#floating-tip');
+let hideTimer = 0;
+function showTip(btn) {
+  clearTimeout(hideTimer);
+  const text = document.getElementById(btn.getAttribute('aria-describedby'))?.textContent;
+  if (!text) return;
+  floating.textContent = text;
+  floating.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const w = floating.offsetWidth, h = floating.offsetHeight;
+  const x = clamp(r.left + r.width / 2 - w / 2, 8, innerWidth - w - 8);
+  const y = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8;
+  floating.style.left = `${x}px`;
+  floating.style.top = `${y}px`;
+}
+function hideTip(now) {
+  clearTimeout(hideTimer);
+  const hide = () => { floating.hidden = true; };
+  if (now) hide(); else hideTimer = setTimeout(hide, 140);
+}
+document.addEventListener('pointerover', (e) => {
+  const b = e.target.closest?.('.tip__btn');
+  if (b) showTip(b); else if (e.target === floating) clearTimeout(hideTimer);
+});
+document.addEventListener('pointerout', (e) => { if (e.target.closest?.('.tip__btn') || e.target === floating) hideTip(); });
+document.addEventListener('focusin', (e) => { if (e.target.matches?.('.tip__btn')) showTip(e.target); });
+document.addEventListener('focusout', (e) => { if (e.target.matches?.('.tip__btn')) hideTip(true); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(true); });
+addEventListener('scroll', () => hideTip(true), { passive: true, capture: true });
+
+/* ==========================================================================
+   Views. Each has title(), html() and an optional mount(root) for its events.
+   ========================================================================== */
+const state = {
+  loomId: DATA.defaults.loom,
+  joinLoomId: DATA.defaults.joinCheck,
+  tab: 'overview',
+  search: '',
+  onlyQualify: false,
+  outcome: 'pass',
+  draft: structuredClone(DATA.createDraft),
+  created: null,
+};
+
+/* Discover ---------------------------------------------------------------- */
+const Discover = {
+  title: () => 'Discover',
+  html() {
+    return `
+    <header class="view-head">
+      <div class="title"><h1 tabindex="-1">Discover</h1>${tip('Looms to join. Owners approve each request.', 'Discover')}</div>
+      <form class="join-id" id="join-id-form" novalidate>
+        <div class="join-id__field">
+          <label class="sr" for="join-id">Loom ID</label>
+          <input class="input input--sm mono" id="join-id" placeholder="LM-XXXX-XXXX" autocomplete="off" spellcheck="false" aria-describedby="join-id-msg">
+          <p class="field-msg" id="join-id-msg" role="status"></p>
+        </div>
+        <button class="btn btn--dark btn--sm" type="submit">Join with ID</button>
+        ${tip('Private looms aren’t listed. Ask the owner for the ID.', 'joining with an ID')}
+      </form>
+    </header>
+    <div class="toolbar">
+      <div class="search">
+        ${icon('search', 17)}
+        <label class="sr" for="discover-search">Search looms</label>
+        <input class="input input--sm" id="discover-search" type="search" placeholder="Search name, model, owner" value="${esc(state.search)}" autocomplete="off">
+      </div>
+      <label class="check" for="only-qualify"><input type="checkbox" id="only-qualify"${state.onlyQualify ? ' checked' : ''}><span class="box">${TICK}</span>Only looms I qualify for</label>
+      <span class="toolbar__count" id="discover-count" aria-live="polite"></span>
+    </div>
+    <section>
+      <div class="section-head">
+        <div class="label-row"><h2>On this network</h2>${tip('Local-network looms found nearby. They only work on this network.', 'looms on this network')}</div>
+        <span class="hint net-name"><i class="online" aria-hidden="true"></i>${esc(DATA.machine.network)}</span>
+      </div>
+      <div class="cards" id="cards-local"></div>
+    </section>
+    <section class="section">
+      <div class="section-head"><div class="label-row"><h2>Public looms</h2>${tip('Internet looms. Machines join from anywhere and each holds the whole model.', 'public looms')}</div></div>
+      <div class="cards" id="cards-public"></div>
+    </section>`;
+  },
+  mount(root) {
+    const update = () => {
+      const q = state.search.trim().toLowerCase();
+      const listed = (net) => DATA.looms.filter((l) => l.visibility === 'public' && isInternet(l) === net);
+      const keep = (l) => (!q || [l.name, modelOf(l).name, l.owner, l.description].join(' ').toLowerCase().includes(q))
+        && (!state.onlyQualify || !failedChecks(DATA.machine, l).length);
+      const fill = (id, net, none) => {
+        const shown = listed(net).filter(keep);
+        $(id, root).innerHTML = shown.length ? shown.map((l) => loomCard(l)).join('') : `<p class="empty">${none}</p>`;
+        return shown.length;
+      };
+      const n = fill('#cards-local', false, 'No looms on this network.') + fill('#cards-public', true, 'No looms match.');
+      const total = listed(false).length + listed(true).length;
+      $('#discover-count', root).textContent = n === total ? `${total} looms` : `${n} of ${total} looms`;
+    };
+    update();
+    $('#discover-search', root).addEventListener('input', (e) => { state.search = e.target.value; update(); });
+    $('#only-qualify', root).addEventListener('change', (e) => { state.onlyQualify = e.target.checked; update(); });
+    $('#join-id-form', root).addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('#join-id', root), msg = $('#join-id-msg', root);
+      const s = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!/^LM[A-Z0-9]{8}$/.test(s)) {
+        input.setAttribute('aria-invalid', 'true');
+        msg.textContent = 'IDs look like LM-7K3Q-92XD';
+        input.focus();
+        return;
+      }
+      const id = `LM-${s.slice(2, 6)}-${s.slice(6)}`;
+      let loom = loomById(id);
+      if (loom?.you) return go('loom', { loomId: id, tab: 'overview' });
+      if (!loom) { loom = DATA.looms.find((l) => l.foundById); loom.id = id; }
+      go('join-check', { joinLoomId: loom.id, outcome: 'pass' });
+    });
+    $('#join-id', root).addEventListener('input', (e) => { e.target.removeAttribute('aria-invalid'); $('#join-id-msg', root).textContent = ''; });
+  },
+};
+
+/* Join check ---------------------------------------------------------------- */
+const JoinCheck = {
+  title: () => `Join ${loomById(state.joinLoomId)?.name || ''}`,
+  html() {
+    const loom = loomById(state.joinLoomId) || loomById(DATA.defaults.joinCheck);
+    state.joinLoomId = loom.id;
+    const m = modelOf(loom);
+    const share = loom.joinShare;
+    const rows = (keys) => keys.map((k) => checksFor(loom).find((c) => c.key === k)).map((c) => `
+      <tr data-check="${c.key}"><th scope="row">${c.label}</th><td></td><td><b>${esc(c.need(loom.min, loom))}</b></td><td class="res-cell"></td></tr>`).join('');
+    const download = isInternet(loom)
+      ? `<div class="kv"><dt>Download ${tip(`A full copy of ${m.name}. Every member holds the whole model.`, 'the download')}</dt><dd class="num">about ${m.downloadGB} GB</dd></div>`
+      : share ? `<div class="kv"><dt>Download ${tip(`${share.standby ? 'A standby copy of' : 'Your share:'} layers ${rangeText(share.layers)} of ${m.name}. Standbys step in when a member goes offline.`, 'the download')}</dt><dd class="num">about ${Math.round(shareGB(m, share.layers))} GB</dd></div>` : '';
+    return `
+    <header class="view-head">
+      <div>
+        <p class="eyebrow">Join a loom</p>
+        <div class="title"><h1 tabindex="-1">${esc(loom.name)}</h1></div>
+      </div>
+    </header>
+    <div class="summary-row">
+      <span class="card__meta">${modelChip(m)}${netTag(loom)}${visTag(loom)}</span>
+      <dl class="facts">
+        <div class="kv"><dt>Owner</dt><dd>${esc(loom.owner)}</dd></div>
+        <div class="kv"><dt>Members</dt><dd>${membersMeter(loom)}</dd></div>
+        ${download}
+      </dl>
+    </div>
+    <div class="section-head checks-head">
+      <div class="label-row"><h2>This machine vs the minimums</h2>${tip('Shareloom tests this machine. Nothing is shared until you join.', 'the checks')}</div>
+      <div class="outcome">
+        <span class="hint" id="check-who"></span>
+        ${seg('outcome-seg', [['pass', 'Example: passes'], ['fail', 'Example: fails']], state.outcome, 'aria-label="Preview an outcome"', 'sm')}
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="checks">
+        <thead><tr><th scope="col">Check</th><th scope="col">Your machine</th><th scope="col">Loom minimum</th><th scope="col">Result</th></tr></thead>
+        ${groupsFor(loom).map(([name, keys]) => `<tbody><tr class="group"><th colspan="4" scope="colgroup">${name}</th></tr>${rows(keys)}</tbody>`).join('')}
+      </table>
+    </div>
+    <div id="join-result" aria-live="polite"></div>`;
+  },
+  mount(root) {
+    bindSeg($('#outcome-seg', root), (v) => { state.outcome = v; runChecks(root); });
+    runChecks(root);
+  },
+};
+
+/** Animates each row from "Testing" to its result; instant under reduced motion. */
+function runChecks(root) {
+  clearTimers();
+  const loom = loomById(state.joinLoomId);
+  const v = state.outcome === 'pass' ? DATA.machine : DATA.failExample;
+  $('#check-who', root).textContent = state.outcome === 'pass' ? DATA.machine.name : DATA.failExample.label;
+  const rows = checksFor(loom).map((c) => [c, $(`tr[data-check="${c.key}"]`, root)]);
+  const result = $('#join-result', root);
+  const done = (c, tr) => {
+    const pass = c.pass(v, loom.min, loom);
+    tr.className = pass ? 'is-pass' : 'is-fail';
+    tr.cells[1].innerHTML = `<b>${esc(c.yours(v))}</b>${c.detail ? `<small>${esc(c.detail(v))}</small>` : ''}`;
+    tr.cells[3].innerHTML = pass
+      ? `<span class="res res--pass">${icon('check', 16)}Passed</span>`
+      : `<span class="res res--fail">${icon('x', 16)}${esc(c.gap(v, loom.min, loom))}</span>`;
+  };
+  for (const [, tr] of rows) {
+    tr.className = '';
+    tr.cells[1].innerHTML = '<span class="waiting">Waiting</span>';
+    tr.cells[3].innerHTML = '';
+  }
+  if (reducedMotion.matches) {
+    rows.forEach(([c, tr]) => done(c, tr));
+    return finishChecks(root, loom, v);
+  }
+  result.innerHTML = '';
+  let i = 0;
+  const step = () => {
+    if (i === rows.length) return finishChecks(root, loom, v);
+    const [c, tr] = rows[i++];
+    tr.cells[1].innerHTML = '<span class="testing"><i class="spin"></i>Testing…</span>';
+    later(() => { done(c, tr); step(); }, c.ms);
+  };
+  step();
+}
+
+function finishChecks(root, loom, v) {
+  const box = $('#join-result', root);
+  const m = modelOf(loom);
+  const checks = checksFor(loom);
+  const fails = failedChecks(v, loom);
+  const rerun = `<button type="button" class="btn btn--glass btn--sm" id="rerun">${icon('refresh', 15)}Run again</button>`;
+  const arrow = `<span class="arrow">${icon('arrow')}</span>`;
+  if (fails.length) {
+    box.innerHTML = `
+    <div class="result result--fail">
+      <div>
+        <h2>${icon('x', 20)}Short on ${fails.length} of ${checks.length}</h2>
+        <ul class="shortfalls">${fails.map((c) => `<li><b>${c.label}</b> <span class="gap">${esc(c.gap(v, loom.min, loom))}</span></li>`).join('')}</ul>
+      </div>
+      <div class="result__actions">${rerun}<button type="button" class="btn btn--primary" data-go="discover" data-qualify><span>Looms I qualify for</span>${arrow}</button></div>
+    </div>`;
+  } else if (loom.you) {
+    box.innerHTML = `
+    <div class="result result--pass">
+      <h2>${icon('check', 20)}You’re in this loom</h2>
+      <div class="result__actions"><button type="button" class="btn btn--primary" data-go="loom" data-loom="${loom.id}"><span>Open loom</span>${arrow}</button></div>
+    </div>`;
+  } else if (loom.myRequest) {
+    box.innerHTML = `
+    <div class="result result--pass">
+      <div>
+        <h2 tabindex="-1" id="sent-title">${icon('check', 20)}Request sent</h2>
+        <p class="hint">${esc(loom.owner)} approves requests</p>
+      </div>
+      <div class="result__actions">
+        <button type="button" class="btn btn--glass btn--sm" id="withdraw">Withdraw request</button>
+        <button type="button" class="btn btn--dark btn--sm" data-go="my-looms">My looms</button>
+      </div>
+    </div>`;
+  } else if (memberCount(loom) >= loom.cap) {
+    box.innerHTML = `
+    <div class="result result--fail">
+      <h2>${icon('users', 20)}Passed, but the loom is full</h2>
+      <div class="result__actions"><button type="button" class="btn btn--primary" data-go="discover" data-qualify><span>Other looms</span>${arrow}</button></div>
+    </div>`;
+  } else {
+    const gb = isInternet(loom) ? m.downloadGB : loom.joinShare ? Math.round(shareGB(m, loom.joinShare.layers)) : null;
+    box.innerHTML = `
+    <div class="result result--pass">
+      <div>
+        <h2>${icon('check', 20)}All ${checks.length} checks passed</h2>
+        ${gb ? `<p class="hint">Downloads about ${gb} GB once approved.</p>` : ''}
+      </div>
+      <div class="result__actions">${rerun}<button type="button" class="btn btn--primary" id="request-join"><span>Request to join</span>${arrow}</button></div>
+    </div>`;
+  }
+  $('#rerun', box)?.addEventListener('click', () => runChecks(root));
+  $('#request-join', box)?.addEventListener('click', () => {
+    loom.myRequest = { when: 'Just now' };
+    updateNav(currentRoute());
+    finishChecks(root, loom, v);
+    $('#sent-title', box)?.focus();
+    announce('Request sent');
+  });
+  $('#withdraw', box)?.addEventListener('click', () => {
+    delete loom.myRequest;
+    updateNav(currentRoute());
+    finishChecks(root, loom, v);
+    $('#request-join', box)?.focus();
+    announce('Request withdrawn');
+  });
+}
+
+/* My looms -------------------------------------------------------------------- */
+const MyLooms = {
+  title: () => 'My looms',
+  html() {
+    const mine = myLooms();
+    const owned = mine.filter((l) => l.you.role === 'owner').length;
+    const running = sum(mine.filter((l) => !l.you.paused).map((l) => l.you.memGB));
+    return `
+    <header class="view-head">
+      <div class="title"><h1 tabindex="-1">My looms</h1></div>
+      <div class="head-actions">
+        <button type="button" class="btn btn--glass btn--sm" data-go="discover">Find a loom</button>
+        <button type="button" class="btn btn--dark btn--sm" data-go="create">${icon('plus', 16)}Create loom</button>
+      </div>
+    </header>
+    <dl class="stats">
+      <div class="kv"><dt>Looms</dt><dd>${mine.length} <small>${owned} owned</small></dd></div>
+      <div class="kv"><dt>Served today ${tip('Requests this machine handled today, across your looms.', 'served today')}</dt><dd>${fmt(sum(mine.map((l) => l.you.servedToday)))}</dd></div>
+      <div class="kv"><dt>Memory given</dt><dd>${running} <small>of ${DATA.machine.ramGB} GB</small></dd></div>
+    </dl>
+    <div class="section rows">${mine.map(myLoomRow).join('')}${requestedLooms().map(waitingRow).join('')}</div>`;
+  },
+};
+
+function myLoomRow(loom) {
+  const m = modelOf(loom);
+  const owner = loom.you.role === 'owner';
+  const waiting = owner ? requestsOf(loom).length : 0;
+  const pill = waiting ? `<button type="button" class="pill-btn" data-go="loom" data-loom="${loom.id}" data-tab="requests"><span class="badge">${waiting}</span>${waiting === 1 ? 'request' : 'requests'}</button>` : '';
+  return `
+  <article class="row" style="--c: var(--${m.thread})">
+    <span class="thread" aria-hidden="true"></span>
+    <div class="row__name">
+      <h3>${esc(loom.name)}</h3>
+      <div class="card__meta">${modelChip(m)}${netChip(loom)}<span class="tag${owner ? ' tag--owner' : ''}">${owner ? 'Owner' : 'Member'}</span>${pill}</div>
+    </div>
+    <div class="row__cells">
+      <div class="kv"><span>Members</span>${membersMeter(loom)}</div>
+      <div class="kv"><span>This machine</span>${statusHtml(statusOf(loom, yourMember(loom)))}</div>
+      <div class="kv"><span>Served today</span><b class="num">${fmt(loom.you.servedToday)}</b></div>
+    </div>
+    <div class="row__actions">
+      <button type="button" class="btn btn--glass btn--sm" data-go="loom" data-loom="${loom.id}">Open<span class="sr"> ${esc(loom.name)}</span></button>
+      <button type="button" class="btn btn--dark btn--sm" data-go="loom" data-loom="${loom.id}" data-tab="use">Use<span class="sr"> ${esc(m.name)}</span></button>
+    </div>
+  </article>`;
+}
+
+/** A loom this machine has asked to join; the owner hasn't answered yet. */
+function waitingRow(loom) {
+  const m = modelOf(loom);
+  return `
+  <article class="row" style="--c: var(--${m.thread})">
+    <span class="thread" aria-hidden="true"></span>
+    <div class="row__name">
+      <h3>${esc(loom.name)}</h3>
+      <div class="card__meta">${modelChip(m)}${netChip(loom)}<span class="tag">Requested</span></div>
+    </div>
+    <div class="row__cells">
+      <div class="kv"><span>Members</span>${membersMeter(loom)}</div>
+      <div class="kv"><span>This machine</span>${statusHtml({ kind: 'waiting', label: 'Waiting for approval', sub: `${loom.owner} approves requests` })}</div>
+      <div class="kv"><span>Served today</span><b class="num muted">–</b></div>
+    </div>
+    <div class="row__actions">
+      <button type="button" class="btn btn--glass btn--sm" data-withdraw="${loom.id}">Withdraw<span class="sr"> request to ${esc(loom.name)}</span></button>
+    </div>
+  </article>`;
+}
+
+/* Loom ------------------------------------------------------------------------- */
+const currentLoom = () => loomById(state.loomId) || loomById(DATA.defaults.loom);
+
+const LoomView = {
+  title: () => currentLoom().name,
+  html() {
+    const loom = currentLoom();
+    state.loomId = loom.id;
+    const m = modelOf(loom);
+    const owner = loom.you?.role === 'owner';
+    if (!owner && ['settings', 'requests'].includes(state.tab)) state.tab = 'overview';
+    const tabs = [['overview', 'Overview'], ['use', 'Use'], ...(owner ? [['requests', reqTabLabel(loom)], ['settings', 'Settings']] : [])];
+    const me = yourMember(loom);
+    return `
+    <header class="loom-head">
+      <p class="eyebrow">${owner ? '<span class="tag tag--owner">Owner</span>' : `Member · owned by ${esc(loom.owner)}`}</p>
+      <div class="title"><h1 tabindex="-1">${esc(loom.name)}</h1></div>
+      <span class="card__meta">${modelChip(m)}<span>${m.params}, ${m.quant}</span>${netTag(loom)}<span id="head-vis">${visTag(loom)}</span></span>
+      <dl class="facts">
+        <div class="kv"><dt>Loom ID</dt><dd><span class="id-value"><span class="mono">${loom.id}</span>${copyBtn(loom.id, 'loom ID', 'btn--xs')}</span></dd></div>
+        <div class="kv"><dt>Members</dt><dd id="head-members">${membersMeter(loom)}</dd></div>
+        ${me ? `<div class="kv"><dt>This machine</dt><dd>${statusHtml(statusOf(loom, me))}</dd></div>` : ''}
+      </dl>
+    </header>
+    <div class="tabs-row">${seg('loom-tabs', tabs, state.tab, 'aria-label="Loom sections"')}</div>
+    <div id="tab-panel">${TABS[state.tab].html(loom)}</div>`;
+  },
+  mount(root) {
+    const loom = currentLoom();
+    const panel = $('#tab-panel', root);
+    bindSeg($('#loom-tabs', root), (v) => {
+      state.tab = v;
+      panel.innerHTML = TABS[v].html(loom);
+      TABS[v].mount?.(panel, loom);
+      readySegs(panel);
+      syncRanges(panel);
+    });
+    TABS[state.tab].mount?.(panel, loom);
+  },
+};
+
+const TABS = {
+  overview: {
+    html(loom) {
+      const m = modelOf(loom);
+      const owner = loom.you?.role === 'owner';
+      const internet = isInternet(loom);
+      const s = loom.stats;
+      const order = (x) => (x.layers ? 0 : x.status === 'standby' || x.status === 'covering' ? 1 : x.status === 'downloading' ? 2 : 3);
+      const members = (loom.members || []).slice().sort(internet
+        ? (a, b) => servedOf(loom, b) - servedOf(loom, a)
+        : (a, b) => order(a) - order(b) || (a.layers?.[0] ?? 0) - (b.layers?.[0] ?? 0));
+      return `
+      <div class="panel-gap">
+        ${internet ? requestShare(loom, m) : modelSplit(loom, m)}
+        ${s ? `<dl class="stats">
+          <div class="kv"><dt>Requests today</dt><dd>${fmt(s.requestsToday)}</dd></div>
+          <div class="kv"><dt>Speed</dt><dd>${s.tokensPerSec} <small>tokens/s</small></dd></div>
+          <div class="kv"><dt>Uptime, 7 days</dt><dd>${s.uptime}<small>%</small></dd></div>
+          <div class="kv"><dt>${internet ? 'Per machine' : 'Model'}</dt><dd>${m.downloadGB} <small>GB</small></dd></div>
+        </dl>` : ''}
+        <section>
+          <div class="section-head"><h2>Members</h2><span class="hint num">${memberCount(loom)} of ${loom.cap}</span></div>
+          <div class="table-wrap">
+            <table class="members">
+              <thead><tr><th scope="col">Member</th><th scope="col" class="col-city">City</th><th scope="col">Machine</th><th scope="col">${internet ? 'Requests' : 'Layers'}</th><th scope="col">Status</th>${owner ? '<th scope="col"><span class="sr">Actions</span></th>' : ''}</tr></thead>
+              <tbody>${members.map((x) => memberRow(loom, x, owner)).join('')}</tbody>
+            </table>
+          </div>
+        </section>
+      </div>`;
+    },
+    mount(panel, loom) {
+      $('.members', panel)?.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-remove]');
+        if (!b) return;
+        loom.members = loom.members.filter((x) => x.name !== b.dataset.remove);
+        panel.innerHTML = TABS.overview.html(loom);
+        TABS.overview.mount(panel, loom);
+        refreshOwnerCounts(loom);
+        announce(`Removed ${b.dataset.remove}`);
+      });
+    },
+  },
+  requests: {
+    html(loom) {
+      const list = requestsOf(loom);
+      const full = memberCount(loom) >= loom.cap;
+      return `
+      <div id="req-root">
+        <section>
+          <div class="section-head">
+            <div class="label-row"><h2 tabindex="-1" id="req-title">Requests</h2>${tip('Machines that passed every check. They join when you approve.', 'requests')}</div>
+            <span class="hint num">${list.length} waiting · ${memberCount(loom)} of ${loom.cap} members</span>
+          </div>
+          ${list.length ? `<div class="req-list">${list.map((r) => requestRow(loom, r, full)).join('')}</div>` : '<p class="empty">No requests.</p>'}
+        </section>
+      </div>`;
+    },
+    mount(panel, loom) {
+      $('#req-root', panel).addEventListener('click', (e) => {
+        const b = e.target.closest('[data-req]');
+        if (!b || b.disabled) return;
+        const i = requestsOf(loom).findIndex((r) => r.id === b.dataset.id);
+        if (i < 0) return;
+        const [r] = loom.requests.splice(i, 1);
+        if (b.dataset.req === 'approve') loom.members.push(newMember(loom, r));
+        panel.innerHTML = TABS.requests.html(loom);
+        TABS.requests.mount(panel, loom);
+        refreshOwnerCounts(loom);
+        $('#req-title', panel).focus();
+        announce(`${b.dataset.req === 'approve' ? 'Approved' : 'Declined'} ${r.name}`);
+      });
+    },
+  },
+  use: {
+    html(loom) {
+      const m = modelOf(loom);
+      const me = yourMember(loom);
+      const st = me ? statusOf(loom, me) : null;
+      const serving = (loom.members || []).filter((x) => statusOf(loom, x).kind === 'serving').length;
+      const curl = `curl ${DATA.endpoint}/chat/completions \\\n  -H "Authorization: Bearer $SHARELOOM_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${m.id}", "messages": [{"role": "user", "content": "Hello"}]}'`;
+      return `
+      <div class="use-grid">
+        <section class="chat glass" aria-label="Try ${esc(m.name)}">
+          <div class="chat__head">
+            ${modelChip(m)}
+            <span class="hint">${serving} machines serving${st && st.kind !== 'serving' ? ` · yours ${st.kind === 'paused' ? 'paused' : 'not yet'}` : ''}</span>
+          </div>
+          <ol class="chat__log" id="chat-log">${DATA.chat.map((x) => chatMsg(x, m)).join('')}</ol>
+          <form class="chat__form" id="chat-form">
+            <label class="sr" for="chat-input">Message ${esc(m.name)}</label>
+            <input class="input input--sm" id="chat-input" placeholder="Message ${esc(m.name)}" autocomplete="off">
+            <button class="btn btn--dark btn--sm" type="submit">${icon('send', 16)}Send</button>
+          </form>
+        </section>
+        <section class="api" aria-labelledby="api-title">
+          <div class="label-row"><h2 class="h2" id="api-title">Local API</h2>${tip('OpenAI-compatible. Listens on this machine; requests go to the loom.', 'the local API')}</div>
+          <div class="field">
+            <label for="api-endpoint">Endpoint</label>
+            <div class="copy-field"><input class="input input--sm mono" id="api-endpoint" readonly value="${DATA.endpoint}">${copyBtn(DATA.endpoint, 'endpoint')}</div>
+          </div>
+          <div class="field">
+            <label for="api-model">Model</label>
+            <div class="copy-field"><input class="input input--sm mono" id="api-model" readonly value="${m.id}">${copyBtn(m.id, 'model name')}</div>
+          </div>
+          <div class="field">
+            <div class="label-row"><label class="label" for="api-key">API key</label>${tip('Lets apps on this machine use your looms. Keep it private.', 'the API key')}</div>
+            <div class="copy-field">
+              <input class="input input--sm mono" id="api-key" readonly value="${maskKey(DATA.apiKey)}">
+              <button type="button" class="btn btn--glass btn--sm btn--icon" id="reveal-key" aria-pressed="false" aria-controls="api-key" aria-label="Show API key">${icon('eye', 16)}</button>
+              ${copyBtn(DATA.apiKey, 'API key')}
+            </div>
+          </div>
+          <div class="field">
+            <div class="field__top"><span class="label" id="curl-label">curl</span>${copyBtn(curl, 'curl command', 'btn--xs')}</div>
+            <pre class="code" aria-labelledby="curl-label" tabindex="0"><code>${esc(curl)}</code></pre>
+          </div>
+        </section>
+      </div>`;
+    },
+    mount(panel, loom) {
+      const m = modelOf(loom);
+      const log = $('#chat-log', panel), input = $('#chat-input', panel);
+      log.scrollTop = log.scrollHeight;
+      $('#chat-form', panel).addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = '';
+        log.insertAdjacentHTML('beforeend', chatMsg({ from: 'you', text }, m));
+        log.insertAdjacentHTML('beforeend', `<li class="msg msg--model" id="typing" style="--c: var(--${m.thread})"><span class="msg__who"><i class="dot"></i>${esc(m.name)}</span><span class="bubble typing" aria-label="Writing"><i></i><i></i><i></i></span></li>`);
+        log.scrollTop = log.scrollHeight;
+        later(() => {
+          $('#typing', log)?.remove();
+          log.insertAdjacentHTML('beforeend', chatMsg({ from: 'model', text: 'Mockup: no model runs here. In the app, the loom answers.' }, m));
+          log.scrollTop = log.scrollHeight;
+        }, reducedMotion.matches ? 0 : 900);
+      });
+      const reveal = $('#reveal-key', panel), key = $('#api-key', panel);
+      reveal.addEventListener('click', () => {
+        const show = reveal.getAttribute('aria-pressed') !== 'true';
+        reveal.setAttribute('aria-pressed', String(show));
+        key.value = show ? DATA.apiKey : maskKey(DATA.apiKey);
+        reveal.querySelector('svg').outerHTML = icon(show ? 'eyeOff' : 'eye', 16);
+      });
+    },
+  },
+  settings: {
+    html(loom) {
+      const n = memberCount(loom);
+      const others = (loom.members || []).filter((x) => !x.you);
+      return `
+      <form class="settings" id="settings-form" novalidate>
+        <section>
+          <h2 class="h2">Who can join</h2>
+          <div class="form-grid">
+            <div class="field">
+              <span class="label" id="settings-vis-label">Visibility</span>
+              <div class="inline-row">${seg('settings-vis', [['public', 'Public'], ['private', 'Private']], loom.visibility, 'aria-labelledby="settings-vis-label"')}<span class="hint" id="settings-vis-hint">${VIS_HINT[loom.visibility]}</span></div>
+            </div>
+            ${capField('settings', loom.cap, n)}
+          </div>
+        </section>
+        <section class="section">
+          <div class="label-row"><h2 class="h2">Minimums</h2>${tip('Checked before anyone joins.', 'minimums')}</div>
+          <div class="form-grid">${reqFields('settings', loom.min)}</div>
+        </section>
+        <div class="form-actions section">
+          <button class="btn btn--dark btn--sm" type="submit">Save changes</button>
+          <span class="hint" id="settings-msg" role="status">Current members stay, even below new minimums.</span>
+        </div>
+      </form>
+      <section class="section settings">
+        <h2 class="h2">Ownership</h2>
+        <div class="field">
+          <label for="transfer-to">Transfer to</label>
+          <div class="inline-row">
+            <select class="input input--sm" id="transfer-to">${others.map((x) => `<option>${esc(x.name)}</option>`).join('')}</select>
+            <button type="button" class="btn btn--glass btn--sm" id="transfer">Transfer</button>
+            ${tip('They accept first. You stay a member.', 'transferring')}
+          </div>
+          <p class="hint" id="transfer-msg" role="status"></p>
+        </div>
+        <div class="section">
+          <button type="button" class="btn btn--glass btn--sm btn--danger" id="close-loom" aria-expanded="false" aria-controls="close-confirm">Close loom</button>
+          <div class="confirm" id="close-confirm" hidden>
+            <span>Stops ${esc(modelOf(loom).name)} for all ${n} members.</span>
+            <button type="button" class="btn btn--glass btn--xs" id="close-cancel">Keep</button>
+            <button type="button" class="btn btn--dark btn--xs" id="close-yes">Close for everyone</button>
+          </div>
+          <p class="hint" id="close-msg" role="status"></p>
+        </div>
+      </section>`;
+    },
+    mount(panel, loom) {
+      bindSeg($('#settings-vis', panel), (v) => { $('#settings-vis-hint', panel).textContent = VIS_HINT[v]; });
+      bindSeg($('#settings-gpu', panel), (v) => { $('#settings-vram', panel).disabled = v !== 'vram'; });
+      bindCap(panel, 'settings');
+      $('#settings-form', panel).addEventListener('submit', (e) => {
+        e.preventDefault();
+        const msg = $('#settings-msg', panel);
+        const min = readReqs(panel, 'settings');
+        if (!min.os.length) { msg.textContent = 'Pick at least one operating system.'; msg.classList.add('is-warn'); return; }
+        loom.min = min;
+        loom.cap = clampInt($('#settings-cap', panel).value, memberCount(loom), 64, loom.cap);
+        loom.visibility = segValue($('#settings-vis', panel));
+        $('#head-members').innerHTML = membersMeter(loom);
+        $('#head-vis').innerHTML = visTag(loom);
+        msg.classList.remove('is-warn');
+        msg.textContent = 'Saved. Current members stay.';
+      });
+      $('#transfer', panel).addEventListener('click', () => {
+        $('#transfer-msg', panel).textContent = `Request sent to ${$('#transfer-to', panel).value}.`;
+      });
+      const closeBtn = $('#close-loom', panel), confirm = $('#close-confirm', panel);
+      const toggle = (open) => { confirm.hidden = !open; closeBtn.setAttribute('aria-expanded', String(open)); };
+      closeBtn.addEventListener('click', () => toggle(confirm.hidden));
+      $('#close-cancel', panel).addEventListener('click', () => { toggle(false); closeBtn.focus(); });
+      $('#close-yes', panel).addEventListener('click', () => { toggle(false); $('#close-msg', panel).textContent = 'Mockup: nothing was closed.'; });
+    },
+  },
+};
+
+function modelSplit(loom, m) {
+  const segs = holders(loom);
+  const split = segs.length ? `
+    <div class="segs" role="img" aria-label="${esc(`${m.name} layers by machine: ${segs.map((x) => `${nameOf(x)} ${rangeText(x.layers)}`).join(', ')}`)}">
+      ${segs.map((x) => {
+        const live = statusOf(loom, x).kind === 'serving';
+        return `<div class="segs__item${x.you ? ' is-you' : ''}${live ? '' : ' is-pending'}" style="flex-grow: ${span(x.layers)}"><span class="segs__bar"></span><span class="segs__cap"><b>${x.you ? 'You' : esc(first(x.name))}</b> ${rangeText(x.layers)}</span></div>`;
+      }).join('')}
+    </div>
+    <div class="segs-scale" aria-hidden="true"><span>Layer 0</span><span>Layer ${m.layers - 1}</span></div>`
+    : `<p class="empty">Starts at about ${m.needGB} GB across the loom.</p>`;
+  return `
+  <section style="--c: var(--${m.thread})">
+    <div class="section-head">
+      <div class="label-row"><h2>Model split</h2>${tip('Each machine holds a range of layers. Hatched: not serving yet. Standbys keep copies.', 'the model split')}</div>
+      <span class="hint num">${m.layers} layers · ${segs.length} machines</span>
+    </div>
+    ${split}
+  </section>`;
+}
+
+/** Internet looms: every machine holds the whole model, so the bar is each one's share of today's requests. */
+function requestShare(loom, m) {
+  const items = (loom.members || []).filter((x) => servedOf(loom, x) > 0).sort((a, b) => servedOf(loom, b) - servedOf(loom, a));
+  const bar = items.length ? `
+    <div class="segs" role="img" aria-label="${esc(`${m.name} requests today by machine: ${items.map((x) => `${nameOf(x)} ${sharePct(loom, x)}%`).join(', ')}`)}">
+      ${items.map((x) => `<div class="segs__item${x.you ? ' is-you' : ''}" style="flex-grow: ${servedOf(loom, x)}"><span class="segs__bar"></span><span class="segs__cap"><b>${x.you ? 'You' : esc(first(x.name))}</b> ${sharePct(loom, x)}%</span></div>`).join('')}
+    </div>`
+    : '<p class="empty">Shares show once requests come in.</p>';
+  return `
+  <section style="--c: var(--${m.thread})">
+    <div class="section-head">
+      <div class="label-row"><h2>Request share</h2>${tip('Every machine holds the full model. The loom shares requests between them.', 'the request share')}</div>
+      <span class="hint num">${items.length} machines · today</span>
+    </div>
+    ${bar}
+  </section>`;
+}
+
+function memberRow(loom, x, owner) {
+  const m = modelOf(loom);
+  const st = statusOf(loom, x);
+  const r = x.layers || x.copyOf;
+  const share = isInternet(loom)
+    ? (x.status === 'serving' || servedOf(loom, x) ? `Full copy<small>${sharePct(loom, x)}%</small>` : '<span class="muted">Full copy</span>')
+    : x.layers ? `${rangeText(x.layers)}<small>${one(shareGB(m, x.layers))} GB</small>` : r ? `<span class="muted">copy of ${rangeText(r)}</span>` : '<span class="muted">none</span>';
+  const sub = ['paused', 'covering', 'offline', 'waiting'].includes(st.kind) ? st.sub : '';
+  const remove = owner ? `<td class="act">${x.you ? '' : `<button type="button" class="btn btn--glass btn--xs" data-remove="${esc(x.name)}">Remove<span class="sr"> ${esc(x.name)}</span></button>`}</td>` : '';
+  return `<tr${x.you ? ' class="is-you"' : ''}>
+    <th scope="row"><span class="who">${esc(nameOf(x))}${x.you ? YOU : ''}${x.owner ? '<span class="tag tag--owner">Owner</span>' : ''}</span></th>
+    <td class="col-city">${esc(x.you ? DATA.you.city : x.city)}</td>
+    <td>${esc(x.you ? DATA.machine.device : x.device)}</td>
+    <td class="share num">${share}</td>
+    <td>${statusHtml({ ...st, sub }, true)}</td>
+    ${remove}
+  </tr>`;
+}
+
+/* Join requests (owner) */
+const reqTabLabel = (loom) => { const n = requestsOf(loom).length; return `Requests${n ? ` <span class="badge">${n}</span>` : ''}`; };
+
+function requestRow(loom, r, full) {
+  const passed = ['CPU', 'GPU', 'RAM', 'OS', 'Net', isInternet(loom) ? 'Holds whole model' : 'Same network'];
+  return `
+  <article class="req">
+    <div class="req__who"><b>${esc(r.name)}</b><span class="hint">${esc(r.city)} · ${esc(r.ago)}</span></div>
+    <dl class="facts">
+      <div class="kv"><dt>Device</dt><dd>${esc(r.device)}</dd></div>
+      <div class="kv"><dt>Memory</dt><dd>${esc(r.mem)}</dd></div>
+      <div class="kv"><dt>GPU</dt><dd>${esc(r.gpu)}</dd></div>
+      <div class="kv"><dt>OS</dt><dd>${esc(r.os)}</dd></div>
+      <div class="kv"><dt>Speed</dt><dd>${r.down} ↓ / ${r.up} ↑ Mbps</dd></div>
+    </dl>
+    <ul class="chips" aria-label="Checks passed">${passed.map((c) => `<li class="chip">${TICK}${c}</li>`).join('')}</ul>
+    <div class="req__actions">
+      <div class="req__btns">
+        <button type="button" class="btn btn--glass btn--sm" data-req="decline" data-id="${r.id}">Decline<span class="sr"> ${esc(r.name)}</span></button>
+        <button type="button" class="btn btn--dark btn--sm" data-req="approve" data-id="${r.id}"${full ? ' disabled' : ''}>Approve<span class="sr"> ${esc(r.name)}</span></button>
+      </div>
+      ${full ? '<p class="hint">Loom is full. Raise the cap or remove a member.</p>' : ''}
+    </div>
+  </article>`;
+}
+
+/** A newly approved member: downloading, with a standby copy (Local) or the whole model (Internet). */
+function newMember(loom, r) {
+  const base = { name: r.name, city: r.city, device: r.device, status: 'downloading', progress: 0 };
+  return isInternet(loom) ? { ...base, served: 0 } : { ...base, copyOf: holders(loom)[0]?.layers };
+}
+
+/** After the member list or request list changes: header meter, tab count, sidebar badge. */
+function refreshOwnerCounts(loom) {
+  const head = $('#head-members');
+  if (head) head.innerHTML = membersMeter(loom);
+  const tab = $('#loom-tabs button[data-value="requests"]');
+  if (tab) { tab.innerHTML = reqTabLabel(loom); placeThumb(tab.closest('.seg')); }
+  updateNav(currentRoute());
+}
+
+const maskKey = (k) => `${k.slice(0, 8)}${'•'.repeat(12)}${k.slice(-3)}`;
+function chatMsg(msg, m) {
+  const you = msg.from === 'you';
+  const body = esc(msg.text).replace(/`([^`]+)`/g, '<code>$1</code>');
+  return `<li class="msg msg--${you ? 'you' : 'model'}" style="--c: var(--${m.thread})"><span class="msg__who">${you ? 'You' : `<i class="dot"></i>${esc(m.name)}`}</span><p class="bubble">${body}</p></li>`;
+}
+
+/* Shared form parts: visibility, cap, minimums (Create and Settings) */
+const VIS_HINT = { public: 'Listed in Discover.', private: 'Joined by ID only.' };
+const GPU_OPTIONS = [['none', 'None required'], ['any', 'Any GPU'], ['vram', 'Min. VRAM']];
+
+function capField(p, cap, minCap = 2) {
+  const lo = Math.max(2, minCap);
+  return `<div class="field">
+    <div class="label-row"><label class="label" for="${p}-cap-range">Participant cap</label>${minCap > 2 ? tip(`Can’t go below the ${minCap} current members.`, 'the cap') : ''}</div>
+    <div class="cap-row">
+      <input type="range" id="${p}-cap-range" min="${lo}" max="64" step="1" value="${cap}">
+      <div class="input-unit">
+        <label class="sr" for="${p}-cap">Participant cap, number</label>
+        <input class="input input--sm num" type="number" id="${p}-cap" min="${lo}" max="64" step="1" value="${cap}" inputmode="numeric"><span class="unit">people</span>
+      </div>
+    </div>
+  </div>`;
+}
+function bindCap(root, p) {
+  const r = $(`#${p}-cap-range`, root), n = $(`#${p}-cap`, root);
+  r.addEventListener('input', () => { n.value = r.value; });
+  n.addEventListener('input', () => {
+    const v = clampInt(n.value, Number(r.min), 64, null);
+    if (v != null) { r.value = v; setFill(r); }
+  });
+}
+
+function reqFields(p, min) {
+  const num = (key, label, value, unit, lo, hi, info = '') => `
+    <div class="field"><div class="label-row"><label class="label" for="${p}-${key}">${label}</label>${info}</div>
+      <div class="input-unit"><input class="input input--sm num" type="number" id="${p}-${key}" min="${lo}" max="${hi}" step="1" value="${value}" inputmode="numeric"><span class="unit">${unit}</span></div>
+    </div>`;
+  return `
+    <div class="fields">${num('cpu', 'CPU', min.cpu, 'cores', 1, 128)}${num('ram', 'RAM', min.ram, 'GB', 2, 1024)}</div>
+    <div class="field">
+      <div class="label-row"><span class="label" id="${p}-gpu-label">GPU</span>${tip('On Apple silicon, VRAM is the unified memory the GPU can use.', 'GPU minimums')}</div>
+      <div class="gpu-row">
+        ${seg(`${p}-gpu`, GPU_OPTIONS, min.gpu.mode, `aria-labelledby="${p}-gpu-label"`, 'sm')}
+        <div class="input-unit">
+          <label class="sr" for="${p}-vram">Minimum VRAM in GB</label>
+          <input class="input input--sm num" type="number" id="${p}-vram" min="1" max="192" value="${min.gpu.gb}" inputmode="numeric"${min.gpu.mode === 'vram' ? '' : ' disabled'}><span class="unit">GB</span>
+        </div>
+      </div>
+    </div>
+    <fieldset class="field">
+      <legend class="label">Operating systems</legend>
+      <div class="os-row">${OS_LIST.map((o) => `<label class="check" for="${p}-os-${o.toLowerCase()}"><input type="checkbox" id="${p}-os-${o.toLowerCase()}" value="${o}"${min.os.includes(o) ? ' checked' : ''}><span class="box">${TICK}</span>${o}</label>`).join('')}</div>
+    </fieldset>
+    <div class="fields">${num('down', 'Download', min.down, 'Mbps', 1, 10000, tip(`Latency must also be ${DATA.latencyLimit} ms or less, for every loom.`, 'internet minimums'))}${num('up', 'Upload', min.up, 'Mbps', 1, 10000)}</div>`;
+}
+function readReqs(root, p) {
+  const n = (key, lo, hi, fb) => clampInt($(`#${p}-${key}`, root).value, lo, hi, fb);
+  return {
+    cpu: n('cpu', 1, 128, 1),
+    gpu: { mode: segValue($(`#${p}-gpu`, root)), gb: n('vram', 1, 192, 8) },
+    ram: n('ram', 2, 1024, 8),
+    os: OS_LIST.filter((o) => $(`#${p}-os-${o.toLowerCase()}`, root).checked),
+    down: n('down', 1, 10000, 10),
+    up: n('up', 1, 10000, 5),
+  };
+}
+
+/* Create --------------------------------------------------------------------------- */
+const Create = {
+  title: () => 'Create loom',
+  html() {
+    const d = state.draft;
+    return `
+    <header class="view-head"><div class="title"><h1 tabindex="-1">Create a loom</h1></div></header>
+    <div class="create">
+      <div class="create__form">${state.created ? createdPanel() : createForm(d)}</div>
+      <aside class="create__preview" aria-label="Preview">
+        <p class="preview-label" id="preview-label">${previewLabel(d)}</p>
+        <div id="create-preview">${loomCard(draftLoom(d), { preview: true })}</div>
+        <div id="create-capacity">${capacityHtml(d)}</div>
+      </aside>
+    </div>`;
+  },
+  mount(root) {
+    if (state.created) {
+      $('#create-another', root).addEventListener('click', () => {
+        state.created = null;
+        state.draft = { ...structuredClone(DATA.createDraft), name: '', description: '' };
+        render();
+        $('#create-name')?.focus();
+      });
+      return;
+    }
+    const form = $('#create-form', root);
+    const refresh = () => {
+      readDraft(form);
+      const d = state.draft;
+      $('#create-preview', root).innerHTML = loomCard(draftLoom(d), { preview: true });
+      $('#create-capacity', root).innerHTML = capacityHtml(d);
+      $('#preview-label', root).textContent = previewLabel(d);
+    };
+    form.addEventListener('input', refresh);
+    form.addEventListener('change', refresh);
+    bindSeg($('#create-net', root), (v) => {
+      $('#create-net-hint', root).textContent = NET_HINT[v];
+      $$('[data-net-tip]', root).forEach((t) => { t.hidden = t.dataset.netTip !== v; });
+      refresh();
+    });
+    $('#create-capacity', root).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fix-min]');
+      if (!b) return;
+      const input = $(state.draft.min.gpu.mode === 'vram' ? '#create-vram' : '#create-ram', root);
+      input.value = b.dataset.fixMin;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      announce(`Minimum set to ${b.dataset.fixMin} GB`);
+    });
+    bindSeg($('#create-vis', root), (v) => { $('#create-vis-hint', root).textContent = VIS_HINT[v]; refresh(); });
+    bindSeg($('#create-gpu', root), (v) => { $('#create-vram', root).disabled = v !== 'vram'; refresh(); });
+    bindCap(root, 'create');
+    form.addEventListener('submit', (e) => { e.preventDefault(); createLoom(root); });
+  },
+};
+const NET_HINT = { local: 'Same network only.', internet: 'Join from anywhere.' };
+const NET_TIP = {
+  local: 'Only machines on the same local network can join. The model is split across machines, so it can be bigger than any one of them. Never leaves the network.',
+  internet: 'Machines join from anywhere. Each holds the whole model and the loom shares requests between them, so every member needs memory for all of it.',
+};
+const previewLabel = (d) => (d.visibility === 'private' ? 'Preview, as seen with the ID' : d.network === 'local' ? 'Preview, on this network' : 'Preview in Discover');
+
+function createForm(d) {
+  return `
+  <form id="create-form" novalidate>
+    <section>
+      <h2 class="h2">Loom</h2>
+      <div class="form-grid">
+        <div class="field"><label for="create-name">Name</label><input class="input input--sm" id="create-name" maxlength="40" value="${esc(d.name)}" placeholder="Berlin Indie Hackers" aria-describedby="create-msg"></div>
+        <div class="field"><label for="create-desc">One-line description</label><input class="input input--sm" id="create-desc" maxlength="48" value="${esc(d.description)}" placeholder="What it’s for"></div>
+      </div>
+    </section>
+    <section>
+      <div class="label-row"><h2 class="h2">Model</h2>${tip('Memory the model needs. Local: across the loom. Internet: on each member.', 'models')}</div>
+      <fieldset class="model-list">
+        <legend class="sr">Model</legend>
+        ${Object.values(DATA.models).map((m) => `
+        <label class="model-opt" for="create-model-${m.id}" style="--c: var(--${m.thread})">
+          <input type="radio" name="create-model" id="create-model-${m.id}" value="${m.id}"${m.id === d.model ? ' checked' : ''}>
+          <i class="dot"></i>
+          <span class="model-opt__name">${esc(m.name)}</span>
+          <span class="model-opt__meta">${m.params} · ${m.quant} · ${m.downloadGB} GB</span>
+          <span class="model-opt__need">~${m.needGB} GB</span>
+        </label>`).join('')}
+      </fieldset>
+    </section>
+    <section>
+      <h2 class="h2">Who can join</h2>
+      <div class="form-grid">
+        <div class="field">
+          <span class="label" id="create-net-label">Network</span>
+          <div class="inline-row">${seg('create-net', [['local', 'Local network'], ['internet', 'Internet']], d.network, 'aria-labelledby="create-net-label"')}<span class="hint" id="create-net-hint">${NET_HINT[d.network]}</span>${Object.keys(NET_HINT).map((k) => `<span data-net-tip="${k}"${d.network === k ? '' : ' hidden'}>${tip(NET_TIP[k], `${k === 'local' ? 'Local network' : 'Internet'} mode`)}</span>`).join('')}</div>
+        </div>
+        <div class="field">
+          <span class="label" id="create-vis-label">Visibility</span>
+          <div class="inline-row">${seg('create-vis', [['public', 'Public'], ['private', 'Private']], d.visibility, 'aria-labelledby="create-vis-label"')}<span class="hint" id="create-vis-hint">${VIS_HINT[d.visibility]}</span></div>
+        </div>
+        ${capField('create', d.cap)}
+      </div>
+    </section>
+    <section>
+      <div class="label-row"><h2 class="h2">Minimums</h2>${tip('Each machine is tested against these before it joins.', 'minimums')}</div>
+      <div class="form-grid">${reqFields('create', d.min)}</div>
+    </section>
+    <p class="field-msg section" id="create-msg" role="alert"></p>
+    <div class="create__submit">
+      <button class="btn btn--primary" type="submit"><span>Create loom</span><span class="arrow">${icon('arrow')}</span></button>
+    </div>
+  </form>`;
+}
+
+function readDraft(form) {
+  const d = state.draft;
+  d.name = $('#create-name', form).value;
+  d.description = $('#create-desc', form).value;
+  d.model = $('input[name="create-model"]:checked', form).value;
+  d.network = segValue($('#create-net', form));
+  d.visibility = segValue($('#create-vis', form));
+  d.cap = clampInt($('#create-cap', form).value, 2, 64, d.cap);
+  d.min = readReqs(form, 'create');
+}
+const draftLoom = (d) => ({ id: 'draft', name: d.name.trim(), description: d.description.trim(), model: d.model, network: d.network, lan: DATA.machine.network, visibility: d.visibility, cap: d.cap, min: d.min, memberCount: 1, owner: DATA.you.name });
+
+/** Whether cap × the per-member minimum holds the model. VRAM counts if set, else RAM. */
+const memPer = (d) => (d.min.gpu.mode === 'vram' ? d.min.gpu.gb : d.min.ram);
+
+/** Internet: every member holds the whole model, so the per-member minimum must cover it. */
+function internetCapacityHtml(d, m) {
+  const vram = d.min.gpu.mode === 'vram';
+  const per = memPer(d);
+  const ok = per >= m.needGB;
+  const fixable = m.needGB <= (vram ? 192 : 1024);
+  const fix = ok ? '<p class="hint">A full copy on every machine</p>'
+    : fixable ? `<button type="button" class="btn btn--glass btn--sm" data-fix-min="${m.needGB}">Set minimum to ${m.needGB} GB</button>`
+      : '<p class="hint">Needs more than one machine. Use Local network.</p>';
+  return `
+  <div class="capacity ${ok ? 'is-ok' : 'is-short'}">
+    <p class="capacity__title">${icon(ok ? 'check' : 'x', 16)}${ok ? 'Every member holds' : 'Members can’t hold'} ${esc(m.name)} ${tip(`Each member holds the whole model, so the ${vram ? 'VRAM' : 'RAM'} minimum must cover it.`, 'how this is counted')}</p>
+    <span class="meter" role="img" aria-label="${m.name} needs ${m.needGB} GB on each member; the minimum is ${per} GB"><i style="width: ${clamp((per / m.needGB) * 100, 0, 100)}%"></i></span>
+    <div class="capacity__legend"><span>Needs ~${m.needGB} GB each</span><span>Minimum ${per} GB</span></div>
+    ${fix}
+  </div>`;
+}
+
+function capacityHtml(d) {
+  const m = DATA.models[d.model];
+  if (d.network === 'internet') return internetCapacityHtml(d, m);
+  const vram = d.min.gpu.mode === 'vram';
+  const per = memPer(d);
+  const total = per * d.cap;
+  const ok = total >= m.needGB;
+  const startAt = Math.ceil(m.needGB / per);
+  const fill = ok ? (m.needGB / total) * 100 : 100;
+  const hintText = ok
+    ? `Starts at ${startAt} members`
+    : startAt <= 64 ? `Raise the cap to ${startAt} or the minimums` : 'Raise the memory minimums';
+  return `
+  <div class="capacity ${ok ? 'is-ok' : 'is-short'}">
+    <p class="capacity__title">${icon(ok ? 'check' : 'x', 16)}${ok ? 'Holds' : 'Can’t hold'} ${esc(m.name)} ${tip(`Counts ${per} GB per member, the ${vram ? 'VRAM' : 'RAM'} minimum, at the full cap.`, 'how this is counted')}</p>
+    <span class="meter" role="img" aria-label="${m.name} needs ${m.needGB} GB; ${d.cap} members at the minimum hold ${total} GB"><i style="width: ${fill}%"></i></span>
+    <div class="capacity__legend"><span>Needs ~${m.needGB} GB</span><span>${d.cap} × ${per} = ${total} GB</span></div>
+    <p class="hint">${hintText}</p>
+  </div>`;
+}
+
+function createLoom(root) {
+  const form = $('#create-form', root);
+  readDraft(form);
+  const d = state.draft;
+  const msg = $('#create-msg', root);
+  const name = $('#create-name', root);
+  if (!d.name.trim()) {
+    name.setAttribute('aria-invalid', 'true');
+    msg.textContent = 'Name the loom.';
+    name.focus();
+    return;
+  }
+  if (!d.min.os.length) {
+    msg.textContent = 'Pick at least one operating system.';
+    $('#create-os-macos', root).focus();
+    return;
+  }
+  if (d.network === 'internet' && memPer(d) < DATA.models[d.model].needGB) {
+    msg.textContent = `Set the minimum memory to ${DATA.models[d.model].needGB} GB or more.`;
+    return;
+  }
+  const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const pick = (n) => Array.from({ length: n }, () => ABC[Math.floor(Math.random() * ABC.length)]).join('');
+  const id = `LM-${pick(4)}-${pick(4)}`;
+  DATA.looms.push({
+    id, name: d.name.trim(), description: d.description.trim(), model: d.model, network: d.network, visibility: d.visibility,
+    ...(d.network === 'local' ? { lan: DATA.machine.network } : {}),
+    owner: DATA.you.name, cap: d.cap, min: structuredClone(d.min), requests: [],
+    you: { role: 'owner', memGB: 8, gpuCap: 80, when: 'always', paused: false, servedToday: 0 },
+    members: [{ you: true, status: 'waiting', owner: true }],
+  });
+  state.created = id;
+  render();
+  $('#created-title')?.focus();
+}
+
+function createdPanel() {
+  const l = loomById(state.created);
+  const m = modelOf(l);
+  return `
+  <section class="created" aria-labelledby="created-title">
+    <span class="created__mark glass glass--chip">${icon('check', 22)}</span>
+    <h2 id="created-title" tabindex="-1">${esc(l.name)} is ready</h2>
+    <div class="kv"><span>Loom ID ${tip(l.visibility === 'private' ? 'Private: this ID is the only way in.' : 'Also listed in Discover.', 'the loom ID')}</span>
+      <div class="id-box"><span class="mono id-box__id">${l.id}</span>${copyBtn(l.id, 'loom ID')}</div>
+    </div>
+    <p class="hint">${isInternet(l) ? `Each member needs about ${m.needGB} GB.` : `${esc(m.name)} starts at about ${m.needGB} GB across members.`}</p>
+    <div class="form-actions">
+      <button type="button" class="btn btn--dark btn--sm" data-go="loom" data-loom="${l.id}">Open loom</button>
+      <button type="button" class="btn btn--glass btn--sm" id="create-another">Create another</button>
+    </div>
+  </section>`;
+}
+
+/* This machine -------------------------------------------------------------------- */
+const WHEN = [['always', 'Always'], ['plugged', 'Only when plugged in'], ['idle', 'Only when idle']];
+const WHEN_HINT = { always: 'Whenever this machine is on.', plugged: 'Pauses on battery.', idle: 'After 5 minutes without input.' };
+
+const Machine = {
+  title: () => 'This machine',
+  html() {
+    const mc = DATA.machine;
+    return `
+    <header class="view-head">
+      <div>
+        <p class="eyebrow"><span class="online"></span>Online</p>
+        <div class="title"><h1 tabindex="-1">${esc(mc.name)}</h1></div>
+      </div>
+    </header>
+    <dl class="spec">
+      <div class="kv"><dt>CPU</dt><dd>${mc.cpuCores} cores<small>${esc(mc.chip)}</small></dd></div>
+      <div class="kv"><dt>GPU ${tip(`The GPU can use up to ${mc.vramGB} of the ${mc.ramGB} GB unified memory.`, 'GPU memory')}</dt><dd>${mc.vramGB} GB<small>${esc(mc.gpu)}</small></dd></div>
+      <div class="kv"><dt>Memory</dt><dd>${mc.ramGB} GB<small>unified</small></dd></div>
+      <div class="kv"><dt>System</dt><dd>${esc(mc.osVersion)}<small>${esc(mc.device.split(',')[0])}</small></dd></div>
+      <div class="kv"><dt>Disk</dt><dd>${mc.diskFreeGB} GB<small>free of ${mc.diskTotal}</small></dd></div>
+    </dl>
+    <section class="section">
+      <div class="section-head"><h2>Network</h2></div>
+      <div class="speed" id="speed">${speedHtml()}</div>
+    </section>
+    <section class="section">
+      <div class="section-head"><div class="label-row"><h2>Memory</h2>${tip('What each running loom may use. Paused looms give theirs back.', 'memory')}</div></div>
+      <div id="mem-panel">${memHtml()}</div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Model configuration</h2><span class="hint">per loom</span></div>
+      <div>${myLooms().map(configCard).join('')}</div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Model shares on disk</h2><span class="hint num" id="disk-total"></span></div>
+      <div class="table-wrap">${diskHtml()}</div>
+    </section>`;
+  },
+  mount(root) {
+    root.addEventListener('click', (e) => { if (e.target.closest('#run-speed')) runSpeedTest(root); });
+    for (const loom of myLooms()) bindConfig(root, loom);
+  },
+};
+
+function speedHtml(testing = false) {
+  const n = DATA.machine.net;
+  const val = (v) => (testing ? '<span class="spin"></span>' : v);
+  return `
+  <dl class="stats">
+    <div class="kv"><dt>Local network ${tip('Local-network looms are found on this network.', 'the local network')}</dt><dd>${esc(DATA.machine.network)}</dd></div>
+    <div class="kv"><dt>Download</dt><dd>${val(n.down)} <small>Mbps</small></dd></div>
+    <div class="kv"><dt>Upload</dt><dd>${val(n.up)} <small>Mbps</small></dd></div>
+    <div class="kv"><dt>Latency</dt><dd>${val(n.latency)} <small>ms</small></dd></div>
+  </dl>
+  <div class="inline-row">
+    <button type="button" class="btn btn--glass btn--sm" id="run-speed"${testing ? ' disabled' : ''}>${testing ? '<i class="spin"></i>Testing…' : `${icon('refresh', 15)}Run again`}</button>
+    <span class="speed__when">${testing ? '' : esc(n.tested)}</span>
+  </div>`;
+}
+function runSpeedTest(root) {
+  const box = $('#speed', root);
+  box.innerHTML = speedHtml(true);
+  later(() => {
+    DATA.machine.net = { ...DATA.machine.nextTest, tested: 'Just now' };
+    box.innerHTML = speedHtml();
+    $('#run-speed', box).focus();
+    announce('Speed test done');
+  }, reducedMotion.matches ? 0 : 2200);
+}
+
+function memHtml() {
+  const mc = DATA.machine;
+  const looms = myLooms();
+  const running = looms.filter((l) => !l.you.paused);
+  const paused = looms.filter((l) => l.you.paused);
+  const used = sum(running.map((l) => l.you.memGB));
+  const left = mc.ramGB - used;
+  const item = (cls, flex, label, gb, c) => `<div class="segs__item ${cls}" style="flex-grow: ${flex}${c ? `; --c: var(--${c})` : ''}"><span class="segs__bar"></span><span class="segs__cap"><b>${esc(label)}</b> ${gb} GB</span></div>`;
+  const note = left < 0 ? `Over by ${-left} GB. Lower one or pause it.`
+    : left < 8 ? `Leaves ${left} GB for you. Expect slowdowns.` : '';
+  return `
+  <p class="mem-line"><b>${used} GB</b> of ${mc.ramGB} GB while running${paused.length ? ` · paused: ${paused.map((l) => esc(l.name)).join(', ')}` : ''}</p>
+  <div class="segs" role="img" aria-label="${esc(`${used} of ${mc.ramGB} GB given: ${running.map((l) => `${l.name} ${l.you.memGB} GB`).join(', ')}`)}">
+    ${running.map((l) => item('', l.you.memGB, l.name, l.you.memGB, modelOf(l).thread)).join('')}
+    ${left > 0 ? item('is-free', left, 'Free', left) : ''}
+  </div>
+  ${note ? `<p class="hint is-warn mem-note">${note}</p>` : ''}`;
+}
+
+/** The memory slider's hint: what the share needs, and what happens below it. */
+function memHint(loom) {
+  const me = yourMember(loom), r = me.layers || me.copyOf;
+  if (isInternet(loom)) return { text: `Full copy needs ${modelOf(loom).needGB} GB` };
+  if (!r) return { text: 'Share assigned when the loom starts.' };
+  const m = modelOf(loom), need = needGB(m, r), mem = loom.you.memGB;
+  if (mem >= need) return { text: `Share needs ${one(need)} GB` };
+  const perLayer = needGB(m, [0, 0]);
+  const drop = Math.min(span(r), Math.ceil((need - mem) / perLayer));
+  return { text: `Under the ${one(need)} GB needed: ${drop} ${drop === 1 ? 'layer moves' : 'layers move'} to others`, warn: true };
+}
+
+function configCard(loom) {
+  const m = modelOf(loom), y = loom.you, me = yourMember(loom), id = loom.id;
+  const r = me.layers || me.copyOf;
+  const h = memHint(loom);
+  return `
+  <article class="config" style="--c: var(--${m.thread})">
+    <span class="thread" aria-hidden="true"></span>
+    <div>
+      <header class="config__head">
+        <div>
+          <h3>${esc(loom.name)}</h3>
+          <div class="card__meta">${modelChip(m)}${netChip(loom)}${isInternet(loom) ? '<span>Full copy</span>' : r ? `<span class="num">layers ${rangeText(r)} of ${m.layers}</span>` : ''}</div>
+        </div>
+        <div id="st-${id}">${statusHtml(statusOf(loom, me), false)}</div>
+      </header>
+      <div class="config__grid">
+        <div class="field">
+          <div class="field__top"><label class="label" for="mem-${id}">Memory to give</label><output id="mem-out-${id}" for="mem-${id}">${y.memGB} GB</output></div>
+          <input type="range" id="mem-${id}" min="${isInternet(loom) ? m.needGB : 2}" max="${DATA.machine.ramGB - 4}" step="1" value="${y.memGB}">
+          <p class="hint${h.warn ? ' is-warn' : ''}" id="mem-hint-${id}">${esc(h.text)}</p>
+        </div>
+        <div class="field">
+          <div class="field__top"><span class="label-row"><label class="label" for="gpu-${id}">GPU use cap</label>${tip('Shareloom never uses more of the GPU than this.', 'the GPU cap')}</span><output id="gpu-out-${id}" for="gpu-${id}">${y.gpuCap}%</output></div>
+          <input type="range" id="gpu-${id}" min="10" max="100" step="5" value="${y.gpuCap}">
+        </div>
+        <div class="field">
+          <span class="label" id="when-label-${id}">When to run</span>
+          ${seg(`when-${id}`, WHEN, y.when, `aria-labelledby="when-label-${id}"`, 'sm')}
+          <p class="hint" id="when-hint-${id}">${WHEN_HINT[y.when]}</p>
+        </div>
+        <div class="field">
+          <div class="label-row"><span class="label">Pause</span>${tip('Paused looms free their memory. Standbys cover your layers.', 'pausing')}</div>
+          <label class="switch" for="pause-${id}"><input type="checkbox" role="switch" id="pause-${id}"${y.paused ? ' checked' : ''}><span class="switch__track" aria-hidden="true"></span>Pause in this loom</label>
+        </div>
+      </div>
+    </div>
+  </article>`;
+}
+
+function bindConfig(root, loom) {
+  const id = loom.id, y = loom.you;
+  const mem = $(`#mem-${id}`, root), gpu = $(`#gpu-${id}`, root), pause = $(`#pause-${id}`, root);
+  const refreshMem = () => { $('#mem-panel', root).innerHTML = memHtml(); };
+  mem.addEventListener('input', () => {
+    y.memGB = Number(mem.value);
+    $(`#mem-out-${id}`, root).textContent = `${y.memGB} GB`;
+    const h = memHint(loom), el = $(`#mem-hint-${id}`, root);
+    el.textContent = h.text;
+    el.classList.toggle('is-warn', !!h.warn);
+    refreshMem();
+  });
+  gpu.addEventListener('input', () => { y.gpuCap = Number(gpu.value); $(`#gpu-out-${id}`, root).textContent = `${y.gpuCap}%`; });
+  bindSeg($(`#when-${id}`, root), (v) => { y.when = v; $(`#when-hint-${id}`, root).textContent = WHEN_HINT[v]; });
+  pause.addEventListener('change', () => {
+    y.paused = pause.checked;
+    if (y.paused) y.pausedSince = 'just now';
+    $(`#st-${id}`, root).innerHTML = statusHtml(statusOf(loom, yourMember(loom)), false);
+    refreshMem();
+  });
+}
+
+function diskHtml() {
+  let total = 0;
+  const rows = myLooms().map((l) => {
+    const m = modelOf(l), me = yourMember(l), r = me.layers || me.copyOf;
+    if (!r && !isInternet(l)) return `<tr><th scope="row">${esc(l.name)}</th><td class="muted">no share yet</td><td class="size num">0 GB</td></tr>`;
+    const size = isInternet(l) ? m.downloadGB : shareGB(m, r);
+    const have = me.status === 'downloading' ? (size * me.progress) / 100 : size;
+    total += have;
+    return `<tr><th scope="row">${esc(l.name)}</th><td class="num">${esc(m.name)}, ${isInternet(l) ? 'full copy' : `layers ${rangeText(r)}`}</td><td class="size num">${me.status === 'downloading' ? `${one(have)} of ${one(size)} GB` : `${one(size)} GB`}</td></tr>`;
+  }).join('');
+  return `<table class="disk">
+    <thead><tr><th scope="col">Loom</th><th scope="col">Share</th><th scope="col" style="text-align: right">On disk</th></tr></thead>
+    <tbody>${rows}</tbody>
+    <tfoot><tr><td>Total</td><td class="muted" style="font-weight: 400">${DATA.machine.diskFreeGB} GB free</td><td class="size num">${one(total)} GB</td></tr></tfoot>
+  </table>`;
+}
+
+/* ==========================================================================
+   Router: views by location.hash (#discover, #my-looms, #loom, #join-check, #create, #machine)
+   ========================================================================== */
+const VIEWS = { discover: Discover, 'my-looms': MyLooms, loom: LoomView, 'join-check': JoinCheck, create: Create, machine: Machine };
+const NAV = [['discover', 'Discover', 'discover'], ['my-looms', 'My looms', 'looms'], ['create', 'Create loom', 'create'], ['machine', 'This machine', 'machine']];
+const PARENT = { loom: 'my-looms', 'join-check': 'discover' };
+const currentRoute = () => { const r = location.hash.slice(1); return VIEWS[r] ? r : 'discover'; };
+
+let firstRender = true;
+function render() {
+  clearTimers();
+  hideTip(true);
+  const name = currentRoute();
+  const view = VIEWS[name];
+  const el = $('#view');
+  el.innerHTML = view.html();
+  view.mount?.(el);
+  readySegs(el);
+  syncRanges(el);
+  updateNav(name);
+  $('#main').scrollTop = 0;
+  if (!firstRender) $('h1', el)?.focus();
+  firstRender = false;
+  document.title = `${view.title()} · Shareloom mockup`;
+}
+function go(name, patch = {}) {
+  Object.assign(state, patch);
+  if (location.hash.slice(1) === name) render(); else location.hash = name;
+}
+function updateNav(name) {
+  const active = PARENT[name] || name;
+  for (const a of $$('#nav a')) {
+    if (a.dataset.route === active) a.setAttribute('aria-current', a.dataset.route === name ? 'page' : 'true');
+    else a.removeAttribute('aria-current');
+  }
+  $('#nav-count').textContent = myLooms().length;
+  const waiting = pendingTotal(), badge = $('#nav-badge');
+  badge.textContent = waiting;
+  badge.hidden = !waiting;
+  badge.setAttribute('aria-label', `${waiting} join requests waiting`);
+}
+
+// Buttons with data-go navigate; data-copy copies. Both inside the click, as the clipboard needs.
+document.addEventListener('click', (e) => {
+  const g = e.target.closest('[data-go]');
+  if (g) {
+    const route = g.dataset.go, patch = {};
+    if (g.dataset.loom) patch[route === 'join-check' ? 'joinLoomId' : 'loomId'] = g.dataset.loom;
+    if (route === 'loom') patch.tab = g.dataset.tab || 'overview';
+    if (route === 'join-check') patch.outcome = 'pass';
+    if ('qualify' in g.dataset) Object.assign(patch, { onlyQualify: true, search: '' });
+    go(route, patch);
+    return;
+  }
+  const c = e.target.closest('[data-copy]');
+  if (c) { copyText(c, c.dataset.copy); return; }
+  const w = e.target.closest('[data-withdraw]');
+  if (w) {
+    delete loomById(w.dataset.withdraw).myRequest;
+    render();
+    announce('Request withdrawn');
+  }
+});
+
+/* ==========================================================================
+   Start
+   ========================================================================== */
+
+/** Evens the thread colours to one luminance, as the design source does with its pools. */
+function evenThreads() {
+  const root = document.documentElement, cs = getComputedStyle(root);
+  const lin = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const WHITE = [255, 255, 255], INK = [10, 24, 28], Y = 0.15;
+  for (const name of ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'you']) {
+    const hex = cs.getPropertyValue(`--${name}`).trim();
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) continue;
+    const col = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const darker = lum(col) > Y;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 24; i++) {
+      const t = (lo + hi) / 2;
+      if (lum(darker ? mix(col, INK, t) : mix(WHITE, col, t)) > Y) lo = t; else hi = t;
+    }
+    const out = darker ? mix(col, INK, hi) : mix(WHITE, col, hi);
+    root.style.setProperty(`--${name}`, `rgb(${out.map(Math.round).join(',')})`);
+  }
+}
+
+function start() {
+  evenThreads();
+  $('#nav').innerHTML = NAV.map(([route, label, ic]) => `<li><a href="#${route}" data-route="${route}">${icon(ic)}<span>${label}</span>${route === 'my-looms' ? '<span class="nav__count" id="nav-count"></span><span class="badge nav__badge" id="nav-badge" hidden></span>' : ''}</a></li>`).join('');
+  $('#account').innerHTML = `<span class="avatar" aria-hidden="true">${esc(DATA.you.initials)}</span><span class="account__text"><b>${esc(DATA.you.name)}</b><span>${esc(DATA.you.email)}</span></span>`;
+  $('#machine-line').innerHTML = `<span class="online" aria-hidden="true"></span>${esc(DATA.machine.name)} · Online`;
+  // Account menu: a disclosure. Escape or a click outside closes it and returns focus to the chip
+  // (a click that focused something else keeps that focus).
+  const account = $('#account'), menu = $('#account-menu');
+  const toggleMenu = (open) => { menu.hidden = !open; account.setAttribute('aria-expanded', String(open)); };
+  account.addEventListener('click', () => toggleMenu(menu.hidden));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { toggleMenu(false); account.focus(); } });
+  document.addEventListener('click', (e) => {
+    if (menu.hidden || e.target.closest('.account-wrap')) return;
+    toggleMenu(false);
+    if (document.activeElement === document.body) account.focus();
+  });
+  $('#sign-out').addEventListener('click', () => { toggleMenu(false); account.focus(); announce('Mockup: nobody was signed out.'); });
+  addEventListener('hashchange', render);
+  addEventListener('resize', () => $$('.seg').forEach(placeThumb));
+  document.fonts?.ready.then(() => $$('.seg').forEach(placeThumb));
+  render();
+}
+start();
+</script>
+</body>
+</html>

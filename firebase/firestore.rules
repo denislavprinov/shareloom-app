@@ -1,0 +1,226 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    // BEGIN CATALOGUE: generated from src/catalogue/models.json by `npm run rules:catalogue`. Do not edit.
+    function catalogueMemoryGB() { return {'placeholder-small': 9, 'placeholder-large': 30}; }
+    // END CATALOGUE
+    function loomAt(id) { return /databases/$(database)/documents/looms/$(id); }
+    function memberAt(id, uid) { return /databases/$(database)/documents/looms/$(id)/members/$(uid); }
+    function requestAt(id, uid) { return /databases/$(database)/documents/looms/$(id)/requests/$(uid); }
+    function isOwner(id) { return get(loomAt(id)).data.ownerUid == me(); }
+    function isMember(id) { return exists(memberAt(id, me())); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function exactKeys(m, ks) { return m.keys().hasAll(ks) && m.keys().hasOnly(ks); }
+    // 600.0, not 600: in rules `int / int` truncates, so `/ 600` would give 11 for a 7 GB model (spec: 12).
+    // The value equals the TS `Math.ceil(Math.round(memoryGB * 1000) / 600)`, where `/` is always a float division.
+    function ramFloorGB(gb) { return math.ceil(math.round(gb * 1000) / 600.0); }
+    function holdsModel(l) {
+      return l.network == 'lan' || (l.minimums.gpu == 'vram'
+        ? l.minimums.vramGB >= catalogueMemoryGB()[l.modelId]
+        : l.minimums.ramGB >= ramFloorGB(catalogueMemoryGB()[l.modelId]));
+    }
+    function posOrNull(x) { return x == null || (x is number && x > 0); }
+    function validMinimums(m, network) {
+      return m is map
+        && exactKeys(m, ['cpuCores', 'gpu', 'vramGB', 'ramGB', 'os', 'downMbps', 'upMbps', 'latencyMs'])
+        && m.cpuCores is int && m.cpuCores >= 1 && m.cpuCores <= 256
+        && m.gpu in ['none', 'any', 'vram']
+        && (m.gpu == 'vram' ? (m.vramGB is number && m.vramGB > 0 && m.vramGB <= 1024) : m.vramGB == null)
+        && m.ramGB is number && m.ramGB >= 1 && m.ramGB <= 4096
+        && m.os is list && m.os.size() > 0 && m.os.hasOnly(['macos', 'windows', 'linux'])
+        && m.os.toSet().size() == m.os.size()
+        && (network == 'lan'
+            ? (m.downMbps == null && m.upMbps == null && m.latencyMs == null)
+            : (posOrNull(m.downMbps) && posOrNull(m.upMbps) && posOrNull(m.latencyMs)));
+    }
+    function validLoom(l) {
+      return exactKeys(l, ['name', 'description', 'modelId', 'network', 'visibility', 'cap', 'memberCount',
+                           'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt'])
+        && l.name is string && l.name.size() >= 3 && l.name.size() <= 40
+        && l.description is string && l.description.size() <= 80
+        && l.modelId is string
+        && l.network in ['lan', 'internet']
+        && l.visibility in ['public', 'private']
+        && l.cap is int && l.cap >= 2 && l.cap <= 64
+        && l.memberCount is int && l.memberCount >= 1
+        && validMinimums(l.minimums, l.network)
+        && l.ownerUid is string
+        && l.ownerName is string && l.ownerName.size() >= 1 && l.ownerName.size() <= 80
+        && l.status in ['open', 'closed']
+        && l.createdAt is timestamp && l.updatedAt is timestamp;
+    }
+    function hex64(s) { return s is string && s.matches('^[0-9a-f]{64}$'); }
+    function validMember(m, uid) {
+      return exactKeys(m, ['uid', 'role', 'displayName', 'machineId', 'nodeId', 'machine', 'city', 'joinedAt'])
+        && m.uid == uid
+        && m.role in ['owner', 'member']
+        && m.displayName is string && m.displayName.size() >= 1 && m.displayName.size() <= 80
+        && m.machineId is string && m.machineId.size() >= 1 && m.machineId.size() <= 64
+        && hex64(m.nodeId)
+        && m.machine is map
+        && exactKeys(m.machine, ['name', 'os', 'cpuModel', 'gpuModel', 'ramGB', 'usableModelMemoryGB'])
+        && (m.city == null || (m.city is string && m.city.size() <= 60))
+        && m.joinedAt is timestamp;
+    }
+    function checksPass(c) {
+      return c is map
+        && c.keys().hasOnly(['cpu', 'gpu', 'ram', 'os', 'down', 'up', 'latency', 'same-network', 'whole-model', 'disk'])
+        && (!('cpu' in c) || c['cpu'].pass == true)
+        && (!('gpu' in c) || c['gpu'].pass == true)
+        && (!('ram' in c) || c['ram'].pass == true)
+        && (!('os' in c) || c['os'].pass == true)
+        && (!('down' in c) || c['down'].pass == true)
+        && (!('up' in c) || c['up'].pass == true)
+        && (!('latency' in c) || c['latency'].pass == true)
+        && (!('same-network' in c) || c['same-network'].pass == true)
+        && (!('whole-model' in c) || c['whole-model'].pass == true)
+        && (!('disk' in c) || c['disk'].pass == true);
+    }
+    function validRequest(r, uid) {
+      return exactKeys(r, ['uid', 'ownerUid', 'status', 'displayName', 'nodeId', 'machine', 'checks', 'allPass',
+                           'createdAt', 'decidedAt'])
+        && r.uid == uid
+        && r.status == 'pending'
+        && r.displayName is string && r.displayName.size() >= 1 && r.displayName.size() <= 80
+        && hex64(r.nodeId)
+        && r.machine is map && r.machine.machineId is string
+        && checksPass(r.checks)
+        && r.allPass == true
+        && r.createdAt == request.time
+        && r.decidedAt == null;
+    }
+    function validUsage(u) {
+      return exactKeys(u, ['uid', 'day', 'requestsServed', 'tokensServed', 'requestsMade', 'updatedAt'])
+        && u.day is string && u.day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && u.requestsServed is int && u.requestsServed >= 0
+        && u.tokensServed is int && u.tokensServed >= 0
+        && u.requestsMade is int && u.requestsMade >= 0
+        && u.updatedAt == request.time;
+    }
+    // 1: only the user paths the data model has. A `users/{uid}/{rest=**}` wildcard would let any user
+    // plant docs under users/<self>/members/* or /requests/*, which the 9a collection-group queries
+    // (Task 8) then return to other people (verified on the emulator).
+    match /users/{uid} {
+      allow read, write: if signedIn() && me() == uid;
+      match /machines/{machineId} {
+        allow read, write: if signedIn() && me() == uid;
+        match /configs/{configLoomId} {
+          allow read, write: if signedIn() && me() == uid;
+        }
+      }
+    }
+    // 2, 3, 4. The catalogue is checked on create only, so looms keep working if a model later leaves it.
+    match /looms/{loomId} {
+      allow get: if signedIn();
+      allow list: if signedIn() && resource.data.visibility == 'public'
+        && resource.data.status == 'open' && resource.data.network == 'internet';
+      allow create: if signedIn()
+        && loomId.matches('^LM-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$')
+        && validLoom(request.resource.data) && request.resource.data.modelId in catalogueMemoryGB()
+        && request.resource.data.ownerUid == me() && request.resource.data.memberCount == 1
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
+        && holdsModel(request.resource.data)
+        && getAfter(memberAt(loomId, me())).data.role == 'owner';
+      allow update: if signedIn() && validLoom(request.resource.data)
+        && !changed().hasAny(['modelId', 'network', 'createdAt'])
+        && request.resource.data.cap >= request.resource.data.memberCount
+        && (request.resource.data.status == resource.data.status
+            || (resource.data.status == 'open' && request.resource.data.status == 'closed'))
+        && (ownerSettings() || transfer(loomId) || membershipCount(loomId));
+
+      function ownerSettings() {
+        return resource.data.ownerUid == me() && request.resource.data.ownerUid == me()
+          && !changed().hasAny(['memberCount', 'ownerName'])
+          && request.resource.data.updatedAt == request.time
+          && (!changed().hasAny(['minimums']) || holdsModel(request.resource.data));
+      }
+      function transfer(id) {
+        let to = request.resource.data.ownerUid;
+        return resource.data.ownerUid == me() && to != me()
+          && changed().hasOnly(['ownerUid', 'ownerName', 'updatedAt']) && request.resource.data.updatedAt == request.time
+          && get(memberAt(id, to)).data.role == 'member' && getAfter(memberAt(id, to)).data.role == 'owner'
+          && getAfter(memberAt(id, me())).data.role == 'member'
+          && request.resource.data.ownerName == get(memberAt(id, to)).data.displayName;
+      }
+      // Known gap: this rule can't tell which member an owner's ±1 belongs to, so an owner can drift their
+      // own loom's memberCount. The member rules still stop any member create or delete without the matching
+      // count change.
+      function membershipCount(id) {     // the member create/delete rules (Task 8) hold the other half
+        let delta = request.resource.data.memberCount - resource.data.memberCount;
+        return changed().hasOnly(['memberCount'])
+          && ((resource.data.ownerUid == me() && (delta == 1 || delta == -1))
+              || (resource.data.ownerUid != me() && delta == -1
+                  && exists(memberAt(id, me())) && !existsAfter(memberAt(id, me()))));
+      }
+      function roleSwap(id, uid) {
+        let to = getAfter(loomAt(id)).data.ownerUid;
+        return to != me() && (
+          (uid == me() && resource.data.role == 'owner' && request.resource.data.role == 'member'
+            && getAfter(memberAt(id, to)).data.role == 'owner')
+          || (uid == to && resource.data.role == 'member' && request.resource.data.role == 'owner'));
+      }
+      function canRequest(id) {
+        let l = get(loomAt(id)).data;
+        return l.status == 'open' && !exists(memberAt(id, me())) && request.resource.data.ownerUid == l.ownerUid;
+      }
+      // 7: created only with a loom create (3) or an approval (6); deleted only in a leave or remove batch.
+      match /members/{uid} {
+        allow read: if signedIn() && isMember(loomId);
+        allow create: if signedIn() && validMember(request.resource.data, uid) && request.resource.data.joinedAt == request.time && (
+          (uid == me() && request.resource.data.role == 'owner'                        // with loom create (3)
+            && !exists(loomAt(loomId)) && getAfter(loomAt(loomId)).data.ownerUid == me())
+          || (request.resource.data.role == 'member' && isOwner(loomId)                 // with approval (6)
+            && get(loomAt(loomId)).data.status == 'open'
+            && get(requestAt(loomId, uid)).data.status == 'pending'
+            && getAfter(requestAt(loomId, uid)).data.status == 'approved'
+            && getAfter(loomAt(loomId)).data.memberCount == get(loomAt(loomId)).data.memberCount + 1
+            && request.resource.data.nodeId == get(requestAt(loomId, uid)).data.nodeId
+            && request.resource.data.machineId == get(requestAt(loomId, uid)).data.machine.machineId));
+        allow update: if signedIn() && validMember(request.resource.data, uid) && (
+          (uid == me() && changed().hasOnly(['machineId', 'nodeId', 'machine', 'city']))
+          || (isOwner(loomId) && changed().hasOnly(['role']) && roleSwap(loomId, uid)));   // with transfer (4)
+        allow delete: if signedIn() && resource.data.role == 'member' && (isOwner(loomId) || uid == me())
+          && getAfter(loomAt(loomId)).data.memberCount == get(loomAt(loomId)).data.memberCount - 1
+          && !existsAfter(requestAt(loomId, uid));
+      }
+      // 5, 6, 8; 9a on create (uid == doc ID, ownerUid == the loom's owner) and in a transfer.
+      match /requests/{uid} {
+        allow get: if signedIn() && (uid == me() || isOwner(loomId));
+        allow list: if signedIn() && isOwner(loomId);
+        allow create: if signedIn() && uid == me() && validRequest(request.resource.data, uid) && canRequest(loomId);
+        allow update: if signedIn() && (
+          (uid == me() && resource.data.status == 'pending' && request.resource.data.status == 'withdrawn' && changed().hasOnly(['status']))
+          || (uid == me() && validRequest(request.resource.data, uid) && canRequest(loomId)
+              && (resource.data.status == 'withdrawn'
+                  || (resource.data.status == 'declined' && request.time > resource.data.decidedAt + duration.value(24, 'h'))))
+          || (isOwner(loomId) && resource.data.status == 'pending' && changed().hasOnly(['status', 'decidedAt'])
+              && request.resource.data.decidedAt == request.time
+              && (request.resource.data.status == 'declined'
+                  || (request.resource.data.status == 'approved' && existsAfter(memberAt(loomId, uid))
+                      && getAfter(loomAt(loomId)).data.memberCount == get(loomAt(loomId)).data.memberCount + 1)))
+          || (isOwner(loomId) && resource.data.status == 'pending' && changed().hasOnly(['ownerUid'])   // 9a: transfer
+              && request.resource.data.ownerUid == getAfter(loomAt(loomId)).data.ownerUid
+              && getAfter(loomAt(loomId)).data.ownerUid != me()));
+        allow delete: if signedIn() && (uid == me() || isOwner(loomId))
+          && exists(memberAt(loomId, uid)) && !existsAfter(memberAt(loomId, uid));
+      }
+      // 9
+      match /usage/{docId} {
+        allow read: if signedIn() && isMember(loomId);
+        allow create, update: if signedIn() && isMember(loomId) && validUsage(request.resource.data)
+          && request.resource.data.uid == me() && docId == request.resource.data.day + '_' + me();
+      }
+    }
+    // 9a: collection-group reads only of the caller's own docs, or the owner's pending requests. The owner query
+    // also requires `status == 'pending'`: after a transfer, non-pending requests keep the old `ownerUid`, and this
+    // stops the old owner from reading them.
+    match /{path=**}/members/{uid} { allow list: if signedIn() && resource.data.uid == me(); }
+    match /{path=**}/requests/{uid} {
+      allow list: if signedIn() && (resource.data.uid == me()
+        || (resource.data.ownerUid == me() && resource.data.status == 'pending'));
+    }
+  }                                                      // 10: no other match grants anything
+}

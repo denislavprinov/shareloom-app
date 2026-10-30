@@ -1,0 +1,24 @@
+[
+  {
+    "id": "placeholder-small",
+    "name": "Placeholder small (Plan 3 replaces)",
+    "family": "placeholder",
+    "ggufUrl": "https://example.invalid/placeholder-small.gguf",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sizeGB": 5.4,
+    "layers": 36,
+    "memoryGB": 9,
+    "license": "placeholder"
+  },
+  {
+    "id": "placeholder-large",
+    "name": "Placeholder large (Plan 3 replaces)",
+    "family": "placeholder",
+    "ggufUrl": "https://example.invalid/placeholder-large.gguf",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "sizeGB": 24,
+    "layers": 64,
+    "memoryGB": 30,
+    "license": "placeholder"
+  }
+]
