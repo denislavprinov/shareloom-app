@@ -30,7 +30,7 @@ on an NVIDIA machine, and both scripts in `docs/testing/` on real machines and n
 
 ```sh
 npm install
-cp .env.example .env.local   # then add the API key: npx firebase-tools apps:sdkconfig web
+cp .env.example .env.local   # then add the RTDB URL once it exists
 npm run tauri dev            # the desktop app on the Vite dev server (port 1420)
 npm test                     # unit tests (Vitest project `unit`, jsdom)
 npm run test:emulator        # rules and data layer tests on the Firebase emulators
