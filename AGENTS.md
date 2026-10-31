@@ -8,8 +8,8 @@ machines together run one open-weight AI model, and members use that model from 
 
 Current milestone: **Plan 3 runtime**: model downloads, the llama.cpp sidecars, the iroh transport,
 lan splits and internet copies, the local endpoint, presence, head election, usage and the Use tab chat.
-Status: **Plan 3 code done; owner steps pending** (Plan 1's RTDB URL, pushing, deploying the rules
-and indexes, and checking sign-in against production; Plan 3's relay VPS and domain, the CUDA pack
+Status: **Plan 3 code done; owner steps pending** (Plan 1's check of sign-in against production;
+Plan 3's relay VPS and domain, the CUDA pack
 on an NVIDIA machine, and both scripts in `docs/testing/` on real machines and networks).
 
 ## Tech stack
@@ -23,14 +23,14 @@ on an NVIDIA machine, and both scripts in `docs/testing/` on real machines and n
 | Auth | Firebase Authentication: email/password and Google. Google runs in the Rust core (system browser, loopback redirect, PKCE); the webview signs in with the ID token. |
 | Data | Firebase JS SDK in the webview owns all data. Cloud Firestore for durable data, Realtime Database for presence and head election only. Spark plan, no Cloud Functions. |
 | Fonts | Self-hosted via Fontsource, never from a CDN. Poppins (400, 500, 600) for the UI, headings at weight 600. Outfit 300 for the wordmark only. |
-| Firebase project | `shareloom-d0d23`. Emulator project ID `demo-shareloom` (the `demo-` prefix needs no credentials). |
+| Firebase project | `shareloom-d0d23`: Firestore `(default)` (Standard edition, `eur3`, delete protection on) and the default RTDB instance (`europe-west1`). An empty Enterprise database named `default` (`nam5`) also exists; the app doesn't use it. Emulator project ID `demo-shareloom` (the `demo-` prefix needs no credentials). |
 | GitHub | https://github.com/denislavprinov/shareloom-app (private) |
 
 ## Commands
 
 ```sh
 npm install
-cp .env.example .env.local   # then add the RTDB URL once it exists
+cp .env.example .env.local   # works as is against production; add VITE_USE_EMULATORS=1 for the emulators
 npm run tauri dev            # the desktop app on the Vite dev server (port 1420)
 npm test                     # unit tests (Vitest project `unit`, jsdom)
 npm run test:emulator        # rules and data layer tests on the Firebase emulators
@@ -161,7 +161,6 @@ Known follow-ups for Task 8, from reading iroh 1.3.0: the lan endpoint advertise
 - **Lan peer with an internet path**: a peer that shares both a lan and an internet loom with this machine can be dropped from the lan split while iroh keeps a relay or non-LAN path to it (Task 8's known limit: that lan connection is closed with 451); not measured on hardware.
 - **Lan looms with a VPN on both machines**: iroh opens paths over every interface address, so when both machines run the same VPN (Tailscale's `100.64/10` or its IPv6, WireGuard) a lan connection can gain a path through it and is closed with 451 `lan only`. VPN prefixes never count as on-link, by design. Not measured on hardware. (Dual-stack LANs with SLAAC global IPv6 are fixed: see the Lan looms decision. Before the fix, the loopback lan tests failed on a Mac on a phone hotspot, 2026-10-31.)
 - **Google sign-in in the app**: a Google OAuth client of type Desktop app in the `shareloom-d0d23` Google Cloud project.
-- **Realtime Database**: needs to be created in the console.
 
 ## Firebase access
 

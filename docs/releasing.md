@@ -75,7 +75,7 @@ In the app repo, Settings › Secrets and variables › Actions.
 | `RELEASES_TOKEN` | secret | tag releases | tag build fails in `prepare` |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | secret | tag releases | tag build fails; a dry run builds without updater artifacts |
 | `RELEASES_REPO` | variable | optional | `denislavprinov/shareloom-releases` |
-| every `.env.example` key without a value: `VITE_FIREBASE_DATABASE_URL`, `SHARELOOM_GOOGLE_CLIENT_ID`, `SHARELOOM_GOOGLE_CLIENT_SECRET` (keys with a value, such as `SHARELOOM_RELAY_URL`, are defaults a variable may override; commented-out keys are ignored) | variable | all builds | build fails, listing the missing keys |
+| every `.env.example` key without a value: `SHARELOOM_GOOGLE_CLIENT_ID`, `SHARELOOM_GOOGLE_CLIENT_SECRET` (keys with a value, such as `SHARELOOM_RELAY_URL`, are defaults a variable may override; commented-out keys are ignored) | variable | all builds | build fails, listing the missing keys |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_P8` + variable `APPLE_SIGNING_IDENTITY` | secret/var | macOS signing + notarization | ad-hoc signed, `signed: false` |
 | `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` + variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | secret/var | Windows signing | unsigned, `signed: false` |
 
