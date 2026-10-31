@@ -104,6 +104,22 @@ it('internet save is blocked below the memory floor with the exact message', asy
   }))
 })
 
+it('split internet settings keep the speed fields and skip the floor', async () => {
+  // 4 GB of RAM is far below the 45 GB a copies loom of this 27 GB model would need.
+  const { user } = setup({
+    loom: { ...internetPublic, layout: 'split', minimums: { ...internetPublic.minimums, gpu: 'none', vramGB: null } },
+    model: { ...models[0], memoryGB: 27 },
+  })
+  expect(num('Download')).toBeInTheDocument()
+  await user.clear(num('RAM'))
+  await user.type(num('RAM'), '4')
+  await user.click(save())
+  expect(statusLine()).toHaveTextContent('Saved. Current members stay.')
+  expect(updateLoom).toHaveBeenCalledExactlyOnceWith(ID, expect.objectContaining({
+    minimums: expect.objectContaining({ gpu: 'none', vramGB: null, ramGB: 4 }),
+  }))
+})
+
 it('lan settings have no speed fields and no floor', async () => {
   // 16 GB of RAM is far below the 64 GB a 38 GB model would need on an internet loom.
   const { user } = setup({ loom: lanPublic, members: lanMembers })

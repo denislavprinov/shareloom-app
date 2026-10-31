@@ -810,8 +810,9 @@ tbody th { font-weight: 500; }
 /* ==========================================================================
    Example data. Everything the mockup shows comes from here.
    Layers are inclusive ranges, [first, last]. A member's `copyOf` is a standby copy.
-   A loom's `network` is 'local' (split by layers, `lan` is its network) or 'internet' (every member
-   holds the whole model; a member's `served` is its requests today).
+   A loom's `network` is 'local' (`lan` is its network) or 'internet'. Its `layout` is 'split' (split
+   by layers; always for 'local') or 'copies' (internet only: every member holds the whole model; a
+   member's `served` is its requests today).
    ========================================================================== */
 const DATA = {
   you: { name: 'Mira Lindqvist', initials: 'ML', email: 'mira.lindqvist@fastmail.com', city: 'Berlin' },
@@ -863,7 +864,7 @@ const DATA = {
      this machine's own request, waiting for the owner. */
   looms: [
     {
-      id: 'LM-T4GN-8RVA', name: 'Translators’ Guild', model: 'qwen-3-14b', network: 'internet', visibility: 'public',
+      id: 'LM-T4GN-8RVA', name: 'Translators’ Guild', model: 'qwen-3-14b', network: 'internet', layout: 'copies', visibility: 'public',
       owner: 'Sofia Marchetti', description: 'First drafts and terminology checks.', cap: 12,
       min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 32, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
       stats: { requestsToday: 4080, tokensPerSec: 34, uptime: 99.1 },
@@ -878,7 +879,7 @@ const DATA = {
       ],
     },
     {
-      id: 'LM-D5VX-3NHC', name: 'Long Context Lab', model: 'gemma-3-12b', network: 'internet', visibility: 'public',
+      id: 'LM-D5VX-3NHC', name: 'Long Context Lab', model: 'gemma-3-12b', network: 'internet', layout: 'copies', visibility: 'public',
       owner: 'Kenji Watanabe', description: 'Long documents, careful answers.', cap: 12,
       min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 32, os: ['macOS', 'Linux'], down: 200, up: 40 },
       you: { role: 'member', memGB: 18, gpuCap: 60, when: 'always', paused: true, pausedSince: '14:20', servedToday: 846 },
@@ -898,12 +899,22 @@ const DATA = {
       ],
     },
     {
-      id: 'LM-W9HF-4MJR', name: 'Night Owls Inference', model: 'gpt-oss-120b', network: 'internet', visibility: 'public',
-      owner: 'Marcus Reid', description: 'Agents and coding tools, overnight.', cap: 20, memberCount: 9,
-      min: { cpu: 8, gpu: { mode: 'vram', gb: 80 }, ram: 96, os: ['macOS', 'Windows', 'Linux'], down: 200, up: 40 },
+      id: 'LM-W9HF-4MJR', name: 'Night Owls Inference', model: 'gpt-oss-120b', network: 'internet', layout: 'split', visibility: 'public',
+      owner: 'Marcus Reid', description: 'Agents and coding tools, overnight.', cap: 20,
+      min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 24, os: ['macOS', 'Windows', 'Linux'], down: 200, up: 40 },
+      you: { role: 'member', memGB: 24, gpuCap: 80, when: 'always', paused: false, servedToday: 0 },
+      stats: { requestsToday: 920, tokensPerSec: 11, uptime: 97.4 },
+      members: [
+        { name: 'Marcus Reid', city: 'Manchester', device: 'RTX 5090', layers: [0, 11], status: 'serving', owner: true },
+        { you: true, layers: [12, 23], status: 'serving' },
+        { name: 'Isabel Moreno', city: 'Madrid', device: 'Mac mini, M4 Pro 48 GB', layers: [24, 35], status: 'serving' },
+        { name: 'Sam Okafor', city: 'Leeds', device: 'RTX 4080', status: 'standby' },
+        { name: 'Yuki Tanaka', city: 'Sapporo', device: 'MacBook Air, M3 24 GB', status: 'standby' },
+        { name: 'Kai Fischer', city: 'Zürich', device: '2× RTX 3090', status: 'offline', lastSeen: '2 days ago' },
+      ],
     },
     {
-      id: 'LM-N6SK-4BZW', name: 'Open Science Nairobi', model: 'qwen-3-14b', network: 'internet', visibility: 'public',
+      id: 'LM-N6SK-4BZW', name: 'Open Science Nairobi', model: 'qwen-3-14b', network: 'internet', layout: 'copies', visibility: 'public',
       owner: 'David Otieno', description: 'Paper summaries and grant drafts.', cap: 10,
       min: { cpu: 6, gpu: { mode: 'any', gb: 8 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
       myRequest: { when: '2 days ago' },
@@ -917,17 +928,17 @@ const DATA = {
       ],
     },
     {
-      id: 'LM-Q3LE-6TXN', name: 'Indie Game Writers', model: 'gemma-3-12b', network: 'internet', visibility: 'public',
+      id: 'LM-Q3LE-6TXN', name: 'Indie Game Writers', model: 'gemma-3-12b', network: 'internet', layout: 'copies', visibility: 'public',
       owner: 'Elena Petrova', description: 'Dialogue, quests and lore checks.', cap: 16, memberCount: 16,
       min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
     },
     {
-      id: 'LM-H8CU-2DAS', name: 'Thesis Helpers', model: 'gemma-3-27b', network: 'internet', visibility: 'public',
+      id: 'LM-H8CU-2DAS', name: 'Thesis Helpers', model: 'gemma-3-27b', network: 'internet', layout: 'copies', visibility: 'public',
       owner: 'Lucía Romero', description: 'Feedback on structure and citations.', cap: 16, memberCount: 6,
       min: { cpu: 6, gpu: { mode: 'vram', gb: 64 }, ram: 64, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 50 },
     },
     {
-      id: 'LM-F3BA-6LKW', name: 'Kreuzberg Flatshare', model: 'gemma-3-27b', network: 'local', lan: 'Home-5G', visibility: 'public',
+      id: 'LM-F3BA-6LKW', name: 'Kreuzberg Flatshare', model: 'gemma-3-27b', network: 'local', layout: 'split', lan: 'Home-5G', visibility: 'public',
       owner: 'Lena Vogel', description: 'A home server for the flat.', cap: 6,
       min: { cpu: 8, gpu: { mode: 'none', gb: 8 }, ram: 32, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
       joinShare: { layers: [26, 40], standby: true },
@@ -939,7 +950,7 @@ const DATA = {
       ],
     },
     {
-      id: 'LM-C8TR-2PYH', name: 'Hinterhof Studio', model: 'llama-4-scout', network: 'local', lan: 'Home-5G', visibility: 'public',
+      id: 'LM-C8TR-2PYH', name: 'Hinterhof Studio', model: 'llama-4-scout', network: 'local', layout: 'split', lan: 'Home-5G', visibility: 'public',
       owner: 'Greta Brandt', description: 'Office assistant on our own network.', cap: 8,
       min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 32, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
       joinShare: { layers: [32, 47], standby: true },
@@ -952,7 +963,7 @@ const DATA = {
       ],
     },
     {
-      id: 'LM-7K3Q-92XD', name: 'Berlin Indie Hackers', model: 'qwen-3.8', network: 'local', lan: 'Home-5G', visibility: 'private',
+      id: 'LM-7K3Q-92XD', name: 'Berlin Indie Hackers', model: 'qwen-3.8', network: 'local', layout: 'split', lan: 'Home-5G', visibility: 'private',
       owner: 'Mira Lindqvist', description: 'Code review for Thursday hack nights.', cap: 10,
       min: { cpu: 8, gpu: { mode: 'vram', gb: 16 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
       you: { role: 'owner', memGB: 13, gpuCap: 80, when: 'plugged', paused: false, servedToday: 312 },
@@ -974,7 +985,7 @@ const DATA = {
       ],
     },
     {
-      id: 'LM-G2PM-7YQE', name: 'Gemma for Classrooms', model: 'gemma-3-12b', network: 'internet', visibility: 'private',
+      id: 'LM-G2PM-7YQE', name: 'Gemma for Classrooms', model: 'gemma-3-12b', network: 'internet', layout: 'copies', visibility: 'private',
       owner: 'Amara Nwosu', description: 'A tutor for secondary schools.', cap: 30,
       min: { cpu: 4, gpu: { mode: 'vram', gb: 16 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
       you: { role: 'member', memGB: 16, gpuCap: 70, when: 'idle', paused: false, servedToday: 0 },
@@ -991,7 +1002,7 @@ const DATA = {
     },
     {
       // A private loom. Any other valid-looking ID typed in Discover opens this one.
-      id: 'LM-R8WD-5KTP', name: 'Saturday Robotics Club', model: 'qwen-3-14b', network: 'internet', visibility: 'private', foundById: true,
+      id: 'LM-R8WD-5KTP', name: 'Saturday Robotics Club', model: 'qwen-3-14b', network: 'internet', layout: 'copies', visibility: 'private', foundById: true,
       owner: 'Tobias Klein', description: 'Build logs, parts lists, Arduino help.', cap: 8,
       min: { cpu: 4, gpu: { mode: 'none', gb: 8 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
       stats: { requestsToday: 85, tokensPerSec: 28, uptime: 91.2 },
@@ -1017,7 +1028,7 @@ const DATA = {
   // The Create form opens filled with this draft.
   createDraft: {
     name: 'Neukölln Writers’ Room', description: 'Drafts and edits, Tuesday evenings.',
-    model: 'gpt-oss-120b', network: 'local', visibility: 'public', cap: 12,
+    model: 'gpt-oss-120b', network: 'local', layout: 'copies', visibility: 'public', cap: 12,
     min: { cpu: 8, gpu: { mode: 'vram', gb: 12 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 100, up: 20 },
   },
 
@@ -1060,6 +1071,7 @@ const shareGB = (model, r) => (span(r) * model.downloadGB) / model.layers;
 const needGB = (model, r) => shareGB(model, r) * 1.1; // weights plus room for the cache
 const holders = (loom) => (loom.members || []).filter((m) => m.layers).sort((a, b) => a.layers[0] - b.layers[0]);
 const isInternet = (loom) => loom.network === 'internet';
+const isSplit = (loom) => loom.network === 'local' || loom.layout === 'split';
 const usableGB = (v) => (v.vramGB > 0 ? v.vramGB : v.ramGB); // what a machine can give the model
 const requestsOf = (loom) => loom.requests || [];
 const requestedLooms = () => DATA.looms.filter((l) => l.myRequest && !l.you);
@@ -1103,8 +1115,8 @@ const YOU = '<span class="you-pill">You</span>';
 
 const modelChip = (m) => `<span class="model glass glass--chip" style="--c: var(--${m.thread})"><i class="dot"></i>${esc(m.name)}</span>`;
 const visTag = (loom) => (loom.visibility === 'private' ? `<span class="tag">${icon('lock', 13)}Private</span>` : `<span class="tag">${icon('globe', 13)}Public</span>`);
-const netChip = (loom) => `<span class="net-chip">${isInternet(loom) ? 'Internet' : 'Local'}</span>`;
-const netTag = (loom) => `<span class="tag">${icon(isInternet(loom) ? 'cloud' : 'lan', 13)}${isInternet(loom) ? 'Internet' : 'Local network'}</span>`;
+const netChip = (loom) => `<span class="net-chip">${!isInternet(loom) ? 'Local' : isSplit(loom) ? 'Internet · Split' : 'Internet'}</span>`;
+const netTag = (loom) => `<span class="tag">${icon(isInternet(loom) ? 'cloud' : 'lan', 13)}${!isInternet(loom) ? 'Local network' : isSplit(loom) ? 'Internet · Split' : 'Internet'}</span>`;
 const meter = (n, cap) => `<span class="meter" aria-hidden="true"><i style="width: ${clamp((n / cap) * 100, 0, 100)}%"></i></span>`;
 const membersMeter = (loom) => `<span class="members-meter">${icon('users', 15)}<b class="num"><span class="sr">Members </span>${memberCount(loom)} / ${loom.cap}</b>${meter(memberCount(loom), loom.cap)}</span>`;
 const copyBtn = (text, what, size = 'btn--sm') => `<button type="button" class="btn btn--glass ${size}" data-copy="${esc(text)}">${icon('copy', 14)}<span class="lbl">Copy</span><span class="sr"> ${esc(what)}</span></button>`;
@@ -1157,7 +1169,7 @@ const CHECKS = [
     yours: (v) => `${v.net.latency} ms`, need: () => `${DATA.latencyLimit} ms or less`,
     pass: (v) => v.net.latency <= DATA.latencyLimit, gap: (v) => `${v.net.latency - DATA.latencyLimit} ms over` },
 ];
-/* Mode checks: a Local loom needs the same network; an Internet loom needs memory for the whole model. */
+/* Mode checks: a Local loom needs the same network; an Internet loom with copies needs memory for the whole model. */
 const LAN_CHECK = { key: 'lan', group: 'network', label: 'Same network', short: 'network', ms: 400,
   yours: (v) => v.network, need: () => 'Loom’s network',
   pass: (v, min, loom) => v.network === loom.lan, gap: () => 'Different network' };
@@ -1166,10 +1178,13 @@ const WHOLE_CHECK = { key: 'whole', group: 'ram', label: 'Holds whole model', sh
   need: (min, loom) => `${modelOf(loom).needGB} GB`,
   pass: (v, min, loom) => usableGB(v) >= modelOf(loom).needGB,
   gap: (v, min, loom) => `${modelOf(loom).needGB - usableGB(v)} GB short` };
-const checksFor = (loom) => (isInternet(loom) ? [...CHECKS.slice(0, 3), WHOLE_CHECK, ...CHECKS.slice(3)] : [LAN_CHECK, ...CHECKS]);
-const groupsFor = (loom) => (isInternet(loom)
+const checksFor = (loom) => (isInternet(loom) && !isSplit(loom) ? [...CHECKS.slice(0, 3), WHOLE_CHECK, ...CHECKS.slice(3)]
+  : isInternet(loom) ? [...CHECKS]
+    : [LAN_CHECK, ...CHECKS]);
+const groupsFor = (loom) => (isInternet(loom) && !isSplit(loom)
   ? [['Hardware', ['cpu', 'gpu', 'ram', 'whole', 'os']], ['Internet speed', ['down', 'up', 'latency']]]
-  : [['Network', ['lan']], ['Hardware', ['cpu', 'gpu', 'ram', 'os']], ['Internet speed', ['down', 'up', 'latency']]]);
+  : isInternet(loom) ? [['Hardware', ['cpu', 'gpu', 'ram', 'os']], ['Internet speed', ['down', 'up', 'latency']]]
+    : [['Network', ['lan']], ['Hardware', ['cpu', 'gpu', 'ram', 'os']], ['Internet speed', ['down', 'up', 'latency']]]);
 const failedChecks = (v, loom) => checksFor(loom).filter((c) => !c.pass(v, loom.min, loom));
 
 /** How a loom relates to this machine, for its Discover card. */
@@ -1193,12 +1208,12 @@ function statusOf(loom, member) {
   const r = member.layers || member.copyOf;
   if (member.you && loom.you?.paused) return { kind: 'paused', label: 'Paused', sub: `since ${loom.you.pausedSince || 'just now'}` };
   switch (member.status) {
-    case 'serving': return { kind: 'serving', label: 'Serving', sub: isInternet(loom) ? `Full copy · ${sharePct(loom, member)}% of requests` : `layers ${rangeText(r)} of ${model.layers}` };
+    case 'serving': return { kind: 'serving', label: 'Serving', sub: !isSplit(loom) ? `Full copy · ${sharePct(loom, member)}% of requests` : `layers ${rangeText(r)} of ${model.layers}` };
     case 'downloading': {
       const total = r && !isInternet(loom) ? shareGB(model, r) : model.downloadGB;
       return { kind: 'downloading', label: `Downloading ${member.progress}%`, sub: `${one((total * member.progress) / 100)} of ${one(total)} GB`, progress: member.progress };
     }
-    case 'standby': return { kind: 'standby', label: 'Standby', sub: r ? `copy of ${rangeText(r)}` : '' };
+    case 'standby': return { kind: 'standby', label: 'Standing by', sub: r ? `copy of ${rangeText(r)}` : '' };
     case 'covering': {
       const covered = loom.members.find((x) => x !== member && x.layers && x.layers[0] === r[0]);
       return { kind: 'covering', label: 'Covering', sub: `layers ${rangeText(r)}${covered ? ` for ${covered.you ? 'you' : first(covered.name)}` : ''}` };
@@ -1441,7 +1456,7 @@ const JoinCheck = {
     const rows = (keys) => keys.map((k) => checksFor(loom).find((c) => c.key === k)).map((c) => `
       <tr data-check="${c.key}"><th scope="row">${c.label}</th><td></td><td><b>${esc(c.need(loom.min, loom))}</b></td><td class="res-cell"></td></tr>`).join('');
     const download = isInternet(loom)
-      ? `<div class="kv"><dt>Download ${tip(`A full copy of ${m.name}. Every member holds the whole model.`, 'the download')}</dt><dd class="num">about ${m.downloadGB} GB</dd></div>`
+      ? `<div class="kv"><dt>Download ${tip(`A full copy of ${m.name}. Every member downloads the whole model.`, 'the download')}</dt><dd class="num">about ${m.downloadGB} GB</dd></div>`
       : share ? `<div class="kv"><dt>Download ${tip(`${share.standby ? 'A standby copy of' : 'Your share:'} layers ${rangeText(share.layers)} of ${m.name}. Standbys step in when a member goes offline.`, 'the download')}</dt><dd class="num">about ${Math.round(shareGB(m, share.layers))} GB</dd></div>` : '';
     return `
     <header class="view-head">
@@ -1698,26 +1713,26 @@ const TABS = {
     html(loom) {
       const m = modelOf(loom);
       const owner = loom.you?.role === 'owner';
-      const internet = isInternet(loom);
+      const split = isSplit(loom);
       const s = loom.stats;
       const order = (x) => (x.layers ? 0 : x.status === 'standby' || x.status === 'covering' ? 1 : x.status === 'downloading' ? 2 : 3);
-      const members = (loom.members || []).slice().sort(internet
+      const members = (loom.members || []).slice().sort(!split
         ? (a, b) => servedOf(loom, b) - servedOf(loom, a)
         : (a, b) => order(a) - order(b) || (a.layers?.[0] ?? 0) - (b.layers?.[0] ?? 0));
       return `
       <div class="panel-gap">
-        ${internet ? requestShare(loom, m) : modelSplit(loom, m)}
+        ${split ? modelSplit(loom, m) : requestShare(loom, m)}
         ${s ? `<dl class="stats">
           <div class="kv"><dt>Requests today</dt><dd>${fmt(s.requestsToday)}</dd></div>
           <div class="kv"><dt>Speed</dt><dd>${s.tokensPerSec} <small>tokens/s</small></dd></div>
           <div class="kv"><dt>Uptime, 7 days</dt><dd>${s.uptime}<small>%</small></dd></div>
-          <div class="kv"><dt>${internet ? 'Per machine' : 'Model'}</dt><dd>${m.downloadGB} <small>GB</small></dd></div>
+          <div class="kv"><dt>${!split ? 'Per machine' : 'Model'}</dt><dd>${m.downloadGB} <small>GB</small></dd></div>
         </dl>` : ''}
         <section>
           <div class="section-head"><h2>Members</h2><span class="hint num">${memberCount(loom)} of ${loom.cap}</span></div>
           <div class="table-wrap">
             <table class="members">
-              <thead><tr><th scope="col">Member</th><th scope="col" class="col-city">City</th><th scope="col">Machine</th><th scope="col">${internet ? 'Requests' : 'Layers'}</th><th scope="col">Status</th>${owner ? '<th scope="col"><span class="sr">Actions</span></th>' : ''}</tr></thead>
+              <thead><tr><th scope="col">Member</th><th scope="col" class="col-city">City</th><th scope="col">Machine</th><th scope="col">${!split ? 'Requests' : 'Layers'}</th><th scope="col">Status</th>${owner ? '<th scope="col"><span class="sr">Actions</span></th>' : ''}</tr></thead>
               <tbody>${members.map((x) => memberRow(loom, x, owner)).join('')}</tbody>
             </table>
           </div>
@@ -1937,7 +1952,7 @@ function modelSplit(loom, m) {
   </section>`;
 }
 
-/** Internet looms: every machine holds the whole model, so the bar is each one's share of today's requests. */
+/** Internet looms with copies: every machine holds the whole model, so the bar is each one's share of today's requests. */
 function requestShare(loom, m) {
   const items = (loom.members || []).filter((x) => servedOf(loom, x) > 0).sort((a, b) => servedOf(loom, b) - servedOf(loom, a));
   const bar = items.length ? `
@@ -1959,7 +1974,7 @@ function memberRow(loom, x, owner) {
   const m = modelOf(loom);
   const st = statusOf(loom, x);
   const r = x.layers || x.copyOf;
-  const share = isInternet(loom)
+  const share = !isSplit(loom)
     ? (x.status === 'serving' || servedOf(loom, x) ? `Full copy<small>${sharePct(loom, x)}%</small>` : '<span class="muted">Full copy</span>')
     : x.layers ? `${rangeText(x.layers)}<small>${one(shareGB(m, x.layers))} GB</small>` : r ? `<span class="muted">copy of ${rangeText(r)}</span>` : '<span class="muted">none</span>';
   const sub = ['paused', 'covering', 'offline', 'waiting'].includes(st.kind) ? st.sub : '';
@@ -2122,8 +2137,11 @@ const Create = {
     bindSeg($('#create-net', root), (v) => {
       $('#create-net-hint', root).textContent = NET_HINT[v];
       $$('[data-net-tip]', root).forEach((t) => { t.hidden = t.dataset.netTip !== v; });
+      $('#create-layout-field', root).hidden = v !== 'internet';
+      placeThumb($('#create-layout', root));
       refresh();
     });
+    bindSeg($('#create-layout', root), (v) => { $('#create-layout-hint', root).textContent = LAYOUT_HINT[v]; refresh(); });
     $('#create-capacity', root).addEventListener('click', (e) => {
       const b = e.target.closest('[data-fix-min]');
       if (!b) return;
@@ -2140,9 +2158,10 @@ const Create = {
   },
 };
 const NET_HINT = { local: 'Same network only.', internet: 'Join from anywhere.' };
+const LAYOUT_HINT = { copies: 'A full copy on every machine.', split: 'Split across machines. Slower: every token crosses the internet.' };
 const NET_TIP = {
   local: 'Only machines on the same local network can join. The model is split across machines, so it can be bigger than any one of them. Never leaves the network.',
-  internet: 'Machines join from anywhere. Each holds the whole model and the loom shares requests between them, so every member needs memory for all of it.',
+  internet: 'Machines join from anywhere. Layout sets how they hold the model.',
 };
 const previewLabel = (d) => (d.visibility === 'private' ? 'Preview, as seen with the ID' : d.network === 'local' ? 'Preview, on this network' : 'Preview in Discover');
 
@@ -2157,7 +2176,7 @@ function createForm(d) {
       </div>
     </section>
     <section>
-      <div class="label-row"><h2 class="h2">Model</h2>${tip('Memory the model needs. Local: across the loom. Internet: on each member.', 'models')}</div>
+      <div class="label-row"><h2 class="h2">Model</h2>${tip('Memory the model needs. Across the loom, or on each member with Copies.', 'models')}</div>
       <fieldset class="model-list">
         <legend class="sr">Model</legend>
         ${Object.values(DATA.models).map((m) => `
@@ -2176,6 +2195,10 @@ function createForm(d) {
         <div class="field">
           <span class="label" id="create-net-label">Network</span>
           <div class="inline-row">${seg('create-net', [['local', 'Local network'], ['internet', 'Internet']], d.network, 'aria-labelledby="create-net-label"')}<span class="hint" id="create-net-hint">${NET_HINT[d.network]}</span>${Object.keys(NET_HINT).map((k) => `<span data-net-tip="${k}"${d.network === k ? '' : ' hidden'}>${tip(NET_TIP[k], `${k === 'local' ? 'Local network' : 'Internet'} mode`)}</span>`).join('')}</div>
+        </div>
+        <div class="field" id="create-layout-field"${d.network === 'internet' ? '' : ' hidden'}>
+          <span class="label" id="create-layout-label">Layout</span>
+          <div class="inline-row">${seg('create-layout', [['copies', 'Copies'], ['split', 'Split']], d.layout, 'aria-labelledby="create-layout-label"')}<span class="hint" id="create-layout-hint">${LAYOUT_HINT[d.layout]}</span></div>
         </div>
         <div class="field">
           <span class="label" id="create-vis-label">Visibility</span>
@@ -2201,11 +2224,12 @@ function readDraft(form) {
   d.description = $('#create-desc', form).value;
   d.model = $('input[name="create-model"]:checked', form).value;
   d.network = segValue($('#create-net', form));
+  d.layout = segValue($('#create-layout', form));
   d.visibility = segValue($('#create-vis', form));
   d.cap = clampInt($('#create-cap', form).value, 2, 64, d.cap);
   d.min = readReqs(form, 'create');
 }
-const draftLoom = (d) => ({ id: 'draft', name: d.name.trim(), description: d.description.trim(), model: d.model, network: d.network, lan: DATA.machine.network, visibility: d.visibility, cap: d.cap, min: d.min, memberCount: 1, owner: DATA.you.name });
+const draftLoom = (d) => ({ id: 'draft', name: d.name.trim(), description: d.description.trim(), model: d.model, network: d.network, layout: d.network === 'local' ? 'split' : d.layout, lan: DATA.machine.network, visibility: d.visibility, cap: d.cap, min: d.min, memberCount: 1, owner: DATA.you.name });
 
 /** Whether cap × the per-member minimum holds the model. VRAM counts if set, else RAM. */
 const memPer = (d) => (d.min.gpu.mode === 'vram' ? d.min.gpu.gb : d.min.ram);
@@ -2218,7 +2242,7 @@ function internetCapacityHtml(d, m) {
   const fixable = m.needGB <= (vram ? 192 : 1024);
   const fix = ok ? '<p class="hint">A full copy on every machine</p>'
     : fixable ? `<button type="button" class="btn btn--glass btn--sm" data-fix-min="${m.needGB}">Set minimum to ${m.needGB} GB</button>`
-      : '<p class="hint">Needs more than one machine. Use Local network.</p>';
+      : '<p class="hint">Needs more than one machine. Use Split.</p>';
   return `
   <div class="capacity ${ok ? 'is-ok' : 'is-short'}">
     <p class="capacity__title">${icon(ok ? 'check' : 'x', 16)}${ok ? 'Every member holds' : 'Members can’t hold'} ${esc(m.name)} ${tip(`Each member holds the whole model, so the ${vram ? 'VRAM' : 'RAM'} minimum must cover it.`, 'how this is counted')}</p>
@@ -2230,12 +2254,12 @@ function internetCapacityHtml(d, m) {
 
 function capacityHtml(d) {
   const m = DATA.models[d.model];
-  if (d.network === 'internet') return internetCapacityHtml(d, m);
+  if (d.network === 'internet' && d.layout === 'copies') return internetCapacityHtml(d, m);
   const vram = d.min.gpu.mode === 'vram';
   const per = memPer(d);
   const total = per * d.cap;
   const ok = total >= m.needGB;
-  const startAt = Math.ceil(m.needGB / per);
+  const startAt = Math.max(d.network === 'internet' ? 2 : 1, Math.ceil(m.needGB / per));
   const fill = ok ? (m.needGB / total) * 100 : 100;
   const hintText = ok
     ? `Starts at ${startAt} members`
@@ -2266,7 +2290,7 @@ function createLoom(root) {
     $('#create-os-macos', root).focus();
     return;
   }
-  if (d.network === 'internet' && memPer(d) < DATA.models[d.model].needGB) {
+  if (d.network === 'internet' && d.layout === 'copies' && memPer(d) < DATA.models[d.model].needGB) {
     msg.textContent = `Set the minimum memory to ${DATA.models[d.model].needGB} GB or more.`;
     return;
   }
@@ -2274,7 +2298,8 @@ function createLoom(root) {
   const pick = (n) => Array.from({ length: n }, () => ABC[Math.floor(Math.random() * ABC.length)]).join('');
   const id = `LM-${pick(4)}-${pick(4)}`;
   DATA.looms.push({
-    id, name: d.name.trim(), description: d.description.trim(), model: d.model, network: d.network, visibility: d.visibility,
+    id, name: d.name.trim(), description: d.description.trim(), model: d.model, network: d.network,
+    layout: d.network === 'local' ? 'split' : d.layout, visibility: d.visibility,
     ...(d.network === 'local' ? { lan: DATA.machine.network } : {}),
     owner: DATA.you.name, cap: d.cap, min: structuredClone(d.min), requests: [],
     you: { role: 'owner', memGB: 8, gpuCap: 80, when: 'always', paused: false, servedToday: 0 },
@@ -2295,7 +2320,7 @@ function createdPanel() {
     <div class="kv"><span>Loom ID ${tip(l.visibility === 'private' ? 'Private: this ID is the only way in.' : 'Also listed in Discover.', 'the loom ID')}</span>
       <div class="id-box"><span class="mono id-box__id">${l.id}</span>${copyBtn(l.id, 'loom ID')}</div>
     </div>
-    <p class="hint">${isInternet(l) ? `Each member needs about ${m.needGB} GB.` : `${esc(m.name)} starts at about ${m.needGB} GB across members.`}</p>
+    <p class="hint">${!isSplit(l) ? `Each member needs about ${m.needGB} GB.` : `${esc(m.name)} starts at about ${m.needGB} GB across members.`}</p>
     <div class="form-actions">
       <button type="button" class="btn btn--dark btn--sm" data-go="loom" data-loom="${l.id}">Open loom</button>
       <button type="button" class="btn btn--glass btn--sm" id="create-another">Create another</button>
@@ -2396,7 +2421,7 @@ function memHtml() {
 /** The memory slider's hint: what the share needs, and what happens below it. */
 function memHint(loom) {
   const me = yourMember(loom), r = me.layers || me.copyOf;
-  if (isInternet(loom)) return { text: `Full copy needs ${modelOf(loom).needGB} GB` };
+  if (!isSplit(loom)) return { text: `Full copy needs ${modelOf(loom).needGB} GB` };
   if (!r) return { text: 'Share assigned when the loom starts.' };
   const m = modelOf(loom), need = needGB(m, r), mem = loom.you.memGB;
   if (mem >= need) return { text: `Share needs ${one(need)} GB` };
@@ -2416,14 +2441,14 @@ function configCard(loom) {
       <header class="config__head">
         <div>
           <h3>${esc(loom.name)}</h3>
-          <div class="card__meta">${modelChip(m)}${netChip(loom)}${isInternet(loom) ? '<span>Full copy</span>' : r ? `<span class="num">layers ${rangeText(r)} of ${m.layers}</span>` : ''}</div>
+          <div class="card__meta">${modelChip(m)}${netChip(loom)}${!isSplit(loom) ? '<span>Full copy</span>' : r ? `<span class="num">layers ${rangeText(r)} of ${m.layers}</span>` : ''}</div>
         </div>
         <div id="st-${id}">${statusHtml(statusOf(loom, me), false)}</div>
       </header>
       <div class="config__grid">
         <div class="field">
           <div class="field__top"><label class="label" for="mem-${id}">Memory to give</label><output id="mem-out-${id}" for="mem-${id}">${y.memGB} GB</output></div>
-          <input type="range" id="mem-${id}" min="${isInternet(loom) ? m.needGB : 2}" max="${DATA.machine.ramGB - 4}" step="1" value="${y.memGB}">
+          <input type="range" id="mem-${id}" min="${!isSplit(loom) ? m.needGB : 2}" max="${DATA.machine.ramGB - 4}" step="1" value="${y.memGB}">
           <p class="hint${h.warn ? ' is-warn' : ''}" id="mem-hint-${id}">${esc(h.text)}</p>
         </div>
         <div class="field">

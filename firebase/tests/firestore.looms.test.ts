@@ -20,15 +20,22 @@ const as = (uid: string | null): Client => {
 const NEW = 'LM-NEW1-2345'
 const lanSpeeds = { downMbps: null, upMbps: null, latencyMs: null }
 
-/** The create batch: the loom (memberCount 1, server timestamps) and its owner member. */
-function createBatch(actor: string, loomOverrides: Over = {}, memberOverrides: Over = {}, id = NEW): Promise<void> {
+/** What a create sends: memberCount 1 and server timestamps. */
+const stamps = { memberCount: 1, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }
+
+/** The create batch for the loom doc `loom` as given, and its owner member. */
+function createDoc(actor: string, loom: Over, id = NEW, memberOverrides: Over = {}): Promise<void> {
   const { db } = as(actor)
   const batch = writeBatch(db)
-  batch.set(doc(db, `looms/${id}`), fx.loom({ memberCount: 1, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-    ...loomOverrides }))
+  batch.set(doc(db, `looms/${id}`), loom)
   batch.set(doc(db, `looms/${id}/members/${actor}`), fx.member(actor, { role: 'owner', joinedAt: serverTimestamp(),
     ...memberOverrides }))
   return batch.commit()
+}
+
+/** The create batch: the loom (`fx.loom` with the stamps) and its owner member. */
+function createBatch(actor: string, loomOverrides: Over = {}, memberOverrides: Over = {}, id = NEW): Promise<void> {
+  return createDoc(actor, fx.loom({ ...stamps, ...loomOverrides }), id, memberOverrides)
 }
 
 /** The owner's settings update on the seeded loom. */
@@ -174,13 +181,27 @@ describe('with a 7 GB probe model in the catalogue', () => {
 })
 
 it('LAN-mode memory floor not applied', async () => {
-  await assertSucceeds(createBatch('alice', { network: 'lan', modelId: 'qwen3-32b-q8',
+  await assertSucceeds(createBatch('alice', { network: 'lan', layout: 'split', modelId: 'qwen3-32b-q8',
     minimums: fx.minimums({ ramGB: 4, ...lanSpeeds }) }))
 })
 
 it('LAN looms have no speed minimums', async () => {
-  await assertFails(createBatch('alice', { network: 'lan', minimums: fx.minimums({ ...lanSpeeds, downMbps: 50 }) }))
+  await assertFails(createBatch('alice', { network: 'lan', layout: 'split',
+    minimums: fx.minimums({ ...lanSpeeds, downMbps: 50 }) }))
 })
+
+it('layout: create requires copies or split; lan requires split', async () => {
+  await assertFails(createDoc('alice', fx.legacyLoom(stamps)))
+  await assertFails(createBatch('alice', { layout: 'mesh' }))
+  await assertFails(createBatch('alice', { network: 'lan', layout: 'copies', minimums: fx.minimums(lanSpeeds) }))
+  await assertSucceeds(createBatch('alice', { network: 'lan', layout: 'split', minimums: fx.minimums(lanSpeeds) }, {}, 'LM-SPT1-0001'))
+})
+
+it('split internet skips the memory floor but keeps the speed minimums', async () => {
+  await assertSucceeds(createBatch('alice', { layout: 'split', modelId: 'qwen3-32b-q8', minimums: fx.minimums({ ramGB: 4 }) }, {}, 'LM-SPT1-0004'))
+  await assertFails(createBatch('alice', { layout: 'split', minimums: fx.minimums({ downMbps: -1 }) }))
+})
+// (Loom IDs: the rules' alphabet [0-9A-HJKMNP-TV-Z] has no I, L, O or U.)
 
 it('an owner member alone (no loom) is rejected', async () => {
   const { db } = as('alice')
@@ -208,6 +229,8 @@ describe('an existing loom', () => {
 
   it('modelId, network, createdAt never change', async () => {
     await assertFails(settings('alice', { modelId: 'qwen3-32b-q8' }))
+    // A legacy doc, so only `network` in changed() denies it, not lan-requires-split.
+    await seed(env, { [`looms/${LOOM}`]: fx.legacyLoom() })
     await assertFails(settings('alice', { network: 'lan', minimums: fx.minimums(lanSpeeds) }))
     await assertFails(settings('alice', { createdAt: serverTimestamp() }))
   })
@@ -249,5 +272,30 @@ describe('an existing loom', () => {
 
   it("ownerName must be the new owner's displayName", async () => {
     await assertFails(transferBatch('bob', 'Robert'))
+  })
+
+  describe('layout on update', () => {
+    it('never changes, and a legacy doc may not gain one', async () => {
+      await assertFails(settings('alice', { layout: 'split' }))
+      await seed(env, { [`looms/${LOOM}`]: fx.legacyLoom() })
+      await assertFails(settings('alice', { layout: 'copies' }))
+    })
+
+    it('a legacy internet doc reads as copies: settings, floor and close still work', async () => {
+      await seed(env, { [`looms/${LOOM}`]: fx.legacyLoom() })
+      await assertSucceeds(settings('alice', { cap: 5 }))
+      await assertFails(settings('alice', { minimums: fx.minimums({ ramGB: 10 }) }))
+      await assertSucceeds(settings('alice', { status: 'closed' }))
+    })
+
+    it('a legacy lan doc reads as split', async () => {
+      await seed(env, { [`looms/${LOOM}`]: fx.legacyLoom({ network: 'lan', minimums: fx.minimums(lanSpeeds) }) })
+      await assertSucceeds(settings('alice', { minimums: fx.minimums({ ...lanSpeeds, ramGB: 4 }) }))
+    })
+
+    it('split internet settings skip the floor', async () => {
+      await seed(env, { [`looms/${LOOM}`]: fx.loom({ layout: 'split' }) })
+      await assertSucceeds(settings('alice', { minimums: fx.minimums({ ramGB: 4 }) }))
+    })
   })
 })

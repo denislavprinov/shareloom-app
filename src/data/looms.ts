@@ -6,16 +6,21 @@ import { generateLoomId } from '../checks/loomId'
 import { mirrorAcl } from './acl'
 import { dataContext, type DataContext, type SubOpts, type Unsubscribe } from './context'
 import { DataError } from './errors'
+import { layoutOf } from './layout'
 import { subscribeMyMemberships } from './members'
-import type { Loom, LoomDoc, MachineSnapshot, MemberDoc } from './types'
+import type { Layout, Loom, LoomDoc, MachineSnapshot, MemberDoc } from './types'
 
-export type NewLoom = Pick<LoomDoc, 'name' | 'description' | 'modelId' | 'network' | 'visibility' | 'cap' | 'minimums'>
+export type NewLoom = Pick<LoomDoc, 'name' | 'description' | 'modelId' | 'network' | 'layout' | 'visibility' | 'cap' | 'minimums'>
 
 export type MemberSeed = { uid: string; displayName: string; machine: MachineSnapshot; nodeId: string; city: string | null }
 
 export type LoomPatch = Partial<Pick<LoomDoc, 'name' | 'description' | 'visibility' | 'cap' | 'minimums'>>
 
-const toLoom = (snap: DocumentSnapshot): Loom => ({ ...(snap.data({ serverTimestamps: 'estimate' }) as LoomDoc), id: snap.id })
+/** The loom with its ID; a doc from before `layout` reads as `layoutOf` says (copies on internet, split on lan). */
+const toLoom = (snap: DocumentSnapshot): Loom => {
+  const data = snap.data({ serverTimestamps: 'estimate' }) as Omit<LoomDoc, 'layout'> & { layout?: Layout }
+  return { ...data, layout: layoutOf(data), id: snap.id }
+}
 
 /** The member doc for `seed`, without `joinedAt`: the six machine fields the rules allow, nothing else of the seed. */
 export function memberDocFrom(seed: MemberSeed, role: MemberDoc['role']): Omit<MemberDoc, 'joinedAt'> {
@@ -35,6 +40,7 @@ export async function createLoom(
   const batch = writeBatch(ctx.db)
   batch.set(doc(ctx.db, 'looms', id), {
     name: input.name.trim(), description: input.description.trim(), modelId: input.modelId, network: input.network,
+    layout: input.network === 'lan' ? 'split' : input.layout,   // lan always splits
     visibility: input.visibility, cap: input.cap, memberCount: 1, minimums: input.minimums,
     ownerUid: owner.uid, ownerName: owner.displayName, status: 'open',
     createdAt: serverTimestamp(), updatedAt: serverTimestamp(),

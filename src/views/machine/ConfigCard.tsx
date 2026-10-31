@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import { tenths } from '../../checks/memory'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
 import { saveConfig } from '../../data/configs'
+import { isSplit } from '../../data/layout'
 import type { ModelConfig } from '../../data/types'
 import { useSession } from '../../shell/session'
 import { announce } from '../common/announce'
@@ -48,9 +49,9 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
   // The save waiting for its debounce: run at once if the card unmounts first.
   const pending = useRef<{ timer?: ReturnType<typeof setTimeout>; run?: () => void }>({})
 
-  const bounds = model && usableGB !== null ? memoryBounds(loom.network, loom.minimums, model, usableGB) : null
+  const bounds = model && usableGB !== null ? memoryBounds(loom, loom.minimums, model, usableGB) : null
   // Until the background writes its default config, show that default.
-  const base = entry.config ?? (model && usableGB !== null ? defaultConfig(loom.network, loom.minimums, model, usableGB) : NO_CONFIG)
+  const base = entry.config ?? (model && usableGB !== null ? defaultConfig(loom, loom.minimums, model, usableGB) : NO_CONFIG)
   const { memoryGB, gpuCapPct, runWhen, paused } = draft ?? base
   const value: Config = { memoryGB, gpuCapPct, runWhen, paused }
 
@@ -85,15 +86,16 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
   }
 
   const status = myStatus({
-    network: loom.network, runtime, paused: value.paused, progress: progress[loom.modelId] ?? null,
+    loom, runtime, paused: value.paused, progress: progress[loom.modelId] ?? null,
     sizeGB: model?.sizeGB ?? 0, layerCount: model?.layers ?? 0, memberCount: loom.memberCount, cap: loom.cap, sharePct: null,
   })
-  const share = loom.network === 'internet' ? <span>Full copy</span>
+  const split = isSplit(loom)
+  const share = !split ? <span>Full copy</span>
     : runtime?.layers && model ? <span className="num">layers {runtime.layers[0]}–{runtime.layers[1]} of {model.layers}</span>
     : null
   const memHint = !bounds || !model ? null
     : !bounds.ok ? <p className="hint is-warn">This machine can’t give the {gbText(bounds.min)} GB this loom needs.</p>
-    : <p className="hint">{loom.network === 'internet' ? `Full copy needs ${gbText(model.memoryGB)} GB` : 'Layers follow the memory you give.'}</p>
+    : <p className="hint">{!split ? `Full copy needs ${gbText(model.memoryGB)} GB` : 'Layers follow the memory you give.'}</p>
 
   return (
     <article className="config" style={{ '--c': threadVar(loom.modelId) } as CSSProperties}>
@@ -104,7 +106,7 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
             <h3>{loom.name}</h3>
             <div className="card__meta">
               <ModelChip model={model ?? { id: loom.modelId, name: loom.modelId }} />
-              <NetChip network={loom.network} />
+              <NetChip loom={loom} />
               {share}
             </div>
           </div>

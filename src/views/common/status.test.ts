@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Presence, RuntimeStatus } from '../../data/types'
+import type { LoomDoc, Presence, RuntimeStatus } from '../../data/types'
 import { memberStatus, myStatus } from './status'
 
 type Runtime = RuntimeStatus['looms'][number]
@@ -9,7 +9,7 @@ const runtime = (patch: Partial<Runtime>): Runtime => ({
   usage: { day: '2026-10-31', requestsServed: 0, tokensServed: 0, requestsMade: 0 }, ...patch,
 })
 const mine = (patch: Partial<Parameters<typeof myStatus>[0]>) => myStatus({
-  network: 'internet', runtime: null, paused: false, progress: null, sizeGB: 20, layerCount: 62,
+  loom: { network: 'internet', layout: 'copies' }, runtime: null, paused: false, progress: null, sizeGB: 20, layerCount: 62,
   memberCount: 3, cap: 10, sharePct: null, ...patch,
 })
 const presence = (patch: Partial<Presence>): Presence => ({
@@ -31,14 +31,24 @@ describe('myStatus', () => {
   it('serving internet shows share; lan shows layers and head', () => {
     expect(mine({ runtime: runtime({ state: 'serving' }), sharePct: 34 }))
       .toEqual({ kind: 'serving', label: 'Serving', sub: 'Full copy · 34% of requests', progress: null })
-    expect(mine({ network: 'lan', runtime: runtime({ state: 'serving', layers: [0, 7] }) }).sub).toBe('layers 0–7 of 62')
-    expect(mine({ network: 'lan', runtime: runtime({ state: 'serving', layers: [0, 7], isHead: true }) }).sub).toBe('layers 0–7 of 62 · head')
+    expect(mine({ loom: { network: 'lan', layout: 'split' }, runtime: runtime({ state: 'serving', layers: [0, 7] }) }).sub).toBe('layers 0–7 of 62')
+    expect(mine({ loom: { network: 'lan', layout: 'split' }, runtime: runtime({ state: 'serving', layers: [0, 7], isHead: true }) }).sub).toBe('layers 0–7 of 62 · head')
   })
 
   it('idle lan shows "3 of 10 joined"', () => {
-    expect(mine({ network: 'lan', runtime: runtime({ state: 'idle' }) })).toEqual({ kind: 'waiting', label: 'Idle', sub: '3 of 10 joined', progress: null })
-    expect(mine({ network: 'lan' })).toMatchObject({ kind: 'waiting', label: 'Idle', sub: '3 of 10 joined' })
+    expect(mine({ loom: { network: 'lan', layout: 'split' }, runtime: runtime({ state: 'idle' }) })).toEqual({ kind: 'waiting', label: 'Idle', sub: '3 of 10 joined', progress: null })
+    expect(mine({ loom: { network: 'lan', layout: 'split' } })).toMatchObject({ kind: 'waiting', label: 'Idle', sub: '3 of 10 joined' })
     expect(mine({ runtime: runtime({ state: 'idle' }) })).toMatchObject({ kind: 'waiting', label: 'Idle', sub: '' })
+  })
+
+  it('idle shows the core reason for every loom, else the lan join count', () => {
+    expect(mine({ runtime: runtime({ state: 'idle', error: 'Standing by' }) })).toMatchObject({ kind: 'waiting', label: 'Idle', sub: 'Standing by' })
+    expect(mine({ loom: { network: 'lan', layout: 'split' }, runtime: runtime({ state: 'idle', error: 'Waiting for a head' }) }).sub).toBe('Waiting for a head')
+    expect(mine({ loom: { network: 'lan', layout: 'split' }, runtime: runtime({ state: 'idle' }) }).sub).toBe('3 of 10 joined')
+  })
+
+  it('split internet serving shows layers and head, not Full copy', () => {
+    expect(mine({ loom: { network: 'internet', layout: 'split' }, runtime: runtime({ state: 'serving', layers: [0, 7], isHead: true }) }).sub).toBe('layers 0–7 of 62 · head')
   })
 
   it('loading and error', () => {
@@ -49,19 +59,24 @@ describe('myStatus', () => {
 })
 
 describe('memberStatus', () => {
-  const member = (p: Presence | undefined, network: 'lan' | 'internet' = 'internet', sharePct: number | null = null) =>
-    memberStatus({ network, presence: p, layerCount: 62, sharePct })
+  const member = (p: Presence | undefined, loom: Pick<LoomDoc, 'network' | 'layout'> = { network: 'internet', layout: 'copies' }, sharePct: number | null = null) =>
+    memberStatus({ loom, presence: p, layerCount: 62, sharePct })
 
   it('member without presence is Offline', () => {
     expect(member(undefined)).toEqual({ kind: 'offline', label: 'Offline', sub: '', progress: null })
   })
 
   it('maps the presence state like this machine’s, without a meter', () => {
-    expect(member(presence({ state: 'serving' }), 'internet', 20).sub).toBe('Full copy · 20% of requests')
-    expect(member(presence({ state: 'serving', layers: [8, 21] }), 'lan').sub).toBe('layers 8–21 of 62')
+    expect(member(presence({ state: 'serving' }), { network: 'internet', layout: 'copies' }, 20).sub).toBe('Full copy · 20% of requests')
+    expect(member(presence({ state: 'serving', layers: [8, 21] }), { network: 'lan', layout: 'split' }).sub).toBe('layers 8–21 of 62')
     expect(member(presence({ state: 'downloading' }))).toEqual({ kind: 'downloading', label: 'Downloading', sub: '', progress: null })
     expect(member(presence({ state: 'loading' }))).toMatchObject({ kind: 'loading', label: 'Loading' })
     expect(member(presence({ state: 'paused' }))).toMatchObject({ kind: 'paused', label: 'Paused' })
     expect(member(presence({ state: 'idle' }))).toEqual({ kind: 'waiting', label: 'Idle', sub: '', progress: null })
+  })
+
+  it('a standby member reads Standing by', () => {
+    expect(member(presence({ state: 'idle', standby: true }))).toEqual({ kind: 'waiting', label: 'Standing by', sub: '', progress: null })
+    expect(member(presence({ state: 'idle' })).label).toBe('Idle')
   })
 })

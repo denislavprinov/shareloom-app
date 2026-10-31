@@ -3,6 +3,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import type { CatalogueModel } from '../../catalogue/catalogue'
 import { meetsMemoryFloor, memoryFloor } from '../../checks/memory'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
+import { isSplit } from '../../data/layout'
 import { closeLoom, transferOwnership, updateLoom } from '../../data/looms'
 import type { Loom, LoomDoc, Member, Minimums } from '../../data/types'
 import { announce } from '../common/announce'
@@ -50,7 +51,7 @@ function SettingsForm({ loom, model }: { loom: Loom; model: CatalogueModel }) {
 
   const problemOf = (m: Minimums): string | null => {
     if (m.os.length === 0) return 'Pick at least one operating system.'
-    if (loom.network === 'internet' && !meetsMemoryFloor(m, model.memoryGB)) {
+    if (!isSplit(loom) && !meetsMemoryFloor(m, model.memoryGB)) {
       return `Set the minimum memory to ${memoryFloor(m.gpu, model.memoryGB).gb} GB or more.`
     }
     return null

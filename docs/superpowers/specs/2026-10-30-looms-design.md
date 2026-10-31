@@ -41,17 +41,19 @@ name for what the website calls a "pool".
 8. **Use**: a member uses the loom's model from their own machine: a chat in the app, and a local OpenAI-compatible endpoint for their own tools.
 9. **Two network modes**:
    - **Local network**: only machines on the same local network can join. The model is split across members' machines by layers, so a loom can run a model bigger than any one machine. Loom traffic never leaves the local network.
-   - **Internet**: machines join from anywhere. Each machine holds the whole model, and the loom shares requests between machines.
+   - **Internet**: machines join from anywhere. The owner picks the layout at creation, fixed afterwards:
+     - **Internet copies**: each machine holds the whole model, and the loom shares requests between machines.
+     - **Internet split**: the model is split across machines by layers, as in a lan loom, over iroh's internet paths (direct, or through the relay), so a loom can run a model bigger than any one machine. It uses the fewest machines that fit the model, at least two whenever two can serve; the other online members stand by **[call]**.
 10. All durable data is persisted per user and per loom in the database.
 
 ## Non-goals (this release)
 
 - Payments, credits, quotas or fairness between members.
-- Splitting a model across machines in internet mode (too slow over home connections: about 1 to 5 tokens/s).
-- Models that no single admitted machine can hold, in internet mode (e.g. DeepSeek V3 class).
+- Lan clusters inside an internet loom (machines on one network acting as one copy). Members who only use a loom and serve nothing.
+- New, bigger models in the catalogue for split internet looms **[call]**. A speed readout in the app (tokens/s per answer) **[call]**: copies and split are compared by the two-machine test script, not in the UI.
 - A dashboard on the website. The website stays the sign-in page plus a download page.
 - Live loom data in the website's world loom (it stays illustrative).
-- Mobile apps. Training. Fine-tuning. Changing a loom's model or network mode after creation.
+- Mobile apps. Training. Fine-tuning. Changing a loom's model, network mode or layout after creation, or converting copies to split.
 
 ## Anti-goals (a failure even if it works)
 
@@ -72,7 +74,9 @@ name for what the website calls a "pool".
 - **Join with ID**: validates the format, then reads the loom by ID and opens the join check.
 
 ### Join check and request
-- Checks: CPU cores, GPU (none / any / minimum VRAM), RAM, OS family, download Mbps, upload Mbps, latency ms; plus **Same network** (lan) or **Holds whole model** (internet: `usableModelMemoryGB >= model memoryGB`); plus **Disk** (free disk ≥ model `sizeGB`, automatic, not owner-set) **[call]**.
+- Checks: CPU cores, GPU (none / any / minimum VRAM), RAM, OS family, download Mbps, upload Mbps, latency ms; plus **Same network** (lan) or **Holds whole model** (internet copies: `usableModelMemoryGB >= model memoryGB`); plus **Disk** (free disk ≥ model `sizeGB`, automatic, not owner-set) **[call]**.
+- Split internet looms: CPU, GPU, RAM, OS, download, upload, latency, Disk. No **Holds whole model**, no **Same network**. **Disk** for a split loom: free disk ≥ `sizeGB + min(sizeGB, usableModelMemoryGB)` (the whole file plus the largest tensor-cache share this machine can be given) **[call]**. Copies and lan keep `sizeGB`.
+- Cards and the join check show "Internet · Split" for a split loom and "Internet" for copies **[call: copies keeps today's label]**. Discover's list query is unchanged: public open internet looms of both layouts.
 - Speed test runs against the Shareloom relay server (download, upload, round-trip) **[call]**. Lan looms have no speed minimums **[call]**: their check is Same network.
 - Same network passes when the LAN beacon of an online member machine of that loom is seen. No online member on the network: fail with "No machine from this loom is online on this network."
 - The local network is identified by a hash of the default gateway's MAC address and the subnet, not the Wi-Fi name (macOS hides the SSID without Location Services). The network name is shown only where the OS gives it freely **[call]**.
@@ -88,36 +92,47 @@ name for what the website calls a "pool".
 - Lowering the cap or raising minimums never removes current members.
 
 ### Create
-- Fields: name (3–40 chars), short description (≤ 80 chars, optional), model (from the catalogue), network mode, visibility (public / private), participant cap (2–64), minimums.
-- Internet mode: the minimums must guarantee usable memory ≥ the model's `memoryGB`, using the same rule as the probe: a VRAM minimum counts in full; a RAM minimum (no VRAM minimum) counts at 0.6. So the floor is `vramGB >= memoryGB`, or `ramGB >= ceil(memoryGB / 0.6)`, computed in integers to avoid float error: `ceil(round(memoryGB * 1000) / 600)` (12 GB → 20, not 21). The form offers "Set minimum to N GB". Hint: Macs count 75% of memory, other machines 60% of RAM or all of their VRAM.
-- Lan mode: the hint checks whether `cap × minimum memory ≥ model memoryGB` and shows the member count where the loom can start serving.
+- Fields: name (3–40 chars), short description (≤ 80 chars, optional), model (from the catalogue), network mode, layout (internet only), visibility (public / private), participant cap (2–64), minimums.
+- **Layout**: under **Internet**, a two-way choice **Copies** / **Split**, default **Copies** **[call]**; fixed after creation, like the network mode. Lan shows no choice (lan always splits). The speed minimums apply to both.
+- Internet copies: the minimums must guarantee usable memory ≥ the model's `memoryGB`, using the same rule as the probe: a VRAM minimum counts in full; a RAM minimum (no VRAM minimum) counts at 0.6. So the floor is `vramGB >= memoryGB`, or `ramGB >= ceil(memoryGB / 0.6)`, computed in integers to avoid float error: `ceil(round(memoryGB * 1000) / 600)` (12 GB → 20, not 21). The form offers "Set minimum to N GB". Hint: Macs count 75% of memory, other machines 60% of RAM or all of their VRAM.
+- Lan mode and internet split: no memory floor; the hint checks whether `cap × minimum memory ≥ model memoryGB` and shows the member count where the loom can start serving (for internet split never below 2). Internet split adds one short hint that answers are slower because every token crosses the internet.
 - The owner's machine must pass the loom's own check, and becomes the first member **[call]**.
 - On create: the loom ID is shown with Copy.
 
 ### Loom detail
-- Header: name, model, network, visibility, loom ID + Copy, members / cap.
-- **Overview**: members and their machines (name, city if given, device, status). Lan: a bar of which machine holds which layers. Internet: each machine as "Full copy" with its share of today's requests.
-- **Use**: chat; local endpoint URL, model name, API key (masked, reveal, copy), a curl snippet; hint that the serving machine can read prompts.
+- Header: name, model, network ("Internet · Split" for split internet looms), visibility, loom ID + Copy, members / cap.
+- **Overview**: members and their machines (name, city if given, device, status). Lan and internet split: a bar of which machine holds which layers. Internet copies: each machine as "Full copy" with its share of today's requests. In a split internet loom, online members outside the split show "Standing by" in the members table **[call: the label, and the table only]**, known from presence `standby`.
+- **Use**: chat; local endpoint URL, model name, API key (masked, reveal, copy), a curl snippet; hint that the serving machine can read prompts (in a split loom the head serves).
 - **Requests** (owner only), **Settings** (owner only: cap, visibility, minimums, transfer, close).
 
 ### This machine
 - Hardware: CPU model and cores, GPU model and VRAM (Apple: unified memory, of which 75% counts as GPU-usable), RAM, OS and version, free disk, local network name (when available), last speed test with Run again.
-- Per loom: memory to give (GB, ≤ usable memory, ≥ what the loom needs from this machine), GPU cap (%), when to run (`always` / `plugged-in` / `idle`), pause. Disk used by model files.
+- Per loom: memory to give (GB, ≤ usable memory, ≥ what the loom needs from this machine; a split internet loom follows the lan rule, not "at least the model's memory"), GPU cap (%), when to run (`always` / `plugged-in` / `idle`), pause. Disk used by model files. The loom's status shows the core's reason while idle ("Standing by", "Waiting for a head").
 
 ### Use and serving
 - One local endpoint for all the person's looms: `http://127.0.0.1:4141/v1`, OpenAI-compatible (`/v1/models`, `/v1/chat/completions` with streaming). The `model` field is the loom ID; `/v1/models` lists the person's loom IDs. Requires a bearer API key generated per machine **[call]**.
-- **Internet**: a request goes to this machine if it holds the model and isn't paused or busy; otherwise to the online member machine with the lowest load. Streams back over the peer connection.
+- **Internet copies**: a request goes to this machine if it holds the model and isn't paused or busy; otherwise to the online member machine with the lowest load. Streams back over the peer connection.
 - **Lan**: every member machine downloads the whole GGUF file, so any member can be head **[call]**. The loom has one **head** machine that runs `llama-server` with the other online members' `rpc-server`s as layer workers. Layers are assigned in proportion to the memory each machine gives (`givenMemoryGB`, published in presence). Every member's request goes to the head over the LAN. The head is elected with a Realtime Database transaction on `/head/{loomId}`: a machine claims it only if it is empty or its holder is offline; among candidates, the online member with the most given memory claims first (others wait 3 s). If the head goes offline, the claim is released by `onDisconnect`, a new head is elected and the model reloads **[call]**.
+- **Internet split**: runs like a lan loom (every member downloads the whole GGUF, head election on `/head/{loomId}` with the lan rule, layers in proportion to given memory, a reload when the head or a chosen worker is lost), with these differences:
+  - Peers are reached through presence `nodeAddr` instead of mDNS, and RPC and requests run over iroh's internet paths, direct or through the relay **[call]**. The lan-only path rules apply to lan looms only; the relay is on while an internet loom of either layout is synced. Over a relay path, the relay's 2 MiB/s per-client cap bounds first loads and long prompts.
+  - **Who can be chosen** **[call]**: online members whose presence state is neither `downloading` nor `paused` (`RuntimeLoom.peers[].ready`).
+  - **The chosen set** **[call: the exact rule]**: the head counts itself first, then adds ready members by given memory (largest first, ties by `machineId`) until the set's given memory reaches the model's `memoryGB` **and** the set has at least two machines (when a second ready member exists). Layers are split in proportion to given memory inside the set. If every ready member together can't reach `memoryGB`, the loom waits the way a lan loom does; the memory check has the lan rule's coarseness **[call]**.
+  - **Sticky** **[call]**: once the set is loaded, it changes only when a chosen machine goes offline or pauses, or the head changes. A member that comes online later stands by. Only the chosen set feeds the head's reload fingerprint, so a standby's config change doesn't reload the head. A chosen worker that refuses (paused, no `rpc-server` yet) is replaced by the next ready standby by given memory **[call]**.
+  - **Standing by is told by the head** **[call]**: the head sends each ready member outside the set a `Hello` with `standby: true` and no layers. That member reports `idle` with the reason "Standing by" and publishes presence `standby: true`. Until a member hears from a head it shows the reasons it shows today.
+  - **Worker cache pre-seed**: before a worker answers the head's `Hello` for a layer range, the app writes the worker's llama.cpp RPC tensor cache from its own GGUF (each tensor of that range above llama.cpp's 10 MiB hash threshold, plus the output tensors with the last range), so the head doesn't upload the worker's layers over a home connection; smaller tensors still come from the head. Cache files of a range the worker no longer holds, or of a loom it left, are deleted **[call]**. Lan looms keep head-uploaded worker layers (no pre-seed) **[call]**.
+  - **Requests**: every member's request goes to the head over `shareloom/http/1`, on whatever path iroh has **[call]**. A busy head queues a request in `llama-server`, as a lan head does, instead of refusing it as internet copies do **[call]**. The local endpoint's retry rule is unchanged; for a split loom the only server is the head.
+  - GPU cap, run-when, pause and usage counters: as for lan workers and lan heads.
+  - **Known limit**: two machines that share both a lan loom and a split internet loom: iroh keeps one path set per remote, so the lan connection is likely to gain a non-LAN path and close with 451 `lan only`. The lan rule fails safe (no lan traffic leaves the network; the lan loom loses that peer). Not fixed by this work **[call]**.
 - Machines only accept peer connections from machines of approved members of that loom.
 
 ## Architecture
 
 ### Components
 - **Desktop app** (`shareloom-app`): Tauri 2. UI in React 19 + TypeScript + Vite, same fonts and design tokens as the website (Poppins, Outfit wordmark, self-hosted via Fontsource). Rust core for hardware probing, LAN beacon, networking, model files, sidecar supervision and the local endpoint. Lives in the tray; closing the window hides it and serving continues.
-- **Inference engine** **[call]**: llama.cpp binaries as Tauri sidecars: `llama-server` (whole copy, and the lan head) and `rpc-server` (lan layer workers). GGUF model files.
+- **Inference engine** **[call]**: llama.cpp binaries as Tauri sidecars: `llama-server` (whole copy, and the lan and split internet head) and `rpc-server` (lan and split internet layer workers). GGUF model files.
 - **Peer transport** **[call]**: iroh (QUIC, ed25519 node identities, hole punching). Each machine has one iroh node key, stored in the app data dir. llama.cpp RPC and HTTP requests are tunnelled over iroh streams; no llama.cpp port listens on anything but `127.0.0.1`.
   - Lan mode: iroh with relays disabled and local discovery only; connections only to private addresses. A connection's later paths may also use a global IPv6 address inside the on-link prefix of one of this machine's own (non-VPN) interfaces, as on a dual-stack LAN with SLAAC: that traffic never leaves the local network. `rpc-server` workers use their local tensor cache (`-c`) so reloads after a head change are fast.
-  - Internet mode: iroh with the Shareloom relay, addresses published in presence.
+  - Internet mode: iroh with the Shareloom relay, addresses published in presence. Split internet looms tunnel llama.cpp RPC over these connections too, direct or relayed; the lan-only rules don't apply to them, and a split worker's tensor cache is pre-seeded from its own GGUF (see Use and serving).
 - **Shareloom relay server** **[call]**: a self-hosted `iroh-relay` on a small VPS, plus `/speed/down`, `/speed/up` and `/speed/ping` endpoints for the speed test. The only server outside Firebase.
 - **Firebase** (project `shareloom-d0d23`), Spark plan, no Cloud Functions **[call]**:
   - Authentication: email/password and Google.
@@ -183,6 +198,8 @@ interface LoomDoc {
   name: string; description: string;
   modelId: string;                          // catalogue id; immutable
   network: NetworkMode;                     // immutable
+  layout: 'copies' | 'split'; // immutable; lan ⇒ split
+                                            // missing on docs from before it: reads as 'copies' (internet) or 'split' (lan)
   visibility: 'public' | 'private';
   cap: number;                              // 2..64, >= memberCount
   memberCount: number;                      // changed only in membership batches
@@ -227,7 +244,8 @@ Realtime Database (presence and head election, not durable):
 /presence/{loomId}/{machineId} = {
   uid, state: 'serving' | 'loading' | 'downloading' | 'paused' | 'idle',
   load: number,                             // 0..1, rounded to 0.1
-  givenMemoryGB: number, layers: [first, last] | null, nodeAddr: string | null, lastSeen
+  givenMemoryGB: number, layers: [first, last] | null, nodeAddr: string | null, lastSeen,
+  standby?: boolean                         // true while a split internet loom's head keeps this machine outside the split
 }                                           // removed by onDisconnect
 /head/{loomId} = { machineId, uid, since }  // claimed by transaction; removed by onDisconnect
 ```
@@ -241,8 +259,8 @@ a security invariant; peer connections are still checked against Firestore membe
 ### Security invariants (Firestore rules, each covered by an emulator test)
 1. `users/**`: only that user.
 2. `looms/{id}` **get**: any signed-in user (knowing the ID is what grants access to a private loom). **list**: signed-in, and the query is constrained to `visibility == 'public' && status == 'open' && network == 'internet'`.
-3. Loom **create**: batched with `members/{ownerUid}` (role owner); `ownerUid == auth.uid`, `memberCount == 1`, valid ID format, cap 2..64, field types and bounds as above, internet-mode memory floor holds.
-4. Loom **update** by owner only. `modelId`, `network`, `createdAt` never change. `ownerUid` changes only to an existing member (transfer), batched with both member role changes. `cap >= memberCount`. `status` can go `open → closed` only.
+3. Loom **create**: batched with `members/{ownerUid}` (role owner); `ownerUid == auth.uid`, `memberCount == 1`, valid ID format, cap 2..64, field types and bounds as above; `layout` is required and is `'copies'` or `'split'`, and `network == 'lan'` requires `split`; the internet memory floor holds for `copies` only.
+4. Loom **update** by owner only. `modelId`, `network`, `layout`, `createdAt` never change, and a doc without `layout` may not gain one; such a doc reads as `copies` (internet) or `split` (lan) for every check and stays updatable (leave, close, settings) **[call]**. `ownerUid` changes only to an existing member (transfer), batched with both member role changes. `cap >= memberCount`. `status` can go `open → closed` only.
 5. Request **create**: `auth.uid == {uid}`, status `pending`, loom open, user not a member, `allPass == true`, and each key present in `checks` has `pass == true`. Re-open (`declined → pending`) only when `decidedAt` is over 24 hours ago; `withdrawn → pending` any time. The checks are self-reported; the rule keeps honest apps honest and the owner's approval is the gate.
 6. Request **update** by requester: `pending → withdrawn` only. By owner: `pending → declined`, or `pending → approved` only when the same batch creates `members/{uid}` and sets `memberCount = memberCount + 1 <= cap` (checked with `getAfter`).
 7. Members **read**: members of the loom. **Create**: only via 3 or 6. **Delete**: owner removing a non-owner, or a member leaving, batched with `memberCount - 1` on the loom and deleting `requests/{uid}`. A non-owner may update the loom doc only to set `memberCount - 1` in that leave batch. **Update**: a member may change only their own `machineId`, `nodeId`, `machine`, `city`; role changes happen only in the transfer batch of 4.
@@ -276,14 +294,16 @@ invoke('google_sign_in'): Promise<{ idToken: string }>
 interface RuntimeLoom {
   loomId: string; network: NetworkMode; modelId: string;
   config: ModelConfig;
-  peers: { uid: string; machineId: string; nodeId: string; nodeAddr: string | null; givenMemoryGB: number | null; online: boolean }[];  // from members + presence
-  head: { machineId: string } | null;       // lan: current /head/{loomId}
+  layout: 'copies' | 'split';               // lan ⇒ split
+  peers: { uid: string; machineId: string; nodeId: string; nodeAddr: string | null; givenMemoryGB: number | null; online: boolean;
+           ready: boolean }[];              // from members + presence; ready: online, presence state not downloading/paused
+  head: { machineId: string } | null;       // lan and split internet: current /head/{loomId}
 }
 interface RuntimeStatus {
   nodeAddr: string | null;                  // this machine's internet iroh address, published in presence
   looms: { loomId: string; state: 'serving' | 'loading' | 'downloading' | 'paused' | 'idle' | 'error';
            load: number; layers: [number, number] | null; isHead: boolean;
-           error: string | null;            // also short reasons while idle/paused ("Waiting for a head", "On battery")
+           error: string | null;            // also short reasons while idle/paused ("Waiting for a head", "Standing by", "On battery")
            usage: { day: string; requestsServed: number; tokensServed: number; requestsMade: number } }[];  // UTC day, persisted
 }
 ```

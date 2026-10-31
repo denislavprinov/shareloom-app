@@ -84,12 +84,20 @@ const snapshot = (o: Over = {}) => ({ machineId: 'm-test', name: 'Test machine',
   cpuModel: 'Apple M3 Pro', cpuCores: 12, gpuModel: '18-core GPU', vramGB: 27, unifiedMemory: true, ramGB: 36,
   usableModelMemoryGB: 27, freeDiskGB: 412, networkId: '3f9a1c0d5e7b2a46', networkName: null, speed: null,
   appVersion: '0.1.0', ...o })
+// The layout follows the network unless `o` sets it, so every lan loom stays valid (lan requires split).
+const loom = (o: Over = {}) => ({ name: 'Test loom', description: '', modelId: 'qwen3-8b-q4km', network: 'internet',
+  visibility: 'public', cap: 4, memberCount: 2, minimums: minimums(), ownerUid: 'alice', ownerName: 'Alice',
+  status: 'open', createdAt: Timestamp.now(), updatedAt: Timestamp.now(), layout: o.network === 'lan' ? 'split' : 'copies',
+  ...o })
 export const fx = {                                                 // no self-references: avoids TS7022 (implicit any)
   minimums,
   snapshot,
-  loom: (o: Over = {}) => ({ name: 'Test loom', description: '', modelId: 'qwen3-8b-q4km', network: 'internet',
-    visibility: 'public', cap: 4, memberCount: 2, minimums: minimums(), ownerUid: 'alice', ownerName: 'Alice',
-    status: 'open', createdAt: Timestamp.now(), updatedAt: Timestamp.now(), ...o }),
+  loom,
+  /** A loom doc from before `layout` (production since 44b06a9): `loom(o)` without the field. */
+  legacyLoom: (o: Over = {}) => {
+    const { layout: _l, ...rest } = loom(o)
+    return rest
+  },
   member: (uid: string, o: Over = {}) => ({ uid, role: uid === 'alice' ? 'owner' : 'member', displayName: nameOf(uid),
     machineId: `m-${uid}`, nodeId: nodeIdOf(uid), machine: { name: 'Test machine', os: 'macos', cpuModel: 'Apple M3 Pro',
     gpuModel: '18-core GPU', ramGB: 36, usableModelMemoryGB: 27 }, city: null, joinedAt: Timestamp.now(), ...o }),

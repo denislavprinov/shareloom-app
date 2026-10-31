@@ -147,6 +147,12 @@ it('layers needs both ends', async () => {
   }
 })
 
+it('standby is an optional boolean', async () => {
+  await assertSucceeds(set(ref(as('bob').rtdb, presencePath('m-bob')), presence('bob', { standby: true })))
+  await assertSucceeds(set(ref(as('bob').rtdb, presencePath('m-bob')), presence('bob')))
+  await assertFails(set(ref(as('bob').rtdb, presencePath('m-bob')), presence('bob', { standby: 'yes' })))
+})
+
 it('members read presence; non-members cannot', async () => {
   await seedRtdb(env, presencePath('m-bob'), presence('bob'))
   await assertSucceeds(get(ref(as('bob').rtdb, `presence/${LOOM}`)))

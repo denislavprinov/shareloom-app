@@ -30,7 +30,8 @@ const minimums: Minimums = {
   cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ['macos', 'windows', 'linux'], downMbps: 50, upMbps: 10, latencyMs: 150,
 }
 const loomInput = (cap: number): NewLoom => ({
-  name: 'Flow test', description: 'Request to member.', modelId: model.id, network: 'internet', visibility: 'private', cap, minimums,
+  name: 'Flow test', description: 'Request to member.', modelId: model.id, network: 'internet', layout: 'copies',
+  visibility: 'private', cap, minimums,
 })
 
 const PASSWORD = 'flow-test-password'
@@ -72,7 +73,7 @@ const seedOf = (u: User): MemberSeed => ({ uid: u.uid, displayName: u.displayNam
 
 /** The join check: evaluate this machine against the loom, then send the request with its checks. */
 async function requestToJoin(loomId: string, u: User): Promise<void> {
-  const ev = evaluateChecks({ network: 'internet', minimums, model, machine: apple36, modelOnDiskGB: 0, sameNetwork: null })
+  const ev = evaluateChecks({ network: 'internet', layout: 'copies', minimums, model, machine: apple36, modelOnDiskGB: 0, sameNetwork: null })
   expect(ev.allPass).toBe(true)
   await sendJoinRequest(loomId, u.uid, { displayName: u.displayName, nodeId: sampleIdentity.nodeId, machine: apple36, checks: ev.checks })
 }

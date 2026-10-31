@@ -1,6 +1,8 @@
-// The lan head election, decided from presence and `/head/{loomId}`: the online member giving the most memory
-// claims first (ties: the lowest machineId), the others wait 3 s; a holder that stops being a candidate releases.
-import type { Head, NetworkMode, Presence, RuntimeStatus } from '../data/types'
+// The head election of a split loom (lan, or split internet), decided from presence and `/head/{loomId}`: the online
+// member giving the most memory claims first (ties: the lowest machineId), the others wait 3 s; a holder that stops
+// being a candidate releases. Copies looms have no head.
+import { isSplit } from '../data/layout'
+import type { Head, LoomDoc, Presence, RuntimeStatus } from '../data/types'
 
 export type HeadAction = { kind: 'none' } | { kind: 'claim' } | { kind: 'claim-after'; ms: 3000 } | { kind: 'release' }
 
@@ -9,10 +11,10 @@ type MyState = RuntimeStatus['looms'][number]['state']
 const CANDIDATE_STATES: ReadonlySet<MyState> = new Set(['serving', 'loading', 'idle'])
 
 export function decideHead(i: {
-  network: NetworkMode; machineId: string; myState: MyState | null; myGivenGB: number
+  loom: Pick<LoomDoc, 'network' | 'layout'>; machineId: string; myState: MyState | null; myGivenGB: number
   head: Head | null; presence: Record<string, Presence>
 }): HeadAction {
-  if (i.network !== 'lan') return { kind: 'none' }
+  if (!isSplit(i.loom)) return { kind: 'none' }
   // The rules refuse a claim before my own presence is written, so it must be in the snapshot, not just sent.
   const iAmCandidate = i.myState !== null && CANDIDATE_STATES.has(i.myState) && i.myGivenGB > 0
     && i.presence[i.machineId] !== undefined

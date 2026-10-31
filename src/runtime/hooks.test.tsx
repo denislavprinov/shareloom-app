@@ -8,7 +8,7 @@ import { writeUsage } from '../data/usage'
 import { clearMocks, mockCommands, sampleIdentity } from '../ipc/mocks'
 import { useSession } from '../shell/session'
 import type { LoomFeeds } from '../views/common/background'
-import { internetPublic, lanPublic, members, models, nvidia } from '../views/common/fixtures'
+import { internetPublic, lanPublic, members, models, nvidia, splitPublic } from '../views/common/fixtures'
 import { LoomsContext, type LoomsState, type MyLoom } from '../views/common/LoomsContext'
 import { renderView } from '../views/common/test-utils'
 import { useHeadElection, useModelCleanup, usePresenceSync, useUsageWriter } from './hooks'
@@ -172,6 +172,17 @@ it('claims after 3 s when no one else did, and releases the head when paused', a
   await advance(0)
   expect(releaseHead).toHaveBeenCalledTimes(1)
   expect(releaseHead).toHaveBeenCalledWith(lanPublic.id, ME)
+})
+
+it('claims the head of a split internet loom, never of a copies one', async () => {
+  const feedsFor = (id: string) => feedsOf([id], { presence: { [id]: { [ME]: online(20) } }, head: { [id]: null } })
+  const { rerender } = renderView(tree({ mine: [my(splitPublic)], runtimeStatus: { nodeAddr: null, looms: [st(splitPublic.id)] } }, feedsFor(splitPublic.id)))
+  await advance(3000)
+  expect(claimHead).toHaveBeenCalledWith(splitPublic.id, ME, mira.uid)
+  vi.mocked(claimHead).mockClear()
+  rerender(tree({ mine: [my(internetPublic)], runtimeStatus: { nodeAddr: null, looms: [st(internetPublic.id)] } }, feedsFor(internetPublic.id)))
+  await advance(5000)
+  expect(claimHead).not.toHaveBeenCalled()
 })
 
 it('deletes the model after a confirmed leave', async () => {

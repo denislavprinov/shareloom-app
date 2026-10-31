@@ -33,6 +33,7 @@
           },
           "nodeAddr": { ".validate": "newData.isString() && newData.val().length <= 1024" },
           "lastSeen": { ".validate": "newData.isNumber() && newData.val() <= now" },
+          "standby": { ".validate": "newData.isBoolean()" },
           "$other": { ".validate": false }
         }
       }

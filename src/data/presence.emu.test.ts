@@ -69,6 +69,13 @@ it('createPresenceWriter writes bob’s presence, readable by alice', async () =
   await vi.waitFor(() => expect(seen.at(-1)?.['m-bob']).toEqual({
     uid: 'bob', state: 'serving', load: 0.4, givenMemoryGB: 16, layers: [0, 15], nodeAddr: null, lastSeen: expect.any(Number),
   }), waitLong)
+  expect(seen.at(-1)?.['m-bob']).not.toHaveProperty('standby')
+})
+
+it('standby round-trips; absent otherwise', async () => {
+  const seen = watchPresence(as('alice'))
+  await online(as('bob'), 'bob', { state: 'idle', load: 0, givenMemoryGB: 16, layers: null, nodeAddr: null, standby: true })
+  await vi.waitFor(() => expect(seen.at(-1)?.['m-bob']).toMatchObject({ standby: true }), waitLong)
 })
 
 it('presence disappears when bob goes offline', async () => {

@@ -135,12 +135,12 @@ export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel
 
   const inputs = run?.inputs
   const soFar = useMemo(() => evaluateChecks({
-    network: loom.network, minimums: loom.minimums, model,
+    network: loom.network, layout: loom.layout, minimums: loom.minimums, model,
     machine: inputs?.probe ? { ...inputs.probe, speed: inputs.speed ?? null } : NO_MACHINE,
     modelOnDiskGB: inputs?.onDiskGB ?? 0, sameNetwork: inputs?.sameNetwork ?? null,
     speedError: internet && inputs?.speed === null,
     scanError: !internet && inputs?.sameNetwork === null,
-  }), [loom.network, loom.minimums, model, inputs, internet])
+  }), [loom.network, loom.layout, loom.minimums, model, inputs, internet])
   const order = soFar.rows.map((r) => r.id)
   const probe = inputs?.probe
   const ended = probe === null

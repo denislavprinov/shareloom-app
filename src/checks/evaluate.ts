@@ -1,7 +1,7 @@
 // Turns a machine, a loom's minimums and its model into the join check's rows and a Discover card state.
 // Pure: no IPC, no Firebase, no clock.
 import type { CatalogueModel } from '../catalogue/catalogue'
-import type { CheckId, JoinRequestDoc, MachineSnapshot, Minimums, NetworkMode, OsFamily } from '../data/types'
+import type { CheckId, JoinRequestDoc, Layout, MachineSnapshot, Minimums, NetworkMode, OsFamily } from '../data/types'
 import { gte, tenths } from './memory'
 
 export type CheckStatus = 'pass' | 'fail' | 'unknown'
@@ -9,6 +9,7 @@ export type CheckGroup = 'network' | 'hardware' | 'speed'
 export type ReqGroup = 'cpu' | 'gpu' | 'ram' | 'os' | 'net'
 export interface CheckInput {
   network: NetworkMode
+  layout: Layout                                  // split internet: no whole-model row, the disk also holds the pre-seeded cache
   minimums: Minimums
   model: Pick<CatalogueModel, 'memoryGB' | 'sizeGB'>
   machine: Omit<MachineSnapshot, 'appVersion'>   // speed may be null
@@ -62,6 +63,7 @@ function finish({ pass, gap, ...row }: Draft): CheckRow {
 export function evaluateChecks(input: CheckInput): Evaluation {
   const { minimums: min, model, machine: m, modelOnDiskGB } = input
   const internet = input.network === 'internet'
+  const splitInternet = internet && input.layout === 'split'
   const vram = m.vramGB !== null && m.vramGB > 0 ? m.vramGB : null
   const drafts: Draft[] = []
 
@@ -92,7 +94,7 @@ export function evaluateChecks(input: CheckInput): Evaluation {
     value: gb(m.ramGB), detail: m.unifiedMemory ? 'Unified memory' : null, minimum: gb(min.ramGB),
     pass: gte(m.ramGB, min.ramGB), gap: `${gb(min.ramGB - m.ramGB)} short`,
   })
-  if (internet) {
+  if (internet && !splitInternet) {
     const usable = m.usableModelMemoryGB
     drafts.push({
       id: 'whole-model', group: 'hardware', reqGroup: 'ram', label: 'Holds whole model', short: 'whole model',
@@ -106,10 +108,11 @@ export function evaluateChecks(input: CheckInput): Evaluation {
     pass: min.os.includes(m.os), gap: 'Not supported',
   })
   const onDisk = m.freeDiskGB + modelOnDiskGB
+  const diskNeedGB = splitInternet ? model.sizeGB + Math.min(model.sizeGB, m.usableModelMemoryGB) : model.sizeGB
   drafts.push({
     id: 'disk', group: 'hardware', reqGroup: null, label: 'Disk', short: 'disk',
     value: `${gb(m.freeDiskGB)} free`, detail: tenths(modelOnDiskGB) > 0 ? `${gb(modelOnDiskGB)} already here` : null,
-    minimum: gb(model.sizeGB), pass: gte(onDisk, model.sizeGB), gap: `${gb(model.sizeGB - onDisk)} short`,
+    minimum: gb(diskNeedGB), pass: gte(onDisk, diskNeedGB), gap: `${gb(diskNeedGB - onDisk)} short`,
   })
   if (internet) {
     const s = m.speed

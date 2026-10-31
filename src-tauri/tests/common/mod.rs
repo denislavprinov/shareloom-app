@@ -1,6 +1,9 @@
-//! Shared helpers of the ignored engine tests: the fetched engine (`npm run sidecars`) in a flat dir, and
-//! the fixture model, downloaded once into `src-tauri/target/fixtures/`.
+//! Shared helpers of the ignored engine tests: the fetched engine (`npm run sidecars`) in a flat dir,
+//! the fixture models, downloaded once into `src-tauri/target/fixtures/`, and the split test env
+//! (`lan_env`).
 #![allow(dead_code)] // Each test file uses some of them.
+
+pub mod lan_env;
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
@@ -16,21 +19,37 @@ pub const FIXTURE_URL: &str = "https://huggingface.co/ggml-org/models-moved/reso
 pub const FIXTURE_SHA256: &str = "66967fbece6dbe97886593fdbb73589584927e29119ec31f08090732d1861739";
 pub const FIXTURE_SIZE: u64 = 19_077_344;
 
+/// stories15M in F32 (6 layers): its `output.weight` passes the engine's 10 MiB hash threshold.
+pub const FIXTURE_F32_URL: &str = "https://huggingface.co/ggml-org/models-moved/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories15M.gguf";
+pub const FIXTURE_F32_SHA256: &str =
+    "61b50d457809a5194818fd22e6724b456cd7bb9a6264c52c8110684c53f3704a";
+pub const FIXTURE_F32_SIZE: u64 = 98_357_920;
+
 /// One download at a time within a test binary.
 static FIXTURE: Mutex<()> = Mutex::new(());
 
 /// The verified fixture model, downloaded on first use. Callable from sync and async tests: the
 /// download runs on its own thread and runtime.
 pub fn fixture_model() -> PathBuf {
+    fixture_file("stories15M-q4_0", FIXTURE_URL, FIXTURE_SHA256)
+}
+
+/// The verified F32 fixture model, as `fixture_model`.
+pub fn fixture_model_f32() -> PathBuf {
+    fixture_file("stories15M", FIXTURE_F32_URL, FIXTURE_F32_SHA256)
+}
+
+/// `<stem>.gguf` in `target/fixtures/`, downloaded and verified on first use.
+fn fixture_file(stem: &str, url: &'static str, sha256: &'static str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join("fixtures");
-    let dest = dir.join("stories15M-q4_0.gguf");
+    let dest = dir.join(format!("{stem}.gguf"));
     let _one = FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     if dest.is_file() {
         return dest;
     }
-    let (path, meta) = (dest.clone(), dir.join("stories15M-q4_0.json"));
+    let (path, meta) = (dest.clone(), dir.join(format!("{stem}.json")));
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -38,8 +57,8 @@ pub fn fixture_model() -> PathBuf {
             .expect("a runtime")
             .block_on(download_verified(
                 &reqwest::Client::new(),
-                FIXTURE_URL,
-                FIXTURE_SHA256,
+                url,
+                sha256,
                 &path,
                 &meta,
                 |p| fs4::available_space(p),

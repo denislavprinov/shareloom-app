@@ -16,6 +16,7 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 use super::catalogue::CatalogueModel;
+use super::rpc_cache;
 
 const GIB: u64 = 1 << 30;
 /// At most one progress event per this interval, besides the first and the final one.
@@ -93,9 +94,10 @@ impl ModelStore {
         self.meta_dir.join(format!("{model_id}.json"))
     }
 
-    /// Removes the model's `.gguf`, `.gguf.part` and resume metadata, and the RPC tensor cache
-    /// (`<app_data_dir>/rpc-cache`, shared by every model, but only a cache). Returns the bytes freed;
-    /// missing files are not errors.
+    /// Removes the model's `.gguf`, `.gguf.part` and resume metadata, and the RPC tensor cache files
+    /// the engine wrote itself (`<app_data_dir>/rpc-cache`, shared by every model, but only a cache:
+    /// `rpc_cache::remove_engine_files`). The pre-seeded files of the split looms this machine works
+    /// for stay; `rpc_cache::prune` owns them. Returns the bytes freed; missing files are not errors.
     pub fn delete(&self, model_id: &str) -> io::Result<u64> {
         if !is_model_id(model_id) {
             return Err(io::Error::new(
@@ -109,7 +111,7 @@ impl ModelStore {
             freed += remove_path(&path)?;
         }
         if let Some(data_dir) = self.dir.parent() {
-            freed += remove_path(&data_dir.join("rpc-cache"))?;
+            freed += rpc_cache::remove_engine_files(&data_dir.join("rpc-cache"))?;
         }
         Ok(freed)
     }

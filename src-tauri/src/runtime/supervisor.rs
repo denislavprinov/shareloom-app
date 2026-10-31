@@ -45,11 +45,12 @@ use super::internet::{
     InternetRunner, LoadMeter, OwnServing, PeerLoads, PeerStatus, STATUS_POLL, SpawnServer, Target,
     rank_targets,
 };
-use super::lan::{LanEnv, LanRunner, list_rpc_devices};
+use super::lan::{LanEnv, LanRunner, list_rpc_devices, rpc_list_timeout};
 use super::models::{DownloadError, ModelStore};
 use super::proxy::{
     self, AsyncReadWrite, LOAD_HEADER, PeerHttpOpts, STATUS_PATH, serve_peer_http_opts,
 };
+use super::rpc_cache::{self, LayerSet};
 use super::sidecar::{
     self, BackoffPolicy, Health, LlamaServerArgs, ProcEvent, ProcSpec, RpcServerArgs, Supervised,
 };
@@ -58,7 +59,7 @@ use super::transport::{
     SharedAllowlist, Transport, iroh_relay_url,
 };
 use super::types::{
-    LoomState, LoomStatus, NetworkMode, RuntimeLoom, RuntimeStatus,
+    Layout, LoomState, LoomStatus, NetworkMode, RuntimeLoom, RuntimeStatus,
     reasons::{DOWNLOAD_RETRY, NO_DISK, NOT_SERVING, UNKNOWN_MODEL},
 };
 use super::usage::UsageBook;
@@ -129,8 +130,8 @@ pub trait LoomRunner: Send {
     fn on_rpc_stream(&self, hello: Hello, s: BiStream) -> BoxFuture<'static, Result<(), String>>;
 }
 
-/// A lan loom: its `LanRunner`, and the meter of the requests the head's `llama-server` runs (the
-/// endpoint's own and the members').
+/// A split loom (lan, or internet with the split layout): its `LanRunner`, and the meter of the
+/// requests the head's `llama-server` runs (the endpoint's own and the members').
 pub struct LanLoom<E: LanEnv> {
     runner: LanRunner<E>,
     meter: Arc<LoadMeter>,
@@ -238,7 +239,7 @@ pub trait Deps: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<(), DownloadError>>;
     /// Removes the model's files; missing files are not errors.
     fn delete_model(&self, model_id: &str) -> io::Result<u64>;
-    /// A new runner for `loom`'s network; its processes' events call `on_event`.
+    /// A new runner for `loom`'s network and layout; its processes' events call `on_event`.
     fn runner<'a>(
         &'a self,
         loom: &'a RuntimeLoom,
@@ -265,6 +266,18 @@ pub trait Deps: Send + Sync + 'static {
     /// blocking thread.
     fn power(&self) -> PowerState;
     fn emit(&self, event: &'static str, payload: Value);
+    /// A loom's entry stopped (it left the sync, or its network or layout changed), after its runner
+    /// stopped and before a replacement runner is made. It runs under the `reconciling` lock: no
+    /// blocking IO here.
+    fn loom_stopped(&self, _loom_id: &str) {}
+}
+
+/// How a peer's HTTP stream for `loom` is served: an internet copy refuses a request while one is in
+/// flight (the requester moves on to another copy); a split loom's head queues it for every member.
+pub fn peer_http_opts(loom: &RuntimeLoom, mode: Mode) -> PeerHttpOpts {
+    PeerHttpOpts {
+        refuse_when_busy: mode == Mode::Internet && !loom.is_split(),
+    }
 }
 
 /// What the last reconcile decided for a loom.
@@ -283,7 +296,8 @@ struct View {
 
 /// One synced loom with a known model.
 struct LoomEntry {
-    network: NetworkMode,
+    /// The loom's network and layout: the runner fits them, so a change makes a new entry.
+    kind: (NetworkMode, Layout),
     runner: tokio::sync::Mutex<Box<dyn LoomRunner>>,
     meter: Arc<LoadMeter>,
     plan: Mutex<Plan>,
@@ -436,25 +450,32 @@ impl<D: Deps> Supervisor<D> {
         if let Err(e) = self.deps.set_modes(lan, internet).await {
             log::warn!("runtime: transport modes (lan {lan}, internet {internet}): {e}");
         }
-        let gone: Vec<Arc<LoomEntry>> = {
+        let gone: Vec<(String, Arc<LoomEntry>)> = {
             let mut entries = lock(&self.looms);
             let leaving: Vec<String> = entries
                 .iter()
                 .filter(|(id, entry)| {
                     !looms.iter().any(|l| {
                         &l.loom_id == *id
-                            && l.network == entry.network
+                            && (l.network, l.layout) == entry.kind
                             && self.model(&l.model_id).is_some()
                     })
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
-            leaving.iter().filter_map(|id| entries.remove(id)).collect()
+            leaving
+                .into_iter()
+                .filter_map(|id| entries.remove(&id).map(|entry| (id, entry)))
+                .collect()
         };
-        join_all(gone.iter().map(|entry| async move {
+        join_all(gone.iter().map(|(_, entry)| async move {
             entry.runner.lock().await.stop().await;
         }))
         .await;
+        // Before a layout change's replacement runner is made.
+        for (id, _) in &gone {
+            self.deps.loom_stopped(id);
+        }
         self.cancel_unused_downloads(&looms);
         let power = *lock(&self.power);
         join_all(looms.iter().map(|loom| self.reconcile_loom(loom, &power))).await;
@@ -497,7 +518,7 @@ impl<D: Deps> Supervisor<D> {
             own: None,
         };
         let entry = Arc::new(LoomEntry {
-            network: loom.network,
+            kind: (loom.network, loom.layout),
             meter: runner.meter(),
             runner: tokio::sync::Mutex::new(runner),
             plan: Mutex::new(Plan {
@@ -639,8 +660,8 @@ impl<D: Deps> Supervisor<D> {
                 status.error = Some(DOWNLOAD_FAILED.into());
                 return status;
             }
-            // A lan worker serves its layers while its own copy downloads.
-            let worker_serving = loom.network == NetworkMode::Lan && state == LoomState::Serving;
+            // A split loom's worker serves its layers while its own copy downloads.
+            let worker_serving = loom.is_split() && state == LoomState::Serving;
             if !worker_serving {
                 status.state = LoomState::Downloading;
                 status.error = match download {
@@ -724,12 +745,12 @@ impl<D: Deps> Supervisor<D> {
         }
     }
 
-    /// Asks every online peer of each internet loom for its status (`GET /shareloom/status`), into
-    /// the loom's `peer_loads`.
+    /// Asks every online peer of each internet loom with copies for its status
+    /// (`GET /shareloom/status`), into the loom's `peer_loads`. A split loom routes to its head.
     async fn poll_peers(&self) {
         let looms: Vec<RuntimeLoom> = lock(&self.desired)
             .iter()
-            .filter(|l| l.network == NetworkMode::Internet)
+            .filter(|l| l.network == NetworkMode::Internet && !l.is_split())
             .cloned()
             .collect();
         let mut polls = Vec::new();
@@ -787,8 +808,8 @@ impl<D: Deps> Supervisor<D> {
     }
 
     /// A peer's `ALPN_HTTP` stream: served by this machine's `llama-server` while the loom runs
-    /// here; otherwise `/shareloom/status` answers and everything else is 503 `busy`. A lan worker
-    /// that isn't the head never serves HTTP.
+    /// here; otherwise `/shareloom/status` answers and everything else is 503 `busy`. A split loom's
+    /// worker that isn't the head never serves HTTP.
     async fn serve_peer(self: Arc<Self>, mode: Mode, loom_id: String, s: BiStream) {
         let serving = match self.entry_of(&loom_id) {
             Some(entry) => {
@@ -796,6 +817,12 @@ impl<D: Deps> Supervisor<D> {
                 own.and_then(|o| Some((o.port, self.deps.local_key(o.port)?, entry.meter.clone())))
             }
             None => None,
+        };
+        let opts = match self.desired_loom(&loom_id) {
+            Some(loom) => peer_http_opts(&loom, mode),
+            None => PeerHttpOpts {
+                refuse_when_busy: mode == Mode::Internet,
+            },
         };
         let sup = Arc::downgrade(&self);
         drop(self);
@@ -805,9 +832,6 @@ impl<D: Deps> Supervisor<D> {
                 if let Some(sup) = sup.upgrade() {
                     lock(&sup.usage).record_served(&id, tokens, sup.deps.now());
                 }
-            };
-            let opts = PeerHttpOpts {
-                refuse_when_busy: mode == Mode::Internet,
             };
             serve_peer_http_opts(s, port, key, meter, opts, on_served).await;
             return;
@@ -869,6 +893,8 @@ fn hello(loom_id: &str) -> Hello {
         loom_id: loom_id.to_owned(),
         engine: ENGINE_BUILD.into(),
         layers: None,
+        output: false,
+        standby: false,
     }
 }
 
@@ -973,45 +999,42 @@ impl<D: Deps> endpoint::Router for Supervisor<D> {
             .collect()
     }
 
-    /// Lan: this machine's head, else the loom's online head. Internet: `rank_targets` over this
-    /// machine's copy and the peers' fresh statuses. A paused member still reaches its peers.
+    /// A split loom (lan, or internet with the split layout): this machine's head, else the loom's
+    /// online head. Internet copies: `rank_targets` over this machine's copy and the peers' fresh
+    /// statuses. A paused member still reaches its peers.
     fn targets(&self, loom_id: &str) -> Vec<Target> {
         let (Some(loom), Some(entry)) = (self.desired_loom(loom_id), self.entry_of(loom_id)) else {
             return Vec::new();
         };
-        match loom.network {
-            NetworkMode::Lan => {
-                if let Some(own) = entry.observe().own {
-                    return vec![Target::Local(own.port)];
-                }
-                lan_head(&loom, &self.machine_id)
-                    .map(|head| vec![Target::Peer(Mode::Lan, head)])
-                    .unwrap_or_default()
+        if loom.is_split() {
+            if let Some(own) = entry.observe().own {
+                return vec![Target::Local(own.port)];
             }
-            NetworkMode::Internet => {
-                let (own, fresh) = match entry.runner.try_lock() {
-                    Ok(runner) => (
-                        runner.own(),
-                        runner
-                            .peer_loads()
-                            .map(|loads| lock(loads).fresh(Instant::now()))
-                            .unwrap_or_default(),
-                    ),
-                    Err(_) => (lock(&entry.view).own, Vec::new()),
-                };
-                let peers: Vec<(PeerAddr, PeerStatus, u32)> = fresh
-                    .into_iter()
-                    .filter_map(|(node, status, rtt)| {
-                        let peer = loom
-                            .peers
-                            .iter()
-                            .find(|p| p.node_id.parse::<EndpointId>().ok() == Some(node))?;
-                        Some((PeerAddr::from_peer(peer).ok()?, status, rtt))
-                    })
-                    .collect();
-                rank_targets(own, &peers)
-            }
+            return split_head(&loom, &self.machine_id)
+                .map(|head| vec![Target::Peer(Mode::from(loom.network), head)])
+                .unwrap_or_default();
         }
+        let (own, fresh) = match entry.runner.try_lock() {
+            Ok(runner) => (
+                runner.own(),
+                runner
+                    .peer_loads()
+                    .map(|loads| lock(loads).fresh(Instant::now()))
+                    .unwrap_or_default(),
+            ),
+            Err(_) => (lock(&entry.view).own, Vec::new()),
+        };
+        let peers: Vec<(PeerAddr, PeerStatus, u32)> = fresh
+            .into_iter()
+            .filter_map(|(node, status, rtt)| {
+                let peer = loom
+                    .peers
+                    .iter()
+                    .find(|p| p.node_id.parse::<EndpointId>().ok() == Some(node))?;
+                Some((PeerAddr::from_peer(peer).ok()?, status, rtt))
+            })
+            .collect();
+        rank_targets(own, &peers)
     }
 
     fn open<'a>(&'a self, t: &'a Target) -> BoxFuture<'a, anyhow::Result<Box<dyn AsyncReadWrite>>> {
@@ -1083,8 +1106,8 @@ impl<D: Deps> endpoint::Router for Supervisor<D> {
     }
 }
 
-/// The loom's head when it is another online member.
-fn lan_head(loom: &RuntimeLoom, my_machine_id: &str) -> Option<PeerAddr> {
+/// A split loom's head when it is another online member.
+fn split_head(loom: &RuntimeLoom, my_machine_id: &str) -> Option<PeerAddr> {
     let head = loom.head.as_ref()?;
     if head.machine_id == my_machine_id {
         return None;
@@ -1142,8 +1165,8 @@ impl<D: Deps> Inbound for InboundHandle<D> {
     }
 }
 
-/// What the real runners share: the engine, this machine's dirs and id, the transport and the
-/// per-launch API keys by port.
+/// What the real runners share: the engine, this machine's dirs and id, the transport, the
+/// per-launch API keys by port and the pre-seeded tensor cache's bookkeeping.
 struct EngineCtx {
     engine: Engine,
     data_dir: PathBuf,
@@ -1153,11 +1176,40 @@ struct EngineCtx {
     transport: OnceLock<Transport>,
     keys: Mutex<HashMap<u16, String>>,
     tunnels: Mutex<HashMap<u16, LocalTunnel>>,
+    /// The cache hashes each split loom's last pre-seed wrote or found, by loom: `prune_cache` keeps
+    /// their union.
+    cache_keep: Mutex<HashMap<String, HashSet<String>>>,
+    /// The split looms with a runner: only their pre-seeds enter `cache_keep` (a pre-seed still
+    /// running when its loom stops can't be cancelled). Locked before `cache_keep`.
+    cache_live: Mutex<HashSet<String>>,
+    /// Held across every seed, its record and every prune: they share one cache dir and its
+    /// `seeded.json`.
+    cache_lock: tokio::sync::Mutex<()>,
 }
 
 impl EngineCtx {
     fn transport(&self) -> anyhow::Result<&Transport> {
         self.transport.get().context("the transport isn't started")
+    }
+
+    /// Deletes the pre-seeded cache files no split loom keeps (blocking IO; the caller holds
+    /// `cache_lock`).
+    fn prune_cache(&self) {
+        let keep: HashSet<String> = lock(&self.cache_keep).values().flatten().cloned().collect();
+        match rpc_cache::prune(&rpc_cache::cache_dir(&self.data_dir), &keep) {
+            Ok(0) => {}
+            Ok(n) => log::info!("rpc cache: pruned {n} pre-seeded files"),
+            Err(e) => log::warn!("rpc cache: prune: {e}"),
+        }
+    }
+
+    /// Prunes the cache under `cache_lock`, on a blocking thread.
+    async fn prune_cache_locked(self: Arc<Self>) {
+        let _cache = self.cache_lock.lock().await;
+        let ctx = self.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || ctx.prune_cache()).await {
+            log::warn!("rpc cache: prune task: {e}");
+        }
     }
 
     fn spec(
@@ -1178,13 +1230,15 @@ impl EngineCtx {
         }
     }
 
-    /// `llama-server` for `loom_id`; its `--api-key` is kept for `local_key` while it runs.
+    /// `llama-server` for `loom_id`, restarted per `policy`; its `--api-key` is kept for `local_key`
+    /// while it runs.
     fn spawn_server(
         self: &Arc<Self>,
         loom_id: &str,
         args: LlamaServerArgs,
         events: mpsc::Sender<ProcEvent>,
         on_event: OnEvent,
+        policy: BackoffPolicy,
     ) -> Supervised {
         let port = args.port;
         lock(&self.keys).insert(port, args.api_key.clone());
@@ -1202,15 +1256,17 @@ impl EngineCtx {
         let events = tee(events, on_event, move || {
             lock(&ctx.keys).remove(&port);
         });
-        Supervised::spawn(spec, BackoffPolicy::default(), &self.log_dir, events)
+        Supervised::spawn(spec, policy, &self.log_dir, events)
     }
 
+    /// `rpc-server` for `loom_id`, restarted per `policy`.
     fn spawn_rpc(
         &self,
         loom_id: &str,
         args: RpcServerArgs,
         events: mpsc::Sender<ProcEvent>,
         on_event: OnEvent,
+        policy: BackoffPolicy,
     ) -> Supervised {
         let health = Health::Tcp { port: args.port };
         let spec = self.spec(
@@ -1220,7 +1276,7 @@ impl EngineCtx {
             format!("rpc-server-{loom_id}"),
         );
         let events = tee(events, on_event, || {});
-        Supervised::spawn(spec, BackoffPolicy::default(), &self.log_dir, events)
+        Supervised::spawn(spec, policy, &self.log_dir, events)
     }
 }
 
@@ -1257,23 +1313,42 @@ async fn local_gpu(engine: &Engine) -> Option<String> {
         .map(|d| d.name)
 }
 
-/// A lan runner's environment: the real tunnels, engine and processes.
+/// A split loom runner's environment: the real tunnels (over the loom's transport `mode`), engine,
+/// processes and tensor cache.
 struct AppLanEnv {
     loom_id: String,
     ctx: Arc<EngineCtx>,
     on_event: OnEvent,
+    /// `Lan` for a lan loom, `Internet` for a split internet loom.
+    mode: Mode,
+}
+
+impl AppLanEnv {
+    /// A split internet loom's processes ride out relay reconnects and path changes.
+    fn backoff(&self) -> BackoffPolicy {
+        if self.mode == Mode::Internet {
+            BackoffPolicy::internet()
+        } else {
+            BackoffPolicy::default()
+        }
+    }
 }
 
 impl LanEnv for AppLanEnv {
     async fn open_tunnel(&self, peer: &PeerAddr, hello: Hello) -> anyhow::Result<u16> {
-        let tunnel = self.ctx.transport()?.rpc_tunnel(peer, hello).await?;
+        let tunnel = self
+            .ctx
+            .transport()?
+            .rpc_tunnel(self.mode, peer, hello)
+            .await?;
         let port = tunnel.port;
         lock(&self.ctx.tunnels).insert(port, tunnel);
         Ok(port)
     }
 
     async fn rpc_device_names(&self, ports: &[u16]) -> anyhow::Result<Vec<String>> {
-        list_rpc_devices(&self.ctx.engine, ports).await
+        let timeout = rpc_list_timeout(self.mode == Mode::Internet);
+        list_rpc_devices(&self.ctx.engine, ports, timeout).await
     }
 
     async fn local_gpu(&self) -> Option<String> {
@@ -1281,13 +1356,23 @@ impl LanEnv for AppLanEnv {
     }
 
     fn spawn_head(&self, args: LlamaServerArgs, events: mpsc::Sender<ProcEvent>) -> Supervised {
-        self.ctx
-            .spawn_server(&self.loom_id, args, events, self.on_event.clone())
+        self.ctx.spawn_server(
+            &self.loom_id,
+            args,
+            events,
+            self.on_event.clone(),
+            self.backoff(),
+        )
     }
 
     fn spawn_worker(&self, args: RpcServerArgs, events: mpsc::Sender<ProcEvent>) -> Supervised {
-        self.ctx
-            .spawn_rpc(&self.loom_id, args, events, self.on_event.clone())
+        self.ctx.spawn_rpc(
+            &self.loom_id,
+            args,
+            events,
+            self.on_event.clone(),
+            self.backoff(),
+        )
     }
 
     fn close_tunnel(&self, port: u16) {
@@ -1300,6 +1385,37 @@ impl LanEnv for AppLanEnv {
 
     fn model_path(&self, model: &CatalogueModel) -> PathBuf {
         self.ctx.model_dir.join(format!("{}.gguf", model.id))
+    }
+
+    /// Seeds, records the loom's hashes (while it still has a runner) and prunes, all under
+    /// `cache_lock`: two looms on this worker would otherwise race on `seeded.json`, and one loom's
+    /// prune could delete another's in-flight part or its fresh hashes.
+    async fn preseed(&self, model: &CatalogueModel, set: LayerSet) -> anyhow::Result<()> {
+        let _cache = self.ctx.cache_lock.lock().await;
+        let model_path = self.model_path(model);
+        let dir = rpc_cache::cache_dir(&self.ctx.data_dir);
+        let seeded = tokio::task::spawn_blocking(move || rpc_cache::seed(&model_path, &dir, &set))
+            .await
+            .context("the pre-seed task")??;
+        log::info!(
+            "split loom {}: pre-seeded {} tensors ({} written, {} bytes)",
+            self.loom_id,
+            seeded.hashes.len(),
+            seeded.written,
+            seeded.bytes_written
+        );
+        {
+            let live = lock(&self.ctx.cache_live);
+            if live.contains(&self.loom_id) {
+                lock(&self.ctx.cache_keep)
+                    .insert(self.loom_id.clone(), seeded.hashes.into_iter().collect());
+            }
+        }
+        let ctx = self.ctx.clone();
+        tokio::task::spawn_blocking(move || ctx.prune_cache())
+            .await
+            .context("the cache prune task")?;
+        Ok(())
     }
 }
 
@@ -1331,6 +1447,8 @@ impl Deps for AppDeps {
         self.store.delete(model_id)
     }
 
+    /// A split loom (lan, or internet with the split layout) runs on the lan runner over its own
+    /// transport mode; an internet loom with copies on the internet runner.
     fn runner<'a>(
         &'a self,
         loom: &'a RuntimeLoom,
@@ -1338,29 +1456,43 @@ impl Deps for AppDeps {
     ) -> BoxFuture<'a, Box<dyn LoomRunner>> {
         async move {
             let loom_id = loom.loom_id.clone();
-            match loom.network {
-                NetworkMode::Lan => {
-                    let env = AppLanEnv {
-                        loom_id: loom_id.clone(),
-                        ctx: self.ctx.clone(),
-                        on_event,
-                    };
-                    Box::new(LanLoom::new(loom_id, env)) as Box<dyn LoomRunner>
-                }
-                NetworkMode::Internet => {
-                    let gpu = local_gpu(&self.ctx.engine).await;
-                    let ctx = self.ctx.clone();
-                    let id = loom_id.clone();
-                    // The runner names the file; it lives in the model dir.
-                    let spawn: SpawnServer = Box::new(move |mut args, events| {
-                        args.model = ctx.model_dir.join(&args.model);
-                        ctx.spawn_server(&id, args, events, on_event.clone())
-                    });
-                    Box::new(InternetRunner::new(loom_id, gpu, spawn))
-                }
+            if loom.is_split() {
+                lock(&self.ctx.cache_live).insert(loom_id.clone());
+                let env = AppLanEnv {
+                    loom_id: loom_id.clone(),
+                    ctx: self.ctx.clone(),
+                    on_event,
+                    mode: loom.network.into(),
+                };
+                return Box::new(LanLoom::new(loom_id, env)) as Box<dyn LoomRunner>;
             }
+            let gpu = local_gpu(&self.ctx.engine).await;
+            let ctx = self.ctx.clone();
+            let id = loom_id.clone();
+            // The runner names the file; it lives in the model dir.
+            let spawn: SpawnServer = Box::new(move |mut args, events| {
+                args.model = ctx.model_dir.join(&args.model);
+                ctx.spawn_server(
+                    &id,
+                    args,
+                    events,
+                    on_event.clone(),
+                    BackoffPolicy::default(),
+                )
+            });
+            Box::new(InternetRunner::new(loom_id, gpu, spawn))
         }
         .boxed()
+    }
+
+    /// The loom's pre-seeded hashes stop counting at once; the prune runs in the background.
+    fn loom_stopped(&self, loom_id: &str) {
+        {
+            let mut live = lock(&self.ctx.cache_live);
+            live.remove(loom_id);
+            lock(&self.ctx.cache_keep).remove(loom_id);
+        }
+        tokio::spawn(self.ctx.clone().prune_cache_locked());
     }
 
     fn local_key(&self, port: u16) -> Option<String> {
@@ -1647,6 +1779,9 @@ async fn wire(
         transport: OnceLock::new(),
         keys: Mutex::new(HashMap::new()),
         tunnels: Mutex::new(HashMap::new()),
+        cache_keep: Mutex::new(HashMap::new()),
+        cache_live: Mutex::new(HashSet::new()),
+        cache_lock: tokio::sync::Mutex::new(()),
     });
     let store = Arc::new(ModelStore::new(
         w.model_dir,
@@ -1804,9 +1939,10 @@ mod tests {
     use iroh::SecretKey;
 
     use crate::runtime::catalogue;
+    use crate::runtime::endpoint::Router as _;
     use crate::runtime::transport::Allowlist;
     use crate::runtime::types::{
-        ModelConfig, NetworkMode, Peer, RunWhen,
+        HeadRef, Layout, ModelConfig, NetworkMode, Peer, RunWhen,
         reasons::{ON_BATTERY, UNKNOWN_MODEL},
     };
 
@@ -1847,12 +1983,25 @@ mod tests {
         revalidated: Vec<Vec<bool>>,
         modes: Vec<(bool, bool)>,
         events: Vec<(&'static str, Value)>,
+        /// Per `open_http`, its mode and loom.
+        polled: Vec<(Mode, String)>,
+        /// Per `Deps::loom_stopped`, its loom, and how many runners had been made by then.
+        stopped: Vec<String>,
+        runners_when_stopped: Vec<usize>,
     }
 
     type Shared = Arc<Mutex<Record>>;
 
     fn record(r: &Shared) -> MutexGuard<'_, Record> {
         r.lock().unwrap()
+    }
+
+    /// How many runner stops were recorded.
+    fn stops(r: &Record) -> usize {
+        r.calls
+            .iter()
+            .filter(|c| matches!(c, Call::Stop { .. }))
+            .count()
     }
 
     /// Whether the allowlist admits each of `probes`, for either mode.
@@ -1871,6 +2020,8 @@ mod tests {
         probes: Vec<EndpointId>,
         status: RunnerStatus,
         meter: Arc<LoadMeter>,
+        /// Serves while the model isn't ready (a split worker serving its layers).
+        serve_unready: bool,
     }
 
     impl LoomRunner for FakeRunner {
@@ -1889,6 +2040,7 @@ mod tests {
             });
             self.status = match (gate, model_ready) {
                 (Gate::Pause { .. }, _) => (LoomState::Paused, None, false, None),
+                (Gate::Run, false) if self.serve_unready => (LoomState::Serving, None, false, None),
                 (Gate::Run, false) => (LoomState::Idle, None, false, None),
                 (Gate::Run, true) => (LoomState::Serving, None, false, None),
             };
@@ -1936,6 +2088,8 @@ mod tests {
         allow: SharedAllowlist,
         probes: Vec<EndpointId>,
         power: PowerState,
+        /// Its runners serve while the model isn't ready.
+        serve_unready: bool,
     }
 
     impl FakeDeps {
@@ -1984,8 +2138,16 @@ mod tests {
                 probes: self.probes.clone(),
                 status: (LoomState::Idle, None, false, None),
                 meter: Arc::new(LoadMeter::new()),
+                serve_unready: self.serve_unready,
             };
             async move { Box::new(runner) as Box<dyn LoomRunner> }.boxed()
+        }
+
+        fn loom_stopped(&self, loom_id: &str) {
+            let mut r = record(&self.record);
+            r.stopped.push(loom_id.to_owned());
+            let runners = r.runners;
+            r.runners_when_stopped.push(runners);
         }
 
         fn local_key(&self, _port: u16) -> Option<String> {
@@ -2008,10 +2170,11 @@ mod tests {
 
         fn open_http<'a>(
             &'a self,
-            _mode: Mode,
+            mode: Mode,
             _peer: &'a PeerAddr,
-            _hello: Hello,
+            hello: Hello,
         ) -> BoxFuture<'a, Result<BiStream, OpenError>> {
+            record(&self.record).polled.push((mode, hello.loom_id));
             async { Err(OpenError::Connect("fake".into())) }.boxed()
         }
 
@@ -2037,6 +2200,16 @@ mod tests {
 
     /// `ready` models are on disk; `probes` are the nodes `Call` reports admission for.
     fn fixture(ready: &[&str], probes: Vec<EndpointId>, power: PowerState) -> Fixture {
+        fixture_with(ready, probes, power, false)
+    }
+
+    /// `fixture`, with runners that serve while the model isn't ready when `serve_unready`.
+    fn fixture_with(
+        ready: &[&str],
+        probes: Vec<EndpointId>,
+        power: PowerState,
+        serve_unready: bool,
+    ) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let models = dir.path().join("models");
         std::fs::create_dir_all(&models).unwrap();
@@ -2051,6 +2224,7 @@ mod tests {
             allow: allow.clone(),
             probes,
             power,
+            serve_unready,
         };
         let sup = Supervisor::new(
             deps,
@@ -2075,13 +2249,21 @@ mod tests {
             node_addr: None,
             given_memory_gb: Some(16.0),
             online: true,
+            ready: true,
         }
     }
 
-    fn loom(id: &str, network: NetworkMode, model_id: &str, peers: Vec<Peer>) -> RuntimeLoom {
+    fn loom(
+        id: &str,
+        network: NetworkMode,
+        layout: Layout,
+        model_id: &str,
+        peers: Vec<Peer>,
+    ) -> RuntimeLoom {
         RuntimeLoom {
             loom_id: id.into(),
             network,
+            layout,
             model_id: model_id.into(),
             config: ModelConfig {
                 memory_gb: 16.0,
@@ -2130,7 +2312,13 @@ mod tests {
     #[tokio::test]
     async fn sync_is_idempotent() {
         let f = fixture(&[QWEN], vec![], PowerState::default());
-        let looms = vec![loom(LOOM_A, NetworkMode::Internet, QWEN, vec![peer(1)])];
+        let looms = vec![loom(
+            LOOM_A,
+            NetworkMode::Internet,
+            Layout::Copies,
+            QWEN,
+            vec![peer(1)],
+        )];
         f.sup.sync(looms.clone()).await;
         let first = f.sup.status();
         f.sup.sync(looms).await;
@@ -2151,8 +2339,14 @@ mod tests {
         let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
         f.sup
             .sync(vec![
-                loom(LOOM_A, NetworkMode::Internet, QWEN, vec![peer(1)]),
-                loom(LOOM_B, NetworkMode::Lan, GPT, vec![peer(2)]),
+                loom(
+                    LOOM_A,
+                    NetworkMode::Internet,
+                    Layout::Copies,
+                    QWEN,
+                    vec![peer(1)],
+                ),
+                loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![peer(2)]),
             ])
             .await;
         f.sup.sync(vec![]).await;
@@ -2193,11 +2387,11 @@ mod tests {
         let f = fixture(&[QWEN], vec![], power);
         // As `wire` does before the first sync.
         f.sup.sample_power().await;
-        let mut on_battery = loom(LOOM_B, NetworkMode::Internet, QWEN, vec![]);
+        let mut on_battery = loom(LOOM_B, NetworkMode::Internet, Layout::Copies, QWEN, vec![]);
         on_battery.config.run_when = RunWhen::PluggedIn;
         f.sup
             .sync(vec![
-                paused(loom(LOOM_A, NetworkMode::Lan, QWEN, vec![])),
+                paused(loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![])),
                 on_battery,
             ])
             .await;
@@ -2230,7 +2424,13 @@ mod tests {
     async fn missing_model_starts_download_and_reports_downloading() {
         let f = fixture(&[], vec![], PowerState::default());
         f.sup
-            .sync(vec![loom(LOOM_A, NetworkMode::Internet, QWEN, vec![])])
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
             .await;
         settle().await;
 
@@ -2249,8 +2449,8 @@ mod tests {
     async fn two_looms_same_model_download_once() {
         let f = fixture(&[], vec![], PowerState::default());
         let looms = vec![
-            loom(LOOM_A, NetworkMode::Internet, QWEN, vec![]),
-            loom(LOOM_B, NetworkMode::Lan, QWEN, vec![]),
+            loom(LOOM_A, NetworkMode::Internet, Layout::Copies, QWEN, vec![]),
+            loom(LOOM_B, NetworkMode::Lan, Layout::Split, QWEN, vec![]),
         ];
         f.sup.sync(looms.clone()).await;
         settle().await;
@@ -2274,6 +2474,7 @@ mod tests {
             .sync(vec![loom(
                 LOOM_A,
                 NetworkMode::Internet,
+                Layout::Copies,
                 "no-such-model",
                 vec![],
             )])
@@ -2293,7 +2494,13 @@ mod tests {
     async fn model_delete_refuses_while_in_use() {
         let f = fixture(&[QWEN], vec![], PowerState::default());
         f.sup
-            .sync(vec![loom(LOOM_A, NetworkMode::Internet, QWEN, vec![])])
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
             .await;
 
         let err = f.sup.delete_model(QWEN).await.unwrap_err();
@@ -2312,10 +2519,22 @@ mod tests {
     async fn allowlist_updated_before_runners() {
         let f = fixture(&[QWEN], vec![node(1), node(2)], PowerState::default());
         f.sup
-            .sync(vec![loom(LOOM_A, NetworkMode::Lan, QWEN, vec![peer(1)])])
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Lan,
+                Layout::Split,
+                QWEN,
+                vec![peer(1)],
+            )])
             .await;
         f.sup
-            .sync(vec![loom(LOOM_A, NetworkMode::Lan, QWEN, vec![peer(2)])])
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Lan,
+                Layout::Split,
+                QWEN,
+                vec![peer(2)],
+            )])
             .await;
         f.sup.sync(vec![]).await;
 
@@ -2347,7 +2566,13 @@ mod tests {
     #[tokio::test]
     async fn status_event_emitted_on_change_only() {
         let f = fixture(&[QWEN], vec![], PowerState::default());
-        let looms = vec![loom(LOOM_A, NetworkMode::Internet, QWEN, vec![])];
+        let looms = vec![loom(
+            LOOM_A,
+            NetworkMode::Internet,
+            Layout::Copies,
+            QWEN,
+            vec![],
+        )];
         f.sup.sync(looms.clone()).await;
         assert_eq!(status_events(&f.record).len(), 1);
 
@@ -2361,5 +2586,180 @@ mod tests {
         assert_eq!(events[1]["looms"][0]["state"], "paused");
         assert_eq!(events[1]["looms"][0]["loomId"], LOOM_A);
         assert!(events[1]["nodeAddr"].is_null());
+    }
+
+    #[test]
+    fn peer_http_opts_queue_for_split_and_lan() {
+        use Layout::{Copies, Split};
+        use NetworkMode::{Internet, Lan};
+        assert!(
+            !peer_http_opts(&loom(LOOM_A, Lan, Split, QWEN, vec![]), Mode::Lan).refuse_when_busy
+        );
+        assert!(
+            peer_http_opts(
+                &loom(LOOM_A, Internet, Copies, QWEN, vec![]),
+                Mode::Internet
+            )
+            .refuse_when_busy
+        );
+        assert!(
+            !peer_http_opts(&loom(LOOM_A, Internet, Split, QWEN, vec![]), Mode::Internet)
+                .refuse_when_busy
+        );
+    }
+
+    #[tokio::test]
+    async fn targets_route_split_internet_loom_to_its_head() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        let mut split = loom(
+            LOOM_A,
+            NetworkMode::Internet,
+            Layout::Split,
+            QWEN,
+            vec![peer(1)],
+        );
+        split.head = Some(HeadRef {
+            machine_id: "machine-1".into(),
+        });
+        f.sup.sync(vec![split.clone()]).await;
+        assert_eq!(
+            f.sup.targets(LOOM_A),
+            vec![Target::Peer(
+                Mode::Internet,
+                PeerAddr::from_peer(&peer(1)).unwrap()
+            )]
+        );
+
+        split.head = Some(HeadRef {
+            machine_id: ME.into(),
+        });
+        f.sup.sync(vec![split]).await;
+        assert_eq!(f.sup.targets(LOOM_A), vec![]);
+    }
+
+    #[tokio::test]
+    async fn poll_peers_skips_split_looms() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup
+            .sync(vec![
+                loom(
+                    LOOM_A,
+                    NetworkMode::Internet,
+                    Layout::Copies,
+                    QWEN,
+                    vec![peer(1)],
+                ),
+                loom(
+                    LOOM_B,
+                    NetworkMode::Internet,
+                    Layout::Split,
+                    QWEN,
+                    vec![peer(2)],
+                ),
+            ])
+            .await;
+        f.sup.poll_peers().await;
+
+        assert_eq!(
+            record(&f.record).polled,
+            vec![(Mode::Internet, LOOM_A.to_owned())],
+            "the copies loom only"
+        );
+    }
+
+    #[tokio::test]
+    async fn entry_is_recreated_when_layout_changes() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Split,
+                QWEN,
+                vec![],
+            )])
+            .await;
+
+        let r = record(&f.record);
+        assert_eq!(r.runners, 2);
+        assert_eq!(stops(&r), 1);
+    }
+
+    #[tokio::test]
+    async fn split_worker_serving_while_its_copy_downloads() {
+        let f = fixture_with(&[], vec![], PowerState::default(), true);
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Split,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        settle().await;
+        assert_eq!(states(&f.sup), [(LoomState::Serving, None)]);
+
+        let f = fixture_with(&[], vec![], PowerState::default(), true);
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        settle().await;
+        assert_eq!(states(&f.sup), [(LoomState::Downloading, None)]);
+    }
+
+    #[tokio::test]
+    async fn loom_stopped_runs_for_a_left_loom_and_a_layout_change() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        f.sup.sync(vec![]).await;
+        assert_eq!(record(&f.record).stopped, [LOOM_A]);
+
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Split,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        let r = record(&f.record);
+        assert_eq!(r.stopped, [LOOM_A]);
+        assert_eq!(r.runners_when_stopped, [1], "before the new runner is made");
+        assert_eq!(r.runners, 2);
     }
 }

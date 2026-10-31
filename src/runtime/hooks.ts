@@ -1,6 +1,7 @@
-// The runtime's background hooks, run by `BackgroundSync`: this machine's presence and the lan head election for
-// the looms it holds, the hourly usage docs, and deleting a model after a confirmed leave.
+// The runtime's background hooks, run by `BackgroundSync`: this machine's presence and the head election of the split
+// looms it holds, the hourly usage docs, and deleting a model after a confirmed leave.
 import { useEffect, useMemo, useRef } from 'react'
+import { isSplit } from '../data/layout'
 import { claimHead, createPresenceWriter, releaseHead, type PresenceWriter } from '../data/presence'
 import type { RuntimeStatus } from '../data/types'
 import { writeUsage } from '../data/usage'
@@ -53,7 +54,7 @@ export function usePresenceSync({ held }: LoomFeeds): void {
       const w = map.get(loom.id)
       const s = runtimeStatus.looms.find((r) => r.loomId === loom.id)
       if (!w || !s || config === null) continue
-      w.write(presenceFromStatus(s, loom.network, config, runtimeStatus.nodeAddr))
+      w.write(presenceFromStatus(s, loom, config, runtimeStatus.nodeAddr))
     }
   }, [held, mine, runtimeStatus, uid, machineId])
 }
@@ -61,7 +62,8 @@ export function usePresenceSync({ held }: LoomFeeds): void {
 type HeadInput = Parameters<typeof decideHead>[0]
 
 /**
- * Elects the head of each lan loom this machine holds, from the presence and head feeds, on every change. A claim
+ * Elects the head of each split loom (lan, or split internet) this machine holds, from the presence and head feeds, on
+ * every change; copies looms have no head. A claim
  * that must wait 3 s is decided again when the wait ends; a lost claim needs no retry, since the head feed fires.
  */
 export function useHeadElection(feeds: LoomFeeds): void {
@@ -75,12 +77,12 @@ export function useHeadElection(feeds: LoomFeeds): void {
     const out = new Map<string, HeadInput>()
     if (machineId === null) return out
     for (const { loom, config } of mine) {
-      if (loom.network !== 'lan' || !feeds.held.looms.has(loom.id)) continue
+      if (!isSplit(loom) || !feeds.held.looms.has(loom.id)) continue
       const head = feeds.head[loom.id]
       const presence = feeds.presence[loom.id]
       if (head === undefined || presence === undefined) continue
       const myState = runtimeStatus?.looms.find((r) => r.loomId === loom.id)?.state ?? null
-      out.set(loom.id, { network: loom.network, machineId, myState, myGivenGB: config?.memoryGB ?? 0, head, presence })
+      out.set(loom.id, { loom, machineId, myState, myGivenGB: config?.memoryGB ?? 0, head, presence })
     }
     return out
   }, [mine, runtimeStatus, feeds.held, feeds.head, feeds.presence, machineId])

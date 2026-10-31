@@ -16,8 +16,12 @@ service cloud.firestore {
     // 600.0, not 600: in rules `int / int` truncates, so `/ 600` would give 11 for a 7 GB model (spec: 12).
     // The value equals the TS `Math.ceil(Math.round(memoryGB * 1000) / 600)`, where `/` is always a float division.
     function ramFloorGB(gb) { return math.ceil(math.round(gb * 1000) / 600.0); }
+    // The loom's layout: lan always splits; a doc from before `layout` reads as copies on internet.
+    function layoutOf(l) { return l.network == 'lan' ? 'split' : l.get('layout', 'copies'); }
+    // Copies: every member holds the whole model, so the memory minimum must cover it. Split (lan, or a split
+    // internet loom): the model is spread over the members, so no floor.
     function holdsModel(l) {
-      return l.network == 'lan' || (l.minimums.gpu == 'vram'
+      return layoutOf(l) == 'split' || (l.minimums.gpu == 'vram'
         ? l.minimums.vramGB >= catalogueMemoryGB()[l.modelId]
         : l.minimums.ramGB >= ramFloorGB(catalogueMemoryGB()[l.modelId]));
     }
@@ -35,9 +39,14 @@ service cloud.firestore {
             ? (m.downMbps == null && m.upMbps == null && m.latencyMs == null)
             : (posOrNull(m.downMbps) && posOrNull(m.upMbps) && posOrNull(m.latencyMs)));
     }
+    // `layout` is optional here so docs from before it stay updatable; create requires it.
     function validLoom(l) {
-      return exactKeys(l, ['name', 'description', 'modelId', 'network', 'visibility', 'cap', 'memberCount',
-                           'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt'])
+      return l.keys().hasAll(['name', 'description', 'modelId', 'network', 'visibility', 'cap', 'memberCount',
+                              'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt'])
+        && l.keys().hasOnly(['name', 'description', 'modelId', 'network', 'visibility', 'cap', 'memberCount',
+                             'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt', 'layout'])
+        && (!('layout' in l) || l.layout in ['copies', 'split'])
+        && (l.network != 'lan' || l.get('layout', 'split') == 'split')   // not layoutOf(l): that always says split on lan
         && l.name is string && l.name.size() >= 3 && l.name.size() <= 40
         && l.description is string && l.description.size() <= 80
         && l.modelId is string
@@ -112,20 +121,22 @@ service cloud.firestore {
       }
     }
     // 2, 3, 4. The catalogue is checked on create only, so looms keep working if a model later leaves it.
+    // `layout` is set on create and never changes; a doc without it (from before it) never gains one.
     match /looms/{loomId} {
       allow get: if signedIn();
       allow list: if signedIn() && resource.data.visibility == 'public'
         && resource.data.status == 'open' && resource.data.network == 'internet';
       allow create: if signedIn()
         && loomId.matches('^LM-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$')
-        && validLoom(request.resource.data) && request.resource.data.modelId in catalogueMemoryGB()
+        && validLoom(request.resource.data) && 'layout' in request.resource.data
+        && request.resource.data.modelId in catalogueMemoryGB()
         && request.resource.data.ownerUid == me() && request.resource.data.memberCount == 1
         && request.resource.data.status == 'open'
         && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
         && holdsModel(request.resource.data)
         && getAfter(memberAt(loomId, me())).data.role == 'owner';
       allow update: if signedIn() && validLoom(request.resource.data)
-        && !changed().hasAny(['modelId', 'network', 'createdAt'])
+        && !changed().hasAny(['modelId', 'network', 'layout', 'createdAt'])
         && request.resource.data.cap >= request.resource.data.memberCount
         && (request.resource.data.status == resource.data.status
             || (resource.data.status == 'open' && request.resource.data.status == 'closed'))

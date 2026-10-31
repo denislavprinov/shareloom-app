@@ -23,6 +23,12 @@ it.each<[string, Partial<PresenceInput>, boolean]>([
   ['load inside the same tenth', { load: 0.27 }, false],
 ])('presenceChanged: %s', (_, o, out) => expect(presenceChanged(base, { ...base, ...o })).toBe(out))
 
+it('presenceChanged sees a standby flip', () => {
+  expect(presenceChanged(base, { ...base, standby: true })).toBe(true)
+  expect(presenceChanged({ ...base, standby: true }, base)).toBe(true)
+  expect(presenceChanged({ ...base, standby: true }, { ...base, standby: true })).toBe(false)
+})
+
 /** An IO that records calls; `connect` drives `onConnected` the way `.info/connected` does. */
 function fakeIO() {
   const listeners = new Set<(connected: boolean) => void>()

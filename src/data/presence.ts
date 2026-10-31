@@ -27,6 +27,7 @@ export function presenceChanged(prev: PresenceInput, next: PresenceInput): boole
     || !sameLayers(prev.layers, next.layers)
     || prev.nodeAddr !== next.nodeAddr
     || roundLoad(prev.load) !== roundLoad(next.load)
+    || prev.standby !== next.standby
 }
 
 export type PresenceDecision = { kind: 'now' } | { kind: 'later'; at: number } | { kind: 'skip' }
@@ -171,7 +172,7 @@ export function createPresenceWriter(
   const writer = createPresenceWriterWith({
     write: (p) => set(node, {
       uid, state: p.state, load: p.load, givenMemoryGB: p.givenMemoryGB, layers: p.layers, nodeAddr: p.nodeAddr,
-      lastSeen: serverTimestamp(),
+      standby: p.standby === true ? true : null, lastSeen: serverTimestamp(),
     }),
     armDisconnect: () => onDisconnect(node).remove(),
     remove: () => remove(node),
@@ -191,10 +192,11 @@ export function createPresenceWriter(
 
 type PresenceNode = Omit<Presence, 'layers' | 'nodeAddr'> & { layers?: [number, number]; nodeAddr?: string }
 
-/** RTDB drops null, so a missing `layers` or `nodeAddr` reads as null. */
+/** RTDB drops null, so a missing `layers` or `nodeAddr` reads as null; `standby` is present only when true. */
 const toPresence = (v: PresenceNode): Presence => ({
   uid: v.uid, state: v.state, load: v.load, givenMemoryGB: v.givenMemoryGB,
   layers: v.layers ? [v.layers[0], v.layers[1]] : null, nodeAddr: v.nodeAddr ?? null, lastSeen: v.lastSeen,
+  ...(v.standby === true ? { standby: true } : {}),
 })
 
 export function subscribePresence(

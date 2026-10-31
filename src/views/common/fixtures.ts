@@ -1,4 +1,4 @@
-// Test data for the views: three machines (the join check's), two models, four looms, members and
+// Test data for the views: three machines (the join check's), two models, five looms, members and
 // requests. Node-safe (the flow test runs in `node`): no React, Testing Library or IPC mock imports.
 // Every snapshot passes firestore.rules; names and numbers are illustrative.
 import { Timestamp } from 'firebase/firestore'
@@ -57,26 +57,34 @@ const loom = (l: Omit<Loom, 'status' | 'createdAt' | 'updatedAt'>): Loom => ({ .
 
 export const internetPublic: Loom = loom({
   id: 'LM-T4GN-8RVA', name: 'Translators’ Guild', description: 'First drafts and terminology checks.',
-  modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'public', cap: 12, memberCount: 2,
+  modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies', visibility: 'public', cap: 12, memberCount: 2,
   minimums: internetMinimums, ownerUid: 'u-sofia', ownerName: 'Sofia Marchetti',
 })
 
 export const lanPublic: Loom = loom({
   id: 'LM-F3BA-6PKW', name: 'Kreuzberg Flatshare', description: 'A home server for the flat.',
-  modelId: 'qwen3-32b-q8', network: 'lan', visibility: 'public', cap: 6, memberCount: 3,
+  modelId: 'qwen3-32b-q8', network: 'lan', layout: 'split', visibility: 'public', cap: 6, memberCount: 3,
   minimums: lanMinimums, ownerUid: 'u-lena', ownerName: 'Lena Vogel',
 })
 
+/**
+ * `internetPublic` split: a model bigger than most members. `gpt-oss-20b-mxfp4` isn't in `models`; take it from
+ * `modelById(splitPublic.modelId)`.
+ */
+export const splitPublic: Loom = {
+  ...internetPublic, id: 'LM-S9PK-1TQ2', name: 'Night Owls Inference', modelId: 'gpt-oss-20b-mxfp4', layout: 'split',
+}
+
 export const privateLoom: Loom = loom({
   id: 'LM-R8WD-5KTP', name: 'Saturday Robotics Club', description: 'Build logs, parts lists, Arduino help.',
-  modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'private', cap: 8, memberCount: 4,
+  modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies', visibility: 'private', cap: 8, memberCount: 4,
   minimums: { ...internetMinimums, cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, downMbps: 50, upMbps: 10, latencyMs: 150 },
   ownerUid: 'u-tobias', ownerName: 'Tobias Klein',
 })
 
 export const fullLoom: Loom = loom({
   id: 'LM-Q3NE-6TXN', name: 'Indie Game Writers', description: 'Dialogue, quests and lore checks.',
-  modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'public', cap: 4, memberCount: 4,
+  modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies', visibility: 'public', cap: 4, memberCount: 4,
   minimums: { ...internetMinimums, ramGB: 16 }, ownerUid: 'u-elena', ownerName: 'Elena Petrova',
 })
 
@@ -111,7 +119,8 @@ export const requests: JoinRequest[] = [
     displayName: 'Clara Neumann', nodeId: 'c4a8e2f60b1d3c5e7a9b0d2f4e6a8c0b1d3e5f7a9c0e2b4d6f8a0c1e3b5d7f9a',
     machine: clara,
     checks: evaluateChecks({
-      network: 'internet', minimums: internetMinimums, model: models[0], machine: clara, modelOnDiskGB: 0, sameNetwork: null,
+      network: 'internet', layout: 'copies', minimums: internetMinimums, model: models[0], machine: clara, modelOnDiskGB: 0,
+      sameNetwork: null,
     }).checks,
     allPass: true, createdAt: at, decidedAt: null,
   },

@@ -5,7 +5,7 @@ import { Announcer } from './announce'
 import { CopyButton } from './CopyButton'
 import { internetPublic, lanPublic } from './fixtures'
 import { Hint, HintLayer } from './Hint'
-import { ReqList } from './parts'
+import { netLabel, ReqList } from './parts'
 
 afterEach(() => vi.useRealTimers())
 
@@ -42,6 +42,14 @@ it('CopyButton writes to the clipboard and shows Copied', async () => {
   expect(container.querySelector('#announcer')).toHaveTextContent('Copied')
   act(() => vi.advanceTimersByTime(1500))
   expect(screen.getByRole('button', { name: 'Copy loom ID' })).toBeInTheDocument()
+})
+
+it('NetChip and NetTag say Internet · Split only for split internet looms', () => {
+  expect(netLabel({ network: 'internet', layout: 'copies' }, false)).toBe('Internet')
+  expect(netLabel({ network: 'internet', layout: 'split' }, false)).toBe('Internet · Split')
+  expect(netLabel({ network: 'lan', layout: 'split' }, false)).toBe('Local')
+  expect(netLabel({ network: 'lan', layout: 'split' }, true)).toBe('Local network')
+  expect(netLabel({ network: 'internet', layout: 'split' }, true)).toBe('Internet · Split')
 })
 
 it('ReqList marks short groups with is-short and hides Net on lan', () => {

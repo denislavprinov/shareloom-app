@@ -248,6 +248,20 @@ impl Default for BackoffPolicy {
     }
 }
 
+impl BackoffPolicy {
+    /// A split internet loom's processes: a relay reconnect or a worker's path change closes the
+    /// head's RPC socket and `llama-server` exits with it, and each reload takes minutes over the
+    /// internet, so 8 exits within 20 min give up.
+    pub fn internet() -> Self {
+        Self {
+            base: Duration::from_secs(2),
+            max: Duration::from_secs(60),
+            give_up_after: 8,
+            window: Duration::from_secs(20 * 60),
+        }
+    }
+}
+
 /// The wait before restart `attempt` (1-based): `base`, doubled per attempt, at most `max`.
 pub fn backoff(p: &BackoffPolicy, attempt: u32) -> Duration {
     let doublings = attempt.saturating_sub(1).min(31);

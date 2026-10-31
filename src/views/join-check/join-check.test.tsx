@@ -10,7 +10,7 @@ import type { LanBeacon, ProbeResult, SpeedResult } from '../../ipc/commands'
 import { clearMocks, mockCommands, sampleIdentity, sampleProbe, sampleSpeed } from '../../ipc/mocks'
 import { useSession } from '../../shell/session'
 import { announce } from '../common/announce'
-import { apple36, cpu16, fullLoom, internetPublic, lanPublic, models, requests } from '../common/fixtures'
+import { apple36, cpu16, fullLoom, internetPublic, lanPublic, models, nvidia, requests, splitPublic } from '../common/fixtures'
 import type { LoomsState } from '../common/LoomsContext'
 import type { MachineState } from '../common/MachineContext'
 import { renderView, stubMatchMedia } from '../common/test-utils'
@@ -26,6 +26,7 @@ vi.mock('../../data/requests', async (importOriginal) => ({
 
 const UID = 'u-mira'
 const INTERNET_ROWS = ['CPU', 'GPU', 'RAM', 'Holds whole model', 'Operating system', 'Disk', 'Download', 'Upload', 'Latency']
+const SPLIT_ROWS = ['CPU', 'GPU', 'RAM', 'Operating system', 'Disk', 'Download', 'Upload', 'Latency']
 
 /** Pushes a new value through the latest subscribeLoom / subscribeMyRequest callback. */
 let pushRequest: (r: JoinRequest | null) => void = () => {}
@@ -151,7 +152,7 @@ it('internet: all pass → Request to join sends the snapshot and checks once on
   expect(screen.getByText('Downloads about 5 GB once approved.')).toBeInTheDocument()
   expect(screen.getByText('Mira’s MacBook Pro', { selector: '#check-who' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'About the download' })).toHaveAccessibleDescription(
-    `A full copy of ${models[0].name}. Every member holds the whole model.`,
+    `A full copy of ${models[0].name}. Every member downloads the whole model.`,
   )
 
   const button = screen.getByRole('button', { name: 'Request to join' })
@@ -233,6 +234,23 @@ it('lan has no speed rows and no speed test call', async () => {
   expect(runSpeedTest).not.toHaveBeenCalled()
   expect(calls.some((c) => c.cmd === 'speed_test')).toBe(false)
   expect(screen.getByText(`about ${models[1].sizeGB} GB`)).toBeInTheDocument()   // the whole model on lan too
+})
+
+it('split internet: no Holds whole model row, the speed test runs, no LAN scan', async () => {
+  const runSpeedTest = vi.fn(async () => speedOf(nvidia))
+  setup({ loom: splitPublic, machine: { reprobe: vi.fn(async () => probeOf(nvidia)), runSpeedTest } })
+  expect(await heading('All 8 checks passed')).toBeInTheDocument()
+  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual(SPLIT_ROWS)
+  expect(runSpeedTest).toHaveBeenCalledTimes(1)
+  expect(calls.some((c) => c.cmd === 'lan_scan')).toBe(false)
+})
+
+it('the join header tags a split loom Internet · Split', async () => {
+  setup({ loom: splitPublic })
+  const summary = document.querySelector('.summary-row') as HTMLElement
+  expect(within(summary).getByText('Internet · Split')).toBeInTheDocument()
+  expect(within(summary).queryByText('Internet')).not.toBeInTheDocument()
+  await flush()
 })
 
 it('fails list "Short on 2 of 9" and links to qualifying looms', async () => {

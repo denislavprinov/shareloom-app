@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import type { CatalogueModel } from '../../catalogue/catalogue'
 import type { CardState, ReqGroup } from '../../checks/evaluate'
 import { Icon } from '../../components/Icon'
+import { isSplit } from '../../data/layout'
 import type { LoomDoc, Minimums, NetworkMode, OsFamily } from '../../data/types'
 import { gbText, osName } from './format'
 import type { StatusView } from './status'
@@ -16,13 +17,21 @@ export function ModelChip({ model }: { model: Pick<CatalogueModel, 'id' | 'name'
   )
 }
 
-export function NetChip({ network }: { network: NetworkMode }) {
-  return <span className="net-chip">{network === 'internet' ? 'Internet' : 'Local'}</span>
+type NetLoom = Pick<LoomDoc, 'network' | 'layout'>
+
+/** A loom's network as the chip (short) or the tag (long) says it; a split internet loom says so in both. */
+// oxlint-disable-next-line react/only-export-components
+export function netLabel(loom: NetLoom, long: boolean): string {
+  if (loom.network === 'lan') return long ? 'Local network' : 'Local'
+  return isSplit(loom) ? 'Internet · Split' : 'Internet'
 }
 
-export function NetTag({ network }: { network: NetworkMode }) {
-  const internet = network === 'internet'
-  return <span className="tag"><Icon name={internet ? 'cloud' : 'lan'} size={13} />{internet ? 'Internet' : 'Local network'}</span>
+export function NetChip({ loom }: { loom: NetLoom }) {
+  return <span className="net-chip">{netLabel(loom, false)}</span>
+}
+
+export function NetTag({ loom }: { loom: NetLoom }) {
+  return <span className="tag"><Icon name={loom.network === 'internet' ? 'cloud' : 'lan'} size={13} />{netLabel(loom, true)}</span>
 }
 
 export function VisTag({ visibility }: { visibility: LoomDoc['visibility'] }) {
