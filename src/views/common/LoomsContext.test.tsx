@@ -205,23 +205,23 @@ it('is not ready before the first membership snapshot', () => {
 })
 
 it('tracks download progress and reloads disk usage when a model completes', async () => {
-  let disk: ModelFile[] = [{ modelId: 'placeholder-small', bytes: 200, complete: false }]
+  let disk: ModelFile[] = [{ modelId: 'qwen3-8b-q4km', bytes: 200, complete: false }]
   const { calls } = mockCommands({ model_disk_usage: () => disk })
   render(tree())
   await waitFor(() => expect(looms.diskUsage).toEqual(disk))
   expect(count(calls, 'model_disk_usage')).toBe(1)
 
-  await act(() => emitMockEvent('model://progress', { modelId: 'placeholder-small', bytes: 400, total: 1000 }))
-  expect(looms.progress).toEqual({ 'placeholder-small': { bytes: 400, total: 1000 } })
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 400, total: 1000 }))
+  expect(looms.progress).toEqual({ 'qwen3-8b-q4km': { bytes: 400, total: 1000 } })
   expect(count(calls, 'model_disk_usage')).toBe(1)
 
-  disk = [{ modelId: 'placeholder-small', bytes: 1000, complete: true }]
-  await act(() => emitMockEvent('model://progress', { modelId: 'placeholder-small', bytes: 1000, total: 1000 }))
+  disk = [{ modelId: 'qwen3-8b-q4km', bytes: 1000, complete: true }]
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 1000, total: 1000 }))
   await waitFor(() => expect(looms.diskUsage).toEqual(disk))
   expect(count(calls, 'model_disk_usage')).toBe(2)
 
   // A repeat of the finished event reloads nothing.
-  await act(() => emitMockEvent('model://progress', { modelId: 'placeholder-small', bytes: 1000, total: 1000 }))
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 1000, total: 1000 }))
   expect(count(calls, 'model_disk_usage')).toBe(2)
 })
 

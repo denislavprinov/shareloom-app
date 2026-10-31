@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
-  endpointInfo, googleSignIn, isIpcError, lanAnnounce, lanScan, machineIdentity, machineProbe, modelDiskUsage,
+  endpointInfo, googleSignIn, isIpcError, lanAnnounce, lanScan, machineIdentity, machineProbe, modelDelete, modelDiskUsage,
   onModelProgress, onRuntimeStatus, runtimeStatus, runtimeSync, speedTest, toIpcError,
 } from './commands'
 import { clearMocks, emitMockEvent, mockCommands, sampleEndpoint, sampleIdentity, sampleProbe, sampleSpeed } from './mocks'
@@ -17,6 +17,7 @@ it.each([
   [() => runtimeStatus(), 'runtime_status', {}],
   [() => endpointInfo(), 'endpoint_info', {}],
   [() => modelDiskUsage(), 'model_disk_usage', {}],
+  [() => modelDelete('qwen3-8b-q4km'), 'model_delete', { modelId: 'qwen3-8b-q4km' }],
 ])('%#: calls %s with camelCase args', async (call, cmd, args) => {
   const { calls } = mockCommands()
   await call()
@@ -49,7 +50,7 @@ it('wrappers reject with an IpcError when the core rejects with a string', async
 it('an unknown command rejects', async () => {
   mockCommands()
   const { invoke } = await import('@tauri-apps/api/core')
-  await expect(invoke('model_delete', { modelId: 'm' })).rejects.toThrow('model_delete')
+  await expect(invoke('not_a_command', { x: 'm' })).rejects.toThrow('not_a_command')
 })
 it('mock defaults return the samples', async () => {
   mockCommands()

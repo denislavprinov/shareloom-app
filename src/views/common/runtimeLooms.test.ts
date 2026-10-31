@@ -58,8 +58,8 @@ describe('buildRuntimeLooms', () => {
       ],
     })
     expect(looms.map((l) => [l.loomId, l.network, l.modelId, l.config])).toEqual([
-      [internetPublic.id, 'internet', 'placeholder-small', config],
-      [lanPublic.id, 'lan', 'placeholder-large', { ...config, paused: true }],
+      [internetPublic.id, 'internet', 'qwen3-8b-q4km', config],
+      [lanPublic.id, 'lan', 'qwen3-32b-q8', { ...config, paused: true }],
     ])
   })
 

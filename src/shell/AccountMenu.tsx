@@ -2,7 +2,16 @@ import { signOut } from 'firebase/auth'
 import { useEffect, useId, useRef, useState } from 'react'
 import { initialsOf } from '../auth/displayName'
 import { auth } from '../lib/firebase'
+import { stopRuntime } from '../views/common/background'
 import { useSession } from './session'
+
+/** Signs out, then stops what the core runs for this account (the next sign-in pushes its own looms). */
+function signOutHere(): void {
+  signOut(auth).then(
+    () => stopRuntime().catch((e: unknown) => console.warn('Stopping the runtime failed', e)),
+    (e: unknown) => console.warn('Signing out failed', e),
+  )
+}
 
 /**
  * The account chip and its menu: a disclosure, not an ARIA menu. Escape or a click outside closes it
@@ -52,7 +61,7 @@ export function AccountMenu() {
         </span>
       </button>
       <div className="account-menu glass" id={panelId} hidden={!open}>
-        <button type="button" onClick={() => signOut(auth).catch((e) => console.warn('Signing out failed', e))}>
+        <button type="button" onClick={signOutHere}>
           Sign out
         </button>
       </div>

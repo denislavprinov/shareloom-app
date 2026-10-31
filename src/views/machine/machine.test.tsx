@@ -267,11 +267,11 @@ it('slider disabled with the warning when the machine is below the loom', () => 
   })
   const big = card('Big Model Club')
   expect(within(big).getByRole('slider', { name: 'Memory to give' })).toBeDisabled()
-  expect(within(big).getByText('This machine can’t give the 30 GB this loom needs.')).toHaveClass('hint', 'is-warn')
+  expect(within(big).getByText('This machine can’t give the 38 GB this loom needs.')).toHaveClass('hint', 'is-warn')
 
   const internet = card('Translators’ Guild')
   expect(within(internet).getByRole('slider', { name: 'Memory to give' })).toBeEnabled()
-  expect(within(internet).getByText('Full copy needs 9 GB')).toHaveClass('hint')
+  expect(within(internet).getByText('Full copy needs 7.3 GB')).toHaveClass('hint')
   expect(within(internet).getByText('Full copy')).toBeInTheDocument()
   expect(within(internet).getByText(SMALL.name)).toBeInTheDocument()
   expect(within(internet).getByText('Internet', { selector: '.net-chip' })).toBeInTheDocument()
@@ -332,26 +332,44 @@ it('disk table counts a shared model once and shows download progress', () => {
   renderView(<MachineView />, {
     looms: {
       mine,
-      diskUsage: [{ modelId: SMALL.id, bytes: Math.round(5.4 * GIB), complete: true }],
-      progress: { [LARGE.id]: { bytes: 12 * GIB, total: 24 * GIB } },
+      diskUsage: [{ modelId: SMALL.id, bytes: 5 * GIB, complete: true }],
+      progress: { [LARGE.id]: { bytes: Math.round(17.4 * GIB), total: Math.round(34.8 * GIB) } },
     },
   })
   const table = screen.getByRole('table')
   expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Loom', 'Model', 'On disk'])
   expect([...rowOf('Translators’ Guild').cells].map((c) => c.textContent)).toEqual([
-    'Translators’ Guild', `${SMALL.name}, full copy`, '5.4 GB',
+    'Translators’ Guild', `${SMALL.name}, full copy`, '5 GB',
   ])
-  expect(rowOf('Saturday Robotics Club').cells[2]).toHaveTextContent('5.4 GB')
+  expect(rowOf('Saturday Robotics Club').cells[2]).toHaveTextContent('5 GB')
   expect([...rowOf('Kreuzberg Flatshare').cells].map((c) => c.textContent)).toEqual([
-    'Kreuzberg Flatshare', `${LARGE.name}, full copy`, '12 of 24 GB',
+    'Kreuzberg Flatshare', `${LARGE.name}, full copy`, '17.4 of 34.8 GB',
   ])
   const total = table.querySelector('tfoot tr') as HTMLTableRowElement
-  expect([...total.cells].map((c) => c.textContent)).toEqual(['Total', '412 GB free', '17.4 GB'])
+  expect([...total.cells].map((c) => c.textContent)).toEqual(['Total', '412 GB free', '22.4 GB'])
   cleanup()
 
   // Nothing on disk yet; a finished download reads from disk usage.
-  renderView(<MachineView />, { looms: { mine, progress: { [LARGE.id]: { bytes: 24 * GIB, total: 24 * GIB } } } })
+  renderView(<MachineView />, { looms: { mine, progress: { [LARGE.id]: { bytes: Math.round(34.8 * GIB), total: Math.round(34.8 * GIB) } } } })
   expect(rowOf('Translators’ Guild').cells[2]).toHaveTextContent('0 GB')
   expect(rowOf('Kreuzberg Flatshare').cells[2]).toHaveTextContent('0 GB')
   expect(screen.getByRole('table').querySelector('tfoot tr')?.lastElementChild).toHaveTextContent('0 GB')
+})
+
+it('shows GPU engine progress while the CUDA pack downloads', () => {
+  const mine = [my(internetPublic)]
+  const diskUsage = [{ modelId: SMALL.id, bytes: 5 * GIB, complete: true }]
+  const cuda = (gb: number) => ({ 'engine:cuda': { bytes: Math.round(gb * GIB), total: Math.round(1.5 * GIB) } })
+  renderView(<MachineView />, { machine: { probe: probeOf(nvidia), snapshot: nvidia }, looms: { mine, diskUsage, progress: cuda(0.6) } })
+  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['Translators’ Guild', 'GPU engine'])
+  expect([...rowOf('GPU engine').cells].map((c) => c.textContent)).toEqual(['GPU engine', '0.6 of 1.5 GB'])
+  // The engine isn't a model file: the total leaves it out.
+  const total = screen.getByRole('table').querySelector('tfoot tr') as HTMLTableRowElement
+  expect(total.lastElementChild).toHaveTextContent(/^5 GB$/)
+  cleanup()
+
+  // Downloaded: the row goes.
+  renderView(<MachineView />, { machine: { probe: probeOf(nvidia), snapshot: nvidia }, looms: { mine, diskUsage, progress: cuda(1.5) } })
+  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['Translators’ Guild'])
+  expect(screen.queryByText('GPU engine')).not.toBeInTheDocument()
 })

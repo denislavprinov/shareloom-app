@@ -143,14 +143,14 @@ it('rejects an extra field', async () => {
   await assertFails(createBatch('alice', { featured: true }))
 })
 
-it('internet floor: RAM 15 GB passes for memoryGB 9, 14 fails', async () => {
-  await assertSucceeds(createBatch('alice', { minimums: fx.minimums({ gpu: 'any', ramGB: 15 }) }, {}, 'LM-RAM1-0015'))
-  await assertFails(createBatch('alice', { minimums: fx.minimums({ gpu: 'any', ramGB: 14 }) }, {}, 'LM-RAM1-0014'))
+it('internet floor: RAM 13 GB passes for memoryGB 7.3, 12 fails', async () => {
+  await assertSucceeds(createBatch('alice', { minimums: fx.minimums({ gpu: 'any', ramGB: 13 }) }, {}, 'LM-RAM1-0013'))
+  await assertFails(createBatch('alice', { minimums: fx.minimums({ gpu: 'any', ramGB: 12 }) }, {}, 'LM-RAM1-0012'))
 })
 
 it('internet floor: a VRAM minimum counts in full', async () => {
-  await assertSucceeds(createBatch('alice', { minimums: fx.minimums({ gpu: 'vram', vramGB: 9, ramGB: 8 }) }, {}, 'LM-VRAM-0009'))
-  await assertFails(createBatch('alice', { minimums: fx.minimums({ gpu: 'vram', vramGB: 8, ramGB: 64 }) }, {}, 'LM-VRAM-0008'))
+  await assertSucceeds(createBatch('alice', { minimums: fx.minimums({ gpu: 'vram', vramGB: 8, ramGB: 8 }) }, {}, 'LM-VRAM-0008'))
+  await assertFails(createBatch('alice', { minimums: fx.minimums({ gpu: 'vram', vramGB: 7, ramGB: 64 }) }, {}, 'LM-VRAM-0007'))
 })
 
 describe('with a 7 GB probe model in the catalogue', () => {
@@ -158,7 +158,7 @@ describe('with a 7 GB probe model in the catalogue', () => {
   const load = (text: string) => initializeTestEnvironment({ projectId: PROJECT_ID, firestore: { rules: text } })
 
   beforeAll(async () => {
-    const probe = rules.replace("{'placeholder-small'", "{'probe-7': 7, 'placeholder-small'")
+    const probe = rules.replace("{'qwen3-8b-q4km'", "{'probe-7': 7, 'qwen3-8b-q4km'")
     expect(probe).not.toBe(rules)
     await (await load(probe)).cleanup()
   })
@@ -174,7 +174,7 @@ describe('with a 7 GB probe model in the catalogue', () => {
 })
 
 it('LAN-mode memory floor not applied', async () => {
-  await assertSucceeds(createBatch('alice', { network: 'lan', modelId: 'placeholder-large',
+  await assertSucceeds(createBatch('alice', { network: 'lan', modelId: 'qwen3-32b-q8',
     minimums: fx.minimums({ ramGB: 4, ...lanSpeeds }) }))
 })
 
@@ -207,7 +207,7 @@ describe('an existing loom', () => {
   })
 
   it('modelId, network, createdAt never change', async () => {
-    await assertFails(settings('alice', { modelId: 'placeholder-large' }))
+    await assertFails(settings('alice', { modelId: 'qwen3-32b-q8' }))
     await assertFails(settings('alice', { network: 'lan', minimums: fx.minimums(lanSpeeds) }))
     await assertFails(settings('alice', { createdAt: serverTimestamp() }))
   })

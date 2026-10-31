@@ -12,6 +12,7 @@ import { threadVar } from '../common/threads'
 import { ConfigCard } from './ConfigCard'
 
 const GIB = 2 ** 30   // model files on disk are counted in GiB, like the probe's freeDiskGB
+const CUDA_PACK = 'engine:cuda'   // the on-demand CUDA engine's download, reported like a model's
 
 function Spec({ probe }: { probe: ProbeResult }) {
   const gpu = probe.vramGB !== null
@@ -120,14 +121,20 @@ function Memory({ usableGB, mine }: { usableGB: number; mine: MyLoom[] }) {
   )
 }
 
+type Progress = LoomsState['progress'][string]
+
+/** A running download's "x of y GB", `size` defaulting to its total; null when none runs. */
+function downloading(p: Progress | undefined, sizeGB?: number): { gb: number; text: string } | null {
+  if (!p || p.total <= 0 || p.bytes >= p.total) return null
+  const size = sizeGB ?? p.total / GIB
+  const done = (size * p.bytes) / p.total
+  return { gb: done, text: `${gbText(done)} of ${gbText(size)} GB` }
+}
+
 /** A model's bytes on this machine, in GB: its download while one runs, else its file. */
 function onDisk(modelId: string, sizeGB: number | undefined, looms: Pick<LoomsState, 'progress' | 'diskUsage'>): { gb: number; text: string } {
-  const p = looms.progress[modelId]
-  if (p && p.total > 0 && p.bytes < p.total) {
-    const size = sizeGB ?? p.total / GIB
-    const done = (size * p.bytes) / p.total
-    return { gb: done, text: `${gbText(done)} of ${gbText(size)} GB` }
-  }
+  const running = downloading(looms.progress[modelId], sizeGB)
+  if (running) return running
   const gb = (looms.diskUsage.find((f) => f.modelId === modelId)?.bytes ?? 0) / GIB
   return { gb, text: `${gbText(gb)} GB` }
 }
@@ -137,6 +144,8 @@ function Disk({ freeDiskGB, looms }: { freeDiskGB: number; looms: LoomsState }) 
   // A model several looms use is one file.
   const byModel = new Map(rows.map((r) => [r.loom.modelId, r.disk.gb]))
   const total = [...byModel.values()].reduce((n, gb) => n + gb, 0)
+  // Not a model: shown while it downloads, left out of the total.
+  const engine = downloading(looms.progress[CUDA_PACK])
   return (
     <section className="section">
       <div className="section-head"><h2>Model files on disk</h2></div>
@@ -153,6 +162,12 @@ function Disk({ freeDiskGB, looms }: { freeDiskGB: number; looms: LoomsState }) 
                 <td className="size num">{disk.text}</td>
               </tr>
             ))}
+            {engine && (
+              <tr>
+                <th scope="row" colSpan={2}>GPU engine</th>
+                <td className="size num">{engine.text}</td>
+              </tr>
+            )}
           </tbody>
           <tfoot>
             <tr>

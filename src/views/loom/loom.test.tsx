@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { act, cleanup, screen, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
 import { subscribeLoom } from '../../data/looms'
@@ -108,6 +108,55 @@ function setup(o: {
   return { ...result, update: (mine: MyLoom[], ready = true) => result.rerender(ui(mine, ready)) }
 }
 
+/** A streaming chat answer the test feeds by hand; `cancelled` turns true when the reader cancels it. */
+function chatStream() {
+  let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined
+  const state = { cancelled: false }
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      ctrl = c
+    },
+    cancel() {
+      state.cancelled = true
+    },
+  })
+  const enc = new TextEncoder()
+  return {
+    state,
+    response: () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    push: (s: string) => act(async () => {
+      ctrl?.enqueue(enc.encode(s))
+    }),
+    // After `[DONE]` the reader has already cancelled the body.
+    close: () => act(async () => {
+      if (!state.cancelled) ctrl?.close()
+    }),
+  }
+}
+const sseDelta = (content: string) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`
+const sseThought = (text: string) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: text } }] })}\n\n`
+const SSE_DONE = 'data: [DONE]\n\n'
+const errorAnswer = (status: number, code: string) => () =>
+  new Response(JSON.stringify({ error: { message: 'From the endpoint', type: 'server_error', code } }), {
+    status, headers: { 'Content-Type': 'application/json' },
+  })
+
+/** Stubs `fetch` with one answer per call, in order. */
+function stubFetch(...answers: (() => Response)[]) {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => {
+    const next = answers.shift()
+    if (!next) throw new Error('No answer left')
+    return next()
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+const othersServe = { 'm-nvidia': presence(OWNER, 'serving') }
+const chatInput = () => screen.getByRole('textbox', { name: `Message ${SMALL}` })
+const chatLog = () => screen.getByRole('region', { name: `Try ${SMALL}` }).querySelector('.chat__log') as HTMLElement
+const chatItems = () => within(chatLog()).queryAllByRole('listitem').map((li) => li.textContent)
+
 const tabs = () => screen.getByRole('group', { name: 'Loom sections' })
 const tabNames = () => within(tabs()).getAllByRole('button').map((b) => b.textContent)
 const rowOf = (name: RegExp) => screen.getByRole('rowheader', { name }).closest('tr') as HTMLTableRowElement
@@ -121,6 +170,7 @@ afterEach(() => {
   cleanup()
   clearMocks()
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
 })
 
 it('redirects non-members to the join check once ready, not before', () => {
@@ -159,7 +209,7 @@ it('header shows the ID with Copy and owner eyebrow', () => {
   expect(screen.getByRole('heading', { level: 1, name: internetPublic.name })).toHaveAttribute('tabindex', '-1')
   const head = container.querySelector('.loom-head') as HTMLElement
   expect(within(head).getByText(SMALL)).toBeInTheDocument()
-  expect(within(head).getByText('placeholder · 5.4 GB')).toBeInTheDocument()
+  expect(within(head).getByText('Qwen3 · 5 GB')).toBeInTheDocument()
   expect(within(head).getByText('Internet')).toBeInTheDocument()
   expect(within(head).getByText('Public')).toBeInTheDocument()
   expect(within(head).queryByText('Closed')).not.toBeInTheDocument()
@@ -215,24 +265,24 @@ it('lan overview draws the split from presence with You and hatching', async () 
   expect(screen.getByRole('button', { name: 'About the model split' }))
     .toHaveAccessibleDescription('Each machine holds a range of layers. Hatched: not serving yet.')
   expect(stat('Requests today')).toBe('0')
-  expect(stat('Model')).toBe('24 GB')
+  expect(stat('Model')).toBe('34.8 GB')
   expect(screen.queryByText('Per machine')).not.toBeInTheDocument()
 
-  // Layer holders first, by their first layer; 24 GB over 64 layers.
+  // Layer holders first, by their first layer; 34.8 GB over 64 layers.
   expect(screen.getByRole('columnheader', { name: 'Layers' })).toBeInTheDocument()
   const rows = screen.getAllByRole('rowheader').map((th) => th.textContent)
   expect(rows).toEqual(['Lena VogelOwner', 'Mira LindqvistYou', 'Jonas Berg'])
-  expect(rowOf(/^Lena Vogel/).cells[3]).toHaveTextContent('0–3915 GB')
+  expect(rowOf(/^Lena Vogel/).cells[3]).toHaveTextContent('0–3921.8 GB')
   expect(rowOf(/^Lena Vogel/).cells[1]).toHaveTextContent(/^$/)
   expect(rowOf(/^Mira Lindqvist/)).toHaveClass('is-you')
-  expect(rowOf(/^Mira Lindqvist/).cells[3]).toHaveTextContent('40–639 GB')
+  expect(rowOf(/^Mira Lindqvist/).cells[3]).toHaveTextContent('40–6313.1 GB')
   expect(rowOf(/^Mira Lindqvist/).cells[4]).toHaveTextContent('Loading')
   expect(within(rowOf(/^Jonas Berg/).cells[3]).getByText('none')).toHaveClass('muted')
   expect(rowOf(/^Jonas Berg/).cells[1]).toHaveTextContent('Hamburg')
   expect(rowOf(/^Jonas Berg/).cells[4]).toHaveTextContent('Offline')
 
   pushPresence({})
-  expect(screen.getByText('Starts at about 30 GB across the loom.')).toBeInTheDocument()
+  expect(screen.getByText('Starts at about 38 GB across the loom.')).toBeInTheDocument()
   expect(screen.getByText('64 layers · 0 machines')).toBeInTheDocument()
 })
 
@@ -249,7 +299,7 @@ it('internet overview shows request shares from usage', () => {
   expect(screen.getByRole('button', { name: 'About the request share' }))
     .toHaveAccessibleDescription('Every machine holds the full model. The loom shares requests between them.')
   expect(stat('Requests today')).toBe('40')
-  expect(stat('Per machine')).toBe('5.4 GB')
+  expect(stat('Per machine')).toBe('5 GB')
 
   expect(screen.getByRole('columnheader', { name: 'Requests' })).toBeInTheDocument()
   expect(rowOf(/^Sofia Marchetti/).cells[3]).toHaveTextContent('Full copy75%')
@@ -384,4 +434,147 @@ it('chat input is disabled until a machine in the loom serves', async () => {
   expect(input).toBeEnabled()
   expect(screen.getByText('0 machines serving')).toBeInTheDocument()
   await screen.findByRole('textbox', { name: 'Endpoint' })
+})
+
+it('chat is enabled when another machine serves even if mine is paused', async () => {
+  setup({
+    tab: 'use', mine: [myLoom(internetPublic, 'member', runtime(ID, 'paused'))],
+    presence: { ...othersServe, [MY_MACHINE]: presence(ME, 'paused') },
+  })
+  expect(chatInput()).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+  expect(screen.getByText('1 machine serving')).toBeInTheDocument()
+  expect(screen.queryByText('Chat starts when this loom serves.')).not.toBeInTheDocument()
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+})
+
+it('sends a message and renders the streamed reply', async () => {
+  const first = chatStream()
+  const second = chatStream()
+  const fetch = stubFetch(first.response, second.response)
+  const { user } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await user.type(chatInput(), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+
+  expect(fetch).toHaveBeenCalledOnce()
+  const [url, init] = fetch.mock.calls[0]
+  expect(url).toBe(`${sampleEndpoint.url}/chat/completions`)
+  expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${sampleEndpoint.apiKey}`)
+  expect(JSON.parse(String(init?.body))).toEqual({ model: ID, messages: [{ role: 'user', content: 'Hello' }], stream: true })
+  expect(chatInput()).toHaveValue('')
+
+  // While the reply streams, Send is Stop; the model's thought shows nothing but an empty reply.
+  expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+  expect(screen.queryByText('No messages yet.')).not.toBeInTheDocument()
+  await first.push(sseThought('The user greets me.'))
+  expect(chatItems()).toEqual(['YouHello', SMALL])
+  const [mine, reply] = within(chatLog()).getAllByRole('listitem')
+  expect(mine).toHaveClass('msg', 'msg--you')
+  expect(reply).toHaveClass('msg', 'msg--model')
+
+  await first.push(sseDelta('Hi'))
+  await first.push(sseDelta(' there.'))
+  await waitFor(() => expect(chatItems()).toEqual(['YouHello', `${SMALL}Hi there.`]))
+  await first.push(SSE_DONE)
+  await first.close()
+  await screen.findByRole('button', { name: 'Send' })
+  expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+
+  // The next message carries the conversation so far.
+  await user.type(chatInput(), 'Count to 3')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).messages).toEqual([
+    { role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi there.' }, { role: 'user', content: 'Count to 3' },
+  ])
+  await second.push(sseDelta('1, 2, 3') + SSE_DONE)
+  await second.close()
+  await screen.findByRole('button', { name: 'Send' })
+  expect(chatItems()).toEqual(['YouHello', `${SMALL}Hi there.`, 'YouCount to 3', `${SMALL}1, 2, 3`])
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('shows the no-machine-serving message', async () => {
+  stubFetch(errorAnswer(503, 'no_machine_serving'), errorAnswer(401, 'invalid_api_key'), () => {
+    throw new TypeError('Failed to fetch')
+  })
+  const { user } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await user.type(chatInput(), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+
+  const msg = await screen.findByText('No machine is serving this model right now.')
+  expect(msg).toHaveClass('hint', 'is-warn')
+  expect(msg).toHaveAttribute('role', 'alert')
+  // The question stays; no empty reply is left behind.
+  expect(chatItems()).toEqual(['YouHello'])
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+
+  await user.type(chatInput(), 'Again')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByText('The API key was rejected.')
+  expect(screen.queryByText('No machine is serving this model right now.')).not.toBeInTheDocument()
+
+  // Anything else, here the endpoint unreachable.
+  await user.type(chatInput(), 'Once more')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByText('Something went wrong. Try again.')
+  expect(screen.getAllByRole('alert')).toHaveLength(1)
+  expect(chatItems()).toEqual(['YouHello', 'YouAgain', 'YouOnce more'])
+})
+
+it('Stop aborts a streaming reply', async () => {
+  const s = chatStream()
+  const fetch = stubFetch(s.response)
+  const { user } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await user.type(chatInput(), 'Write a long story')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  await s.push(sseDelta('Once upon'))
+  await waitFor(() => expect(chatItems()).toEqual(['YouWrite a long story', `${SMALL}Once upon`]))
+
+  // Stop stays usable when the loom stops serving mid-reply.
+  const stop = screen.getByRole('button', { name: 'Stop' })
+  pushPresence({})
+  expect(chatInput()).toBeDisabled()
+  expect(stop).toBeEnabled()
+  pushPresence(othersServe)
+
+  await user.click(stop)
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  await waitFor(() => expect(s.state.cancelled).toBe(true))
+  const send = await screen.findByRole('button', { name: 'Send' })
+  expect(send).toHaveFocus()
+  // The partial reply stays; stopping isn't an error.
+  expect(chatItems()).toEqual(['YouWrite a long story', `${SMALL}Once upon`])
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('does not persist chat history', async () => {
+  const s = chatStream()
+  const fetch = stubFetch(s.response)
+  const first = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await first.user.type(chatInput(), 'Remember me')
+  await first.user.click(screen.getByRole('button', { name: 'Send' }))
+  await s.push(sseDelta('No.') + SSE_DONE)
+  await s.close()
+  await screen.findByRole('button', { name: 'Send' })
+  expect(chatItems()).toEqual(['YouRemember me', `${SMALL}No.`])
+  first.unmount()
+
+  setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  expect(screen.getByText('No messages yet.')).toBeInTheDocument()
+  expect(chatItems()).toEqual([])
+  expect(screen.queryByText('Remember me')).not.toBeInTheDocument()
+
+  // The only request went to the local endpoint; nothing was written anywhere.
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(fetch.mock.calls[0][0]).toBe(`${sampleEndpoint.url}/chat/completions`)
+  expect(removeMember).not.toHaveBeenCalled()
+  expect(leaveLoom).not.toHaveBeenCalled()
+  expect(localStorage.length).toBe(0)
+  expect(sessionStorage.length).toBe(0)
 })

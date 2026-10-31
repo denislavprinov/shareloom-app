@@ -106,7 +106,7 @@ describe('Discover', () => {
     expect(card('Indie Game Writers')).toBeInTheDocument()
 
     await user.clear(search)
-    await user.type(search, 'placeholder small')   // model name: all three match
+    await user.type(search, 'qwen3 8b')   // model name: all three match
     expect(screen.getByText('3 looms')).toBeInTheDocument()
 
     await user.clear(search)

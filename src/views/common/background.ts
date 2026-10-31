@@ -1,5 +1,6 @@
 // Work that runs while signed in, whatever the view: the LAN beacon for the lan looms this machine holds, the full
-// desired runtime state for the core, a default config for each new membership here, and stale member node IDs.
+// desired runtime state for the core, a default config for each new membership here, and stale member node IDs;
+// then the runtime's presence, lan head election, hourly usage and model cleanup (src/runtime/hooks.ts).
 import type { Unsubscribe } from 'firebase/firestore'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { saveConfig } from '../../data/configs'
@@ -7,6 +8,7 @@ import { subscribeMembers, updateMyMember } from '../../data/members'
 import { subscribeHead, subscribePresence } from '../../data/presence'
 import type { Head, Member, NetworkMode, Presence, RuntimeLoom } from '../../data/types'
 import { lanAnnounce, runtimeSync, type AnnouncedLoom } from '../../ipc/commands'
+import { useHeadElection, useModelCleanup, usePresenceSync, useUsageWriter } from '../../runtime/hooks'
 import { useSession } from '../../shell/session'
 import { useLooms } from './LoomsContext'
 import { useMachine } from './MachineContext'
@@ -151,6 +153,20 @@ export function forgetLastRuntimeSync(): void {
   lastPushed = null
 }
 
+// Bumped by `stopRuntime`: a `useRuntimeSync` mounted before it never pushes again.
+let session = 0
+
+/**
+ * On sign-out: the core stops everything it runs for the account that signed out (its llama.cpp processes, the
+ * peers it admits, the looms the local endpoint lists), and a push that account's sync still had pending is dropped.
+ * The next sign-in pushes its whole state again.
+ */
+export function stopRuntime(): Promise<void> {
+  session += 1
+  lastPushed = null
+  return runtimeSync([])
+}
+
 /** `config.updatedAt` turns from the local estimate into the server's time after a save; the core ignores it. */
 const comparable = (looms: RuntimeLoom[]) => JSON.stringify(looms, (key, value: unknown) => (key === 'updatedAt' ? undefined : value))
 
@@ -189,6 +205,7 @@ export function useRuntimeSync({ members, presence, head, held }: LoomFeeds): vo
       : null
   ), [machineId, ready, configsReady, held, mine, members, presence, head])
   const json = useMemo(() => (looms === null ? null : comparable(looms)), [looms])
+  const mountedIn = useRef(session)
   const latest = useRef(looms)
   useEffect(() => {
     latest.current = looms
@@ -200,7 +217,7 @@ export function useRuntimeSync({ members, presence, head, held }: LoomFeeds): vo
     if (json === null) return
     const timer = setTimeout(() => {
       const looms = latest.current
-      if (looms === null || json === lastPushed) return
+      if (looms === null || json === lastPushed || mountedIn.current !== session) return
       lastPushed = json
       runtimeSync(looms).catch((e: unknown) => {
         warn('Syncing the runtime')(e)
@@ -244,5 +261,9 @@ export function BackgroundSync(): null {
   useLanAnnounce(feeds.held)
   useRuntimeSync(feeds)
   useDefaultConfigs(feeds.held)
+  usePresenceSync(feeds)
+  useHeadElection(feeds)
+  useUsageWriter()
+  useModelCleanup()
   return null
 }

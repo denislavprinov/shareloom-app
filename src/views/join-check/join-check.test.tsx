@@ -148,7 +148,7 @@ it('internet: all pass → Request to join sends the snapshot and checks once on
   vi.mocked(sendJoinRequest).mockImplementation(() => new Promise<void>((resolve) => { sent = resolve }))
   const { user } = setup()
   expect(await heading('All 9 checks passed')).toBeInTheDocument()
-  expect(screen.getByText('Downloads about 5.4 GB once approved.')).toBeInTheDocument()
+  expect(screen.getByText('Downloads about 5 GB once approved.')).toBeInTheDocument()
   expect(screen.getByText('Mira’s MacBook Pro', { selector: '#check-who' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'About the download' })).toHaveAccessibleDescription(
     `A full copy of ${models[0].name}. Every member holds the whole model.`,

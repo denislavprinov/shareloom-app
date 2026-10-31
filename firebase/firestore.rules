@@ -4,7 +4,7 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function me() { return request.auth.uid; }
     // BEGIN CATALOGUE: generated from src/catalogue/models.json by `npm run rules:catalogue`. Do not edit.
-    function catalogueMemoryGB() { return {'placeholder-small': 9, 'placeholder-large': 30}; }
+    function catalogueMemoryGB() { return {'qwen3-8b-q4km': 7.3, 'ministral-3-14b-q4km': 10.6, 'gpt-oss-20b-mxfp4': 13.6, 'qwen3.8-27b-q4km': 22.2, 'mistral-small-3.2-24b-q8': 27.4, 'qwen3-32b-q8': 38}; }
     // END CATALOGUE
     function loomAt(id) { return /databases/$(database)/documents/looms/$(id); }
     function memberAt(id, uid) { return /databases/$(database)/documents/looms/$(id)/members/$(uid); }

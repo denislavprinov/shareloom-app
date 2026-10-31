@@ -1,15 +1,40 @@
 //! The commands as the webview sees them: a mock app, `app_handlers!()` and one IPC call per command.
 
-use shareloom_app_lib::{paths::AppPaths, runtime::RuntimeState};
+use std::path::PathBuf;
+
+use iroh::SecretKey;
+use shareloom_app_lib::paths::AppPaths;
+use shareloom_app_lib::runtime::engine::Engine;
+use shareloom_app_lib::runtime::supervisor::{Runtime, TestDirs};
 use tauri::Manager; // get_webview_window
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
 use tauri::webview::{InvokeRequest, WebviewWindowBuilder};
 
-fn mock_app(data_dir: std::path::PathBuf) -> tauri::App<tauri::test::MockRuntime> {
+/// The test runtime with an engine whose files don't exist: nothing spawns unless a model is ready.
+fn mock_app(data_dir: PathBuf) -> tauri::App<tauri::test::MockRuntime> {
+    let engine_dir = data_dir.join("no-engine");
+    let engine = Engine {
+        server: engine_dir.join("llama-server"),
+        rpc: engine_dir.join("rpc-server"),
+        lib_dir: engine_dir,
+        backend: "cpu".into(),
+    };
+    let dirs = TestDirs {
+        data_dir: data_dir.clone(),
+        model_dir: data_dir.join("models"),
+        log_dir: data_dir.join("logs"),
+        models: vec![],
+    };
+    let runtime = tauri::async_runtime::block_on(Runtime::start_for_tests(
+        dirs,
+        engine,
+        SecretKey::generate(),
+        None,
+    ));
     mock_builder()
         .manage(AppPaths { data_dir })
-        .manage(RuntimeState::default())
+        .manage(runtime)
         .invoke_handler(shareloom_app_lib::app_handlers!())
         .build(mock_context(noop_assets()))
         .unwrap()
@@ -57,26 +82,33 @@ fn machine_identity_returns_camel_case_keys() {
     assert_eq!(keys, ["machineId", "nodeId"]);
 }
 
+/// A paused lan loom on a real model that isn't on disk: the gate comes before the download, so
+/// nothing downloads and nothing spawns.
+fn paused_loom() -> serde_json::Value {
+    serde_json::json!({
+        "loomId": "LM-7K2Q-9XWD",
+        "network": "lan",
+        "modelId": "qwen3-8b-q4km",
+        "config": { "memoryGB": 12, "gpuCapPct": 80, "runWhen": "always", "paused": true },
+        "peers": [],
+        "head": null
+    })
+}
+
 #[test]
 fn runtime_status_is_camel_case() {
     let dir = tempfile::tempdir().unwrap();
     let app = mock_app(dir.path().to_path_buf());
-    let loom = serde_json::json!({
-        "loomId": "LM-7K2Q-9XWD",
-        "network": "lan",
-        "modelId": "placeholder-small",
-        "config": { "memoryGB": 12, "gpuCapPct": 80, "runWhen": "always", "paused": false },
-        "peers": [],
-        "head": null
-    });
-    invoke(&app, "runtime_sync", serde_json::json!({ "looms": [loom] })).unwrap();
+    let looms = serde_json::json!({ "looms": [paused_loom()] });
+    invoke(&app, "runtime_sync", looms).unwrap();
     let status = invoke(&app, "runtime_status", serde_json::json!({})).unwrap();
     assert!(status.as_object().unwrap().contains_key("nodeAddr"));
     assert!(status["nodeAddr"].is_null());
     let first = &status["looms"][0];
     assert_eq!(first["loomId"], "LM-7K2Q-9XWD");
     assert_eq!(first["isHead"], false);
-    assert_eq!(first["state"], "idle");
+    assert_eq!(first["state"], "paused");
+    assert!(first["error"].is_null(), "a manual pause has no reason");
     assert_eq!(first["usage"]["requestsMade"], 0);
 }
 
@@ -85,6 +117,24 @@ fn endpoint_info_url() {
     let dir = tempfile::tempdir().unwrap();
     let app = mock_app(dir.path().to_path_buf());
     let info = invoke(&app, "endpoint_info", serde_json::json!({})).unwrap();
-    assert_eq!(info["url"], "http://127.0.0.1:4141/v1");
+    let url = info["url"].as_str().unwrap();
+    let pattern = regex::Regex::new(r"^http://127\.0\.0\.1:\d+/v1$").unwrap();
+    assert!(pattern.is_match(url), "{url}");
     assert!(info["apiKey"].as_str().unwrap().starts_with("sl-"));
+}
+
+#[test]
+fn model_delete_in_use_error_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path().to_path_buf());
+    let looms = serde_json::json!({ "looms": [paused_loom()] });
+    invoke(&app, "runtime_sync", looms).unwrap();
+    let err = invoke(
+        &app,
+        "model_delete",
+        serde_json::json!({ "modelId": "qwen3-8b-q4km" }),
+    )
+    .unwrap_err();
+    assert_eq!(err["code"], "model/in-use");
+    assert_eq!(err["message"], "In use by a loom");
 }

@@ -90,15 +90,15 @@ describe('capacity', () => {
 
 it('Set minimum fixes the RAM input and announces', async () => {
   const { user } = renderView(<Create />)
-  await user.click(screen.getByRole('radio', { name: /Placeholder large/ }))
-  expect(screen.getByText('Members can’t hold Placeholder large (Plan 3 replaces)')).toBeInTheDocument()
+  await user.click(screen.getByRole('radio', { name: /Qwen3 32B/ }))
+  expect(screen.getByText('Members can’t hold Qwen3 32B')).toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: 'Set minimum to 50 GB' }))
+  await user.click(screen.getByRole('button', { name: 'Set minimum to 64 GB' }))
   const ram = screen.getByRole('spinbutton', { name: 'RAM' })
-  expect(ram).toHaveValue(50)
+  expect(ram).toHaveValue(64)
   expect(ram).toHaveFocus()
-  expect(announce).toHaveBeenCalledWith('Minimum set to 50 GB')
-  expect(screen.getByText('Every member holds Placeholder large (Plan 3 replaces)')).toBeInTheDocument()
+  expect(announce).toHaveBeenCalledWith('Minimum set to 64 GB')
+  expect(screen.getByText('Every member holds Qwen3 32B')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /Set minimum/ })).toBeNull()
 })
 
@@ -120,7 +120,7 @@ it('preview card follows the draft and the label follows mode and visibility', a
   expect(card.getByText('Preview, on this network')).toBeInTheDocument()
   expect(card.getByText('Local')).toBeInTheDocument()
   expect(screen.getByText('Same network only.')).toBeInTheDocument()
-  expect(card.getByText('Holds Placeholder small (Plan 3 replaces)')).toBeInTheDocument()
+  expect(card.getByText('Holds Qwen3 8B')).toBeInTheDocument()
 
   await user.click(pick('Visibility', 'Private'))
   expect(card.getByText('Preview, as seen with the ID')).toBeInTheDocument()
@@ -154,9 +154,9 @@ it('validates name, OS and the internet floor before anything else', async () =>
   expect(screen.getByRole('checkbox', { name: 'macOS' })).toHaveFocus()
 
   await user.click(screen.getByRole('checkbox', { name: 'Linux' }))
-  await user.click(screen.getByRole('radio', { name: /Placeholder large/ }))
+  await user.click(screen.getByRole('radio', { name: /Qwen3 32B/ }))
   await user.click(createButton())
-  expect(message()).toHaveTextContent('Set the minimum memory to 50 GB or more.')
+  expect(message()).toHaveTextContent('Set the minimum memory to 64 GB or more.')
 
   expect(runSpeedTest).not.toHaveBeenCalled()
   expect(createLoom).not.toHaveBeenCalled()
@@ -238,7 +238,7 @@ it('creates once on a double click and shows the ID with Copy', async () => {
   expect(createLoom).toHaveBeenCalledTimes(1)
   expect(createLoom).toHaveBeenCalledWith(
     {
-      name: 'Night Owls', description: 'Late drafts.', modelId: 'placeholder-small', network: 'internet', visibility: 'public', cap: 8,
+      name: 'Night Owls', description: 'Late drafts.', modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'public', cap: 8,
       minimums: DEFAULT_MINIMUMS,
     },
     { uid: UID, displayName: 'Mira Lindqvist', machine: apple36, nodeId: sampleIdentity.nodeId, city: null },
@@ -248,7 +248,7 @@ it('creates once on a double click and shows the ID with Copy', async () => {
   expect(screen.getByText(NEW_ID)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Copy loom ID' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'About the loom ID' })).toHaveAccessibleDescription('Also listed in Discover.')
-  expect(screen.getByText('Each member needs about 9 GB.')).toBeInTheDocument()
+  expect(screen.getByText('Each member needs about 7.3 GB.')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Open loom' })).toHaveAttribute('href', `#loom/${NEW_ID}`)
   expect(announce).toHaveBeenCalledWith('Loom created')
 
@@ -282,5 +282,5 @@ it('lan create sends null speed minimums', async () => {
   expect(input.minimums).toEqual({ ...DEFAULT_MINIMUMS, downMbps: null, upMbps: null, latencyMs: null })
   expect(owner.displayName).toHaveLength(80)
   expect(await screen.findByRole('button', { name: 'About the loom ID' })).toHaveAccessibleDescription('Private: this ID is the only way in.')
-  expect(screen.getByText('Placeholder small (Plan 3 replaces) starts at about 9 GB across members.')).toBeInTheDocument()
+  expect(screen.getByText('Qwen3 8B starts at about 7.3 GB across members.')).toBeInTheDocument()
 })

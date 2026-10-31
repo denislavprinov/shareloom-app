@@ -74,7 +74,7 @@ export function seedRtdb(env: RulesTestEnvironment, path: string, value: unknown
 export const hoursAgo = (h: number): Timestamp => Timestamp.fromMillis(Date.now() - h * 3_600_000)
 
 // Valid docs for seeds; overrides `o` are spread last. The default minimums clear the internet floor for
-// `placeholder-small` (memoryGB 9 → RAM 15), so create rows fail only for the reason they test.
+// `qwen3-8b-q4km` (memoryGB 7.3 → RAM 13), so create rows fail only for the reason they test.
 type Over = Partial<Record<string, unknown>>
 const nodeIdOf = (uid: string) => uid[0].repeat(64)                 // 'a…', 'b…', 'c…', 'd…': valid lowercase hex
 const nameOf = (uid: string) => uid[0].toUpperCase() + uid.slice(1) // 'Alice', 'Bob', …
@@ -87,7 +87,7 @@ const snapshot = (o: Over = {}) => ({ machineId: 'm-test', name: 'Test machine',
 export const fx = {                                                 // no self-references: avoids TS7022 (implicit any)
   minimums,
   snapshot,
-  loom: (o: Over = {}) => ({ name: 'Test loom', description: '', modelId: 'placeholder-small', network: 'internet',
+  loom: (o: Over = {}) => ({ name: 'Test loom', description: '', modelId: 'qwen3-8b-q4km', network: 'internet',
     visibility: 'public', cap: 4, memberCount: 2, minimums: minimums(), ownerUid: 'alice', ownerName: 'Alice',
     status: 'open', createdAt: Timestamp.now(), updatedAt: Timestamp.now(), ...o }),
   member: (uid: string, o: Over = {}) => ({ uid, role: uid === 'alice' ? 'owner' : 'member', displayName: nameOf(uid),
@@ -96,7 +96,7 @@ export const fx = {                                                 // no self-r
   request: (uid: string, o: Over = {}) => ({ uid, ownerUid: 'alice', status: 'pending', displayName: nameOf(uid),
     nodeId: nodeIdOf(uid), machine: snapshot({ machineId: `m-${uid}` }),
     checks: { cpu: { value: '12', minimum: '4', pass: true }, ram: { value: '36 GB', minimum: '16 GB', pass: true },
-      'whole-model': { value: '27 GB', minimum: '9 GB', pass: true } },
+      'whole-model': { value: '27 GB', minimum: '7.3 GB', pass: true } },
     allPass: true, createdAt: Timestamp.now(), decidedAt: null, ...o }),
   usage: (uid: string, day: string, o: Over = {}) => ({ uid, day, requestsServed: 0, tokensServed: 0, requestsMade: 0,
     updatedAt: Timestamp.now(), ...o }),

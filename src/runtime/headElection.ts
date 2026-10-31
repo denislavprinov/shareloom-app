@@ -1,0 +1,29 @@
+// The lan head election, decided from presence and `/head/{loomId}`: the online member giving the most memory
+// claims first (ties: the lowest machineId), the others wait 3 s; a holder that stops being a candidate releases.
+import type { Head, NetworkMode, Presence, RuntimeStatus } from '../data/types'
+
+export type HeadAction = { kind: 'none' } | { kind: 'claim' } | { kind: 'claim-after'; ms: 3000 } | { kind: 'release' }
+
+type MyState = RuntimeStatus['looms'][number]['state']
+
+const CANDIDATE_STATES: ReadonlySet<MyState> = new Set(['serving', 'loading', 'idle'])
+
+export function decideHead(i: {
+  network: NetworkMode; machineId: string; myState: MyState | null; myGivenGB: number
+  head: Head | null; presence: Record<string, Presence>
+}): HeadAction {
+  if (i.network !== 'lan') return { kind: 'none' }
+  // The rules refuse a claim before my own presence is written, so it must be in the snapshot, not just sent.
+  const iAmCandidate = i.myState !== null && CANDIDATE_STATES.has(i.myState) && i.myGivenGB > 0
+    && i.presence[i.machineId] !== undefined
+  const iAmHead = i.head?.machineId === i.machineId
+  if (iAmHead && !iAmCandidate) return { kind: 'release' }
+  if (i.head !== null && i.presence[i.head.machineId] !== undefined) return { kind: 'none' }
+  if (!iAmCandidate) return { kind: 'none' }
+
+  const others = Object.entries(i.presence)
+    .filter(([machineId, p]) => machineId !== i.machineId && CANDIDATE_STATES.has(p.state) && p.givenMemoryGB > 0)
+  const beatsMe = others.some(([machineId, p]) =>
+    p.givenMemoryGB > i.myGivenGB || (p.givenMemoryGB === i.myGivenGB && machineId < i.machineId))
+  return beatsMe ? { kind: 'claim-after', ms: 3000 } : { kind: 'claim' }
+}

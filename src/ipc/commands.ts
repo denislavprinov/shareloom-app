@@ -33,6 +33,7 @@ export interface Commands {
   endpoint_info: { args: NoArgs; result: EndpointInfo }
   google_sign_in: { args: NoArgs; result: GoogleIdToken }
   model_disk_usage: { args: NoArgs; result: ModelFile[] }
+  model_delete: { args: { modelId: string }; result: void }   // rejects `model/in-use` while a synced loom uses it
 }
 export type CommandName = keyof Commands
 
@@ -75,6 +76,7 @@ export const runtimeStatus = () => call('runtime_status')
 export const endpointInfo = () => call('endpoint_info')
 export const googleSignIn = () => call('google_sign_in')
 export const modelDiskUsage = () => call('model_disk_usage')
+export const modelDelete = (modelId: string) => call('model_delete', { modelId })
 
 function on<K extends keyof Events>(name: K, cb: (payload: Events[K]) => void): Promise<UnlistenFn> {
   return listen<Events[K]>(name, (e) => cb(e.payload))

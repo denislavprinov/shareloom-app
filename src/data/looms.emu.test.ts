@@ -17,7 +17,7 @@ const as = (uid: string | null): Client => {
   return client
 }
 
-const newLoom: NewLoom = { name: 'Night shift', description: 'Late-night coding', modelId: 'placeholder-small',
+const newLoom: NewLoom = { name: 'Night shift', description: 'Late-night coding', modelId: 'qwen3-8b-q4km',
   network: 'internet', visibility: 'public', cap: 4, minimums: fx.minimums() as Minimums }
 const aliceSeed: MemberSeed = { uid: 'alice', displayName: 'Alice', nodeId: 'a'.repeat(64), city: null,
   machine: fx.snapshot({ machineId: 'm-alice' }) as MachineSnapshot }

@@ -145,7 +145,7 @@ describe('MyLooms', () => {
     expect(within(status('Saturday Robotics Club')).getByText('Serving')).toHaveClass('status--serving')
     expect(within(status('Saturday Robotics Club')).getByText('Full copy · 75% of requests')).toBeInTheDocument()
     expect(within(status('Indie Game Writers')).getByText('Downloading 50%')).toHaveClass('status--downloading')
-    expect(within(status('Indie Game Writers')).getByText('2.7 of 5.4 GB')).toBeInTheDocument()
+    expect(within(status('Indie Game Writers')).getByText('2.5 of 5 GB')).toBeInTheDocument()
   })
 
   it('memory given sums non-paused looms', () => {

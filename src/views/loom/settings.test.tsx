@@ -105,7 +105,7 @@ it('internet save is blocked below the memory floor with the exact message', asy
 })
 
 it('lan settings have no speed fields and no floor', async () => {
-  // 16 GB of RAM is far below the 50 GB a 30 GB model would need on an internet loom.
+  // 16 GB of RAM is far below the 64 GB a 38 GB model would need on an internet loom.
   const { user } = setup({ loom: lanPublic, members: lanMembers })
   for (const label of ['Download', 'Upload', 'Latency']) expect(screen.queryByRole('spinbutton', { name: label })).not.toBeInTheDocument()
   expect(num('RAM')).toHaveValue(16)

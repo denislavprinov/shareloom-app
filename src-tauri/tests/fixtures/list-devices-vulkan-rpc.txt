@@ -1,0 +1,4 @@
+Available devices:
+  Vulkan0: NVIDIA GeForce RTX 4070 (12282 MiB, 11870 MiB free)
+  RPC0: 127.0.0.1:50060 (12124 MiB, 12123 MiB free)
+  RPC1: 127.0.0.1:50061 (8192 MiB, 8000 MiB free)

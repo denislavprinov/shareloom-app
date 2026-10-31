@@ -41,8 +41,11 @@ vi.mock('../data/machines', () => ({ getMachine: vi.fn(async () => null), saveMa
 vi.mock('../data/members', () => ({
   subscribeMembers: sub(1, []), removeMember: write(), leaveLoom: write(), updateMyMember: write(),
 }))
-vi.mock('../data/presence', () => ({ subscribePresence: sub(1, {}), subscribeHead: sub(1, null) }))
-vi.mock('../data/usage', () => ({ usageDay: () => '2026-10-31', subscribeUsageForDay: sub(2, []) }))
+vi.mock('../data/presence', () => ({
+  subscribePresence: sub(1, {}), subscribeHead: sub(1, null),
+  createPresenceWriter: vi.fn(() => ({ write: vi.fn(), stop: vi.fn(async () => {}) })), claimHead: write(), releaseHead: write(),
+}))
+vi.mock('../data/usage', () => ({ usageDay: () => '2026-10-31', subscribeUsageForDay: sub(2, []), writeUsage: write() }))
 
 const BANNER = 'Check your inbox for a link to verify your email.'
 

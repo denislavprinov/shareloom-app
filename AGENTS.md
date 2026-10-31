@@ -6,10 +6,11 @@ machines together run one open-weight AI model, and members use that model from 
 (data model, security invariants, UI ↔ Rust contract); the design source is
 `docs/design/shareloom-app-looms.html`.
 
-Current milestone: **Plan 1 foundation**: scaffold, Tauri shell, design tokens, shared types,
-Firestore and RTDB rules with emulator tests, data layer, sign-in and the window shell with empty views.
-Status: **Plan 1 code done; owner steps pending** (the RTDB URL, pushing, deploying the rules and
-indexes, and checking sign-in against production).
+Current milestone: **Plan 3 runtime**: model downloads, the llama.cpp sidecars, the iroh transport,
+lan splits and internet copies, the local endpoint, presence, head election, usage and the Use tab chat.
+Status: **Plan 3 code done; owner steps pending** (Plan 1's RTDB URL, pushing, deploying the rules
+and indexes, and checking sign-in against production; Plan 3's relay VPS and domain, the CUDA pack
+on an NVIDIA machine, and both scripts in `docs/testing/` on real machines and networks).
 
 ## Tech stack
 
@@ -18,7 +19,7 @@ indexes, and checking sign-in against production).
 | Language | TypeScript for the UI, Rust (1.99.1, pinned in `rust-toolchain.toml`) for the core. Node 26 LTS (`.nvmrc`); Java 21 or newer for the Firebase emulators. |
 | UI | React 19 + Vite 8. Tests: Vitest with Testing Library on jsdom, Tauri IPC mocked with `@tauri-apps/api/mocks`. Lint: oxlint. |
 | Desktop shell | Tauri 2 (identifier `app.shareloom.desktop`, product name `Shareloom`). Lives in the tray; closing the window hides it. The version lives in `package.json`. |
-| Rust core | What the webview can't do: the machine identity (machine ID + iroh secret key), Google OAuth for installed apps, the tray, and the runtime commands (stubs until Plan 3). The UI reaches it only through `src/ipc/commands.ts`. |
+| Rust core | What the webview can't do: the machine identity (machine ID + iroh secret key), Google OAuth for installed apps, the tray, and the runtime (`runtime/`): model files, the llama.cpp sidecars, the iroh transport and the local endpoint. The UI reaches it only through `src/ipc/commands.ts`. |
 | Auth | Firebase Authentication: email/password and Google. Google runs in the Rust core (system browser, loopback redirect, PKCE); the webview signs in with the ID token. |
 | Data | Firebase JS SDK in the webview owns all data. Cloud Firestore for durable data, Realtime Database for presence and head election only. Spark plan, no Cloud Functions. |
 | Fonts | Self-hosted via Fontsource, never from a CDN. Poppins (400, 500, 600) for the UI, headings at weight 600. Outfit 300 for the wordmark only. |
@@ -38,12 +39,18 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run lint                 # prints nothing on success in agent sessions; npx oxlint -f default prints the summary
 npm run typecheck
 npm run sidecars -- --target <triple>   # the pinned llama.cpp engine into src-tauri/binaries/ (--variant ci: CPU-only Linux)
+cargo test --manifest-path src-tauri/Cargo.toml -- --ignored engine_   # the engine tests on the fetched sidecars (downloads a 19 MB fixture model once)
+node scripts/catalogue/check-catalogue.mjs   # re-checks every catalogue model's size and sha256 on Hugging Face; run before a release
 npx firebase-tools deploy --only firestore,database --config firebase/firebase.json --project shareloom-d0d23
 ```
 
 The last line deploys the Firestore and RTDB rules and indexes; the owner runs it. It ends with
 `Deploy complete!`; then Firestore → Indexes shows the `looms` index and the `requests`
 collection-group index as **Enabled** once they finish building (a few minutes).
+
+Every `cargo` command on `src-tauri` needs the sidecars first: `bundle.externalBin` makes
+`tauri-build` fail (`resource path … doesn't exist`) until
+`npm run sidecars -- --target $(rustc -vV | sed -n 's/host: //p')` has filled `src-tauri/binaries/`.
 
 `.env.example` lists every build-time key. An uncommented key with an empty value is required in
 every environment, a key with a value is a default, and a commented-out key is optional (Plan 4's
@@ -73,19 +80,24 @@ Folders appear as Plan 1's tasks create them.
 - `firebase/`: `firebase.json`, `.firebaserc`, the Firestore rules and indexes, the RTDB rules.
 - `firebase/tests/`: the rules tests on the emulators and their helpers.
 - `src-tauri/`: the Rust core: `Cargo.toml`, `build.rs` (forwards every `SHARELOOM_*` key to `option_env!`), `tauri.conf.json`, capabilities, icons, `examples/google_token.rs`, `tests/ipc_contract.rs`.
-- `src-tauri/src/`: `main.rs`, `lib.rs`, errors, paths, the tray, `machine/` (identity), `auth/` (Google OAuth) and `runtime/` (stubs until Plan 3).
+- `src-tauri/src/`: `main.rs`, `lib.rs`, errors, paths, the tray, `machine/` (identity), `auth/` (Google OAuth) and `runtime/` (the commands in `mod.rs`, the reconcile loop in `supervisor.rs`, and `types`, `catalogue`, `models`, `engine`, `sidecar`, `transport`, `gate`, `lan`, `internet`, `proxy`, `endpoint` and `usage`).
 - `.github/workflows/`: CI (`ci.yml`).
 
 ## Decisions
 
 - **Desktop shell: Tauri 2.** The UI is React + TypeScript + Vite in the webview, with a Rust core for hardware probing, the LAN beacon, networking, model files, sidecar supervision and the local endpoint. UI-owned data (Firestore, RTDB) stays in the webview; the UI pushes what the core needs.
-- **Peer transport: iroh** (QUIC, ed25519 node identities, hole punching). Each machine has one iroh node key, stored in the app data dir. llama.cpp RPC and HTTP requests are tunnelled over iroh streams; no llama.cpp port listens on anything but `127.0.0.1`. Lan mode runs with relays disabled and local discovery only; internet mode uses the Shareloom relay.
-- **Inference engine: llama.cpp sidecars.** `llama-server` for a whole copy and the lan head, `rpc-server` for lan layer workers. GGUF model files.
-- **Relay: a self-hosted `iroh-relay`** on a small VPS, plus `/speed/down`, `/speed/up` and `/speed/ping` for the speed test. The only server outside Firebase.
+- **Peer transport: iroh 1.3.0, one endpoint per machine** (Spike A), on the machine's one node key in the app data dir (QUIC, ed25519 node identities, hole punching), with the ALPNs `shareloom/rpc/1` (lan layer tunnels) and `shareloom/http/1` (requests) and a `Hello` frame (loom ID, engine build, layer range) that carries the membership and engine checks: a non-member is closed with 403 at the handshake, a stream for a loom the peer isn't in is refused, and RPC comes only from the loom's current head with the same engine build (else "Update the app to match the loom"). Its relay is on only while an internet loom is synced, and lan rules are checked per connection. llama.cpp RPC and HTTP requests are tunnelled over iroh streams; no llama.cpp port listens on anything but `127.0.0.1`.
+- **Lan looms: no relay, mDNS `shareloom-lan`, private addresses only** (`is_lan_addr`: `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `127/8`, `fc00::/7`, `fe80::/10`, `::1`; not `100.64/10` or global IPv6). mDNS publishes LAN IPs only, incoming relay and public addresses are refused while no internet loom is synced, and a lan connection with (or later gaining) a relay or non-LAN path is closed with 451 `lan only`. The path check alone (`is_lan_path_ip`) also admits a global IPv6 remote inside the on-link prefix (at least `/48`) of one of this machine's interfaces that is up and not loopback, point-to-point, a tunnel type or a VPN by name (`utun`, `tun`, `tap`, `wg`, `tailscale`, `zt`, `ppp`, `ipsec`, …): on a dual-stack LAN with SLAAC, QUIC opens a path over the shared `/64`, and that traffic never crosses the router. `is_lan_addr` itself is unchanged; the interfaces are read (netdev, ~4 ms on macOS) only for a remote it doesn't admit.
+- **Internet looms: the relay from `relay_base_url()`**, with the dev override `SHARELOOM_IROH_RELAY_URL` (runtime, then build time; the first non-empty value wins). Presence publishes this machine's `nodeAddr` (`serde_json` of `iroh::EndpointAddr`, cut to 1024 characters by dropping IP entries, never the relay).
+- **Inference engine: llama.cpp `b11669`** (macOS 13.3+) as the sidecars `shareloom-llama-server` (a whole copy and the lan head) and `shareloom-rpc-server` (lan layer workers), with libraries next to them (macOS) or in `engine-lib/` (Windows and Linux), plus an on-demand CUDA pack (Windows and Linux x64 with an NVIDIA GPU: fetched in the background into `<app_data_dir>/engine-cuda/`, used from the next start). GGUF model files; every `llama-server` runs on `127.0.0.1` with `-c 8192 -np 1`.
+- **Relay: `iroh-relay` embedded in `shareloom-relay` behind Caddy**, with QAD on UDP 7842 (Caddy's certificate; off until `IROH_QUIC_CERT` and `IROH_QUIC_KEY` are set), on a small VPS (`relay/DEPLOY.md`), plus `/speed/down`, `/speed/up` and `/speed/ping` for the speed test. The only server outside Firebase.
+- **Local endpoint on `127.0.0.1:4141`** (fallback 4142–4150, then any loopback port; `endpoint_info` and the Use tab show the real URL), OpenAI-compatible (`/v1/models`, `/v1/chat/completions`), with the `endpoint-key` as bearer key and `model` = loom ID. A request moves to the next machine only before the first byte (at most 2 tries); a peer lost after it ends the stream with an `upstream_failed` error event.
+- **GPU cap: a duty-cycle suspend of the llama.cpp process.** In each 200 ms period it runs for the cap's share and is suspended for the rest (`SIGSTOP`/`SIGCONT`, `NtSuspendProcess`/`NtResumeProcess` on Windows), only while it works: an internet copy or a lan head with a request in flight (on the loom's meter, which counts the endpoint's own requests and the members'), a lan worker with tunnel traffic.
+- **Contract extensions (Plan 3), 1–7:** (1) `RuntimeStatus.nodeAddr` is this machine's internet iroh address, `null` while no internet loom is synced; (2) `looms[].usage` holds the current UTC day's counters, kept across restarts; (3) `looms[].error` also carries a short reason while `idle` or `paused` ("Waiting for a head", "On battery"), `null` for a manual pause; (4) `model_delete { modelId }` deletes a model's files and rejects with `model/in-use` ("In use by a loom") while a synced loom uses it; (5) `model://progress` may carry `modelId: 'engine:cuda'` (the "GPU engine" row); (6) from Plan 2: `LoomsState.runtimeStatus`, chat enabled while any machine in the loom serves, and `_shareloom-lan._udp` in `NSBonjourServices`; (7) for Plan 4: the `shareloom-*` sidecar names, libraries in `src-tauri/binaries/lib/`, and a smoke run outside the app with `cwd = <dir>/engine-lib` (plus `LD_LIBRARY_PATH` on Linux, `PATH` on Windows).
 - **Firebase on the Spark plan, no Cloud Functions.** Firestore holds all durable data and its security rules enforce every invariant. The Realtime Database holds only live presence and head election, with `onDisconnect`; `/acl` mirrors membership because RTDB rules can't read Firestore.
 - **The app follows `docs/design/shareloom-app-looms.html`; design changes go there first**, then get ported. Where the mockup and the spec disagree, the spec wins and the mockup gets corrected. Model names, sizes and machine counts in the mockup are illustrative.
 - **Firestore rules can't read `models.json`**, so `npm run rules:catalogue` writes each model's `memoryGB` into `firestore.rules`. A unit test fails when they drift. Never drop a model ID from the block while looms may still use it.
-- **Machine identity: three files in the app data dir** (`AppPaths.data_dir`), created on first run by `machine::identity`: `machine-id` (UUID v4 text), `node.key` (the 32 raw iroh secret-key bytes, mode 0600) and `endpoint-key` (the local endpoint's API key, `sl-` + 43 base64url characters, mode 0600). Writes are atomic (temp file, then rename); a file that can't be read back is renamed `<name>.corrupt` and replaced, so a replaced `node.key` changes the nodeId. `nodeId` is iroh's `PublicKey` display: 64 lowercase hex characters. The runtime commands (`runtime_sync`, `runtime_status`, `endpoint_info`) are stubs until Plan 3: they store the desired state, report every loom idle, and nothing listens on `http://127.0.0.1:4141/v1` yet.
+- **Machine identity: three files in the app data dir** (`AppPaths.data_dir`), created on first run by `machine::identity`: `machine-id` (UUID v4 text), `node.key` (the 32 raw iroh secret-key bytes, mode 0600) and `endpoint-key` (the local endpoint's API key, `sl-` + 43 base64url characters, mode 0600). Writes are atomic (temp file, then rename); a file that can't be read back is renamed `<name>.corrupt` and replaced, so a replaced `node.key` changes the nodeId. `nodeId` is iroh's `PublicKey` display: 64 lowercase hex characters.
 - **Google sign-in runs in the Rust core** (`auth::google`): a Google OAuth client of type Desktop app, the system browser, a loopback redirect on `127.0.0.1` (random port) and PKCE. `google_sign_in` returns Google's ID token, which the webview signs in with. A second call cancels the first (`google/cancelled`); after 5 minutes the flow fails with `google/timeout`. The client ID and secret are build-time keys (`SHARELOOM_GOOGLE_*`, forwarded by `build.rs`); without them the command fails with `google/not-configured`. After creating `.env.local` for the first time, `touch src-tauri/build.rs` once. Google ID-token spike: not run yet (no Desktop OAuth client).
 - **The sign-in screen is the website's `AuthForm`, with these differences:** no popup (Auth has no popup resolver; popups don't work in the webview), so Google goes through the core's loopback flow (`signInWithGoogle`) and the status line says "Finish signing in in your browser." until it ends; a second click cancels the open flow silently. The copy says looms. Remember me switches between IndexedDB and session persistence (session lasts until the app quits). The panel sits alone under the wordmark: no world loom behind it.
 - **Data functions use the app's Firebase by default and take an optional trailing `ctx`** (subscriptions: `opts.ctx`), so the emulator tests can act as several users; the RTDB connection is ref-counted (`retainRealtime`) and offline otherwise; usage days are UTC (`usageDay`, the same day as the core's `utc_day`).
@@ -128,7 +140,10 @@ Known follow-ups for Task 8, from reading iroh 1.3.0: the lan endpoint advertise
 
 - **Release hosting**: the app repo is private, so GitHub Releases aren't downloadable by the public. Make the repo public, or use a separate public releases repo, or another host.
 - **Code signing**: an Apple Developer account (notarization) and a Windows code-signing certificate.
-- **Relay server**: a VPS provider and a domain (placeholder: `relay.shareloom.app`).
+- **Relay server**: a VPS provider and a domain. The relay domain `relay.shareloom.app` (the default of `relay_base_url()`) is a placeholder until the owner confirms it.
+- **Orphaned model files**: models orphaned by a removal while the app was closed stay on disk (the UI deletes a model only when it sees a loom leave My looms while it runs).
+- **Lan peer with an internet path**: a peer that shares both a lan and an internet loom with this machine can be dropped from the lan split while iroh keeps a relay or non-LAN path to it (Task 8's known limit: that lan connection is closed with 451); not measured on hardware.
+- **Lan looms with a VPN on both machines**: iroh opens paths over every interface address, so when both machines run the same VPN (Tailscale's `100.64/10` or its IPv6, WireGuard) a lan connection can gain a path through it and is closed with 451 `lan only`. VPN prefixes never count as on-link, by design. Not measured on hardware. (Dual-stack LANs with SLAAC global IPv6 are fixed: see the Lan looms decision. Before the fix, the loopback lan tests failed on a Mac on a phone hotspot, 2026-10-31.)
 - **Google sign-in in the app**: a Google OAuth client of type Desktop app in the `shareloom-d0d23` Google Cloud project.
 - **Realtime Database**: needs to be created in the console.
 

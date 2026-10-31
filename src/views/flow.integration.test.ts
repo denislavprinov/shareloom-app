@@ -23,9 +23,9 @@ function catalogueModel(id: string): CatalogueModel {
   return m
 }
 // firestore.rules accepts only catalogue IDs.
-const model = catalogueModel('placeholder-small')
+const model = catalogueModel('qwen3-8b-q4km')
 
-// The internet floor for 9 GB is RAM 15; apple36 (with its speed) passes every row.
+// The internet floor for 7.3 GB is RAM 13; apple36 (with its speed) passes every row.
 const minimums: Minimums = {
   cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ['macos', 'windows', 'linux'], downMbps: 50, upMbps: 10, latencyMs: 150,
 }

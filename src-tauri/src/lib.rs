@@ -9,6 +9,8 @@ pub mod tray;
 // Every module on a command's path must be `pub`, and the command fn `pub`: the integration test expands
 // this macro in another crate (a private path is E0603 "macro `__cmd__…` is private").
 
+use std::sync::Arc;
+
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_log::{Target, TargetKind};
 
@@ -23,6 +25,7 @@ macro_rules! app_handlers {
             $crate::runtime::runtime_sync,
             $crate::runtime::runtime_status,
             $crate::runtime::endpoint_info,
+            $crate::runtime::model_delete,
             $crate::auth::google::google_sign_in,
             $crate::machine::speed::speed_test,
             $crate::machine::probe::machine_probe,
@@ -50,11 +53,14 @@ pub fn run() {
                 ])
                 .build(),
         )
-        .manage(runtime::RuntimeState::default())
         .manage(lan::beacon::LanState::default())
         .manage(auth::google::GoogleSignIn::default())
         .setup(|app| {
             app.manage(paths::AppPaths::resolve(app.handle())?);
+            // Reads `AppPaths`; its background work keeps running on the async runtime.
+            let runtime =
+                tauri::async_runtime::block_on(runtime::Runtime::start(app.handle().clone()))?;
+            app.manage(runtime);
             tray::install(app)?;
             Ok(())
         })
@@ -72,8 +78,15 @@ pub fn run() {
         .expect("error while building Shareloom")
         .run(|app, event| {
             // Unregisters the beacons: the daemon sends goodbye packets before the process ends.
+            // Flushes the usage counters and stops the runners (at most 6 s), then kills every engine
+            // process left: the app can end without running their destructors.
             if let tauri::RunEvent::Exit = event {
                 app.state::<lan::beacon::LanState>().shutdown();
+                if let Some(runtime) = app.try_state::<Arc<runtime::Runtime>>() {
+                    let runtime = runtime.inner().clone();
+                    tauri::async_runtime::block_on(async move { runtime.shutdown().await });
+                }
+                runtime::sidecar::kill_all();
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {

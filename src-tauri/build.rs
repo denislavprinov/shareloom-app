@@ -1,13 +1,49 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "SHARELOOM_";
 
 fn main() {
     tauri_build::build();
     forward_shareloom_keys();
+    copy_dev_engine_libs();
+}
+
+/// On macOS debug builds, copies `binaries/lib/*.dylib` next to the dev sidecars (the cargo profile dir,
+/// where tauri-build copies `shareloom-llama-server`). The executables find their dylibs only through
+/// `@loader_path`, and tauri-build never copies `bundle.macOS.files`, so without this `tauri dev` can't
+/// start the engine.
+fn copy_dev_engine_libs() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
+        || env::var("PROFILE").as_deref() != Ok("debug")
+    {
+        return;
+    }
+    let lib = Path::new("binaries/lib");
+    // Only when it exists: a `rerun-if-changed` path that's missing reruns the build script on every build.
+    if !lib.is_dir() {
+        return;
+    }
+    println!("cargo:rerun-if-changed=binaries/lib");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    // OUT_DIR is `<profile dir>/build/<package>-<hash>/out`.
+    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+        return;
+    };
+    let entries = fs::read_dir(lib).expect("binaries/lib is readable");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "dylib")
+            && let Some(name) = path.file_name()
+        {
+            let dest = profile_dir.join(name);
+            // A copy over a mapped dylib would change the pages of a running engine: replace it instead.
+            let _ = fs::remove_file(&dest);
+            fs::copy(&path, &dest).expect("copy an engine dylib next to the dev sidecars");
+        }
+    }
 }
 
 /// Forwards every `SHARELOOM_*` key to `option_env!`, taking the environment over `../.env.local`.

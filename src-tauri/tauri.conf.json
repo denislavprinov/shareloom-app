@@ -35,6 +35,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "externalBin": ["binaries/shareloom-llama-server", "binaries/shareloom-rpc-server"],
+    "resources": {
+      "binaries/LICENSE-llama.cpp": "licenses/llama.cpp.txt"
+    },
     "android": {
       "debugApplicationIdSuffix": ".debug"
     }

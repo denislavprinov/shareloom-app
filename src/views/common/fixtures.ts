@@ -2,7 +2,7 @@
 // requests. Node-safe (the flow test runs in `node`): no React, Testing Library or IPC mock imports.
 // Every snapshot passes firestore.rules; names and numbers are illustrative.
 import { Timestamp } from 'firebase/firestore'
-import type { CatalogueModel } from '../../catalogue/catalogue'
+import { modelById, type CatalogueModel } from '../../catalogue/catalogue'
 import { evaluateChecks } from '../../checks/evaluate'
 import type { JoinRequest, Loom, MachineSnapshot, Member, Minimums } from '../../data/types'
 
@@ -43,19 +43,8 @@ export const cpu16: MachineSnapshot = {
   appVersion: '0.1.0',
 }
 
-/** The catalogue's two entries, copied, so the rules accept their IDs. */
-export const models: CatalogueModel[] = [
-  {
-    id: 'placeholder-small', name: 'Placeholder small (Plan 3 replaces)', family: 'placeholder',
-    ggufUrl: 'https://example.invalid/placeholder-small.gguf', sha256: '0'.repeat(64),
-    sizeGB: 5.4, layers: 36, memoryGB: 9, license: 'placeholder',
-  },
-  {
-    id: 'placeholder-large', name: 'Placeholder large (Plan 3 replaces)', family: 'placeholder',
-    ggufUrl: 'https://example.invalid/placeholder-large.gguf', sha256: '0'.repeat(64),
-    sizeGB: 24, layers: 64, memoryGB: 30, license: 'placeholder',
-  },
-]
+/** Two real catalogue entries (the rules accept only catalogue IDs): the smallest, and the largest, for lan splits. */
+export const models: CatalogueModel[] = [modelById('qwen3-8b-q4km')!, modelById('qwen3-32b-q8')!]
 
 const internetMinimums: Minimums = {
   cpuCores: 8, gpu: 'vram', vramGB: 16, ramGB: 32, os: ALL_OS, downMbps: 100, upMbps: 20, latencyMs: 100,
@@ -68,26 +57,26 @@ const loom = (l: Omit<Loom, 'status' | 'createdAt' | 'updatedAt'>): Loom => ({ .
 
 export const internetPublic: Loom = loom({
   id: 'LM-T4GN-8RVA', name: 'Translators’ Guild', description: 'First drafts and terminology checks.',
-  modelId: 'placeholder-small', network: 'internet', visibility: 'public', cap: 12, memberCount: 2,
+  modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'public', cap: 12, memberCount: 2,
   minimums: internetMinimums, ownerUid: 'u-sofia', ownerName: 'Sofia Marchetti',
 })
 
 export const lanPublic: Loom = loom({
   id: 'LM-F3BA-6PKW', name: 'Kreuzberg Flatshare', description: 'A home server for the flat.',
-  modelId: 'placeholder-large', network: 'lan', visibility: 'public', cap: 6, memberCount: 3,
+  modelId: 'qwen3-32b-q8', network: 'lan', visibility: 'public', cap: 6, memberCount: 3,
   minimums: lanMinimums, ownerUid: 'u-lena', ownerName: 'Lena Vogel',
 })
 
 export const privateLoom: Loom = loom({
   id: 'LM-R8WD-5KTP', name: 'Saturday Robotics Club', description: 'Build logs, parts lists, Arduino help.',
-  modelId: 'placeholder-small', network: 'internet', visibility: 'private', cap: 8, memberCount: 4,
+  modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'private', cap: 8, memberCount: 4,
   minimums: { ...internetMinimums, cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, downMbps: 50, upMbps: 10, latencyMs: 150 },
   ownerUid: 'u-tobias', ownerName: 'Tobias Klein',
 })
 
 export const fullLoom: Loom = loom({
   id: 'LM-Q3NE-6TXN', name: 'Indie Game Writers', description: 'Dialogue, quests and lore checks.',
-  modelId: 'placeholder-small', network: 'internet', visibility: 'public', cap: 4, memberCount: 4,
+  modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'public', cap: 4, memberCount: 4,
   minimums: { ...internetMinimums, ramGB: 16 }, ownerUid: 'u-elena', ownerName: 'Elena Petrova',
 })
 

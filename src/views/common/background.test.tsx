@@ -4,11 +4,12 @@ import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
 import { saveConfig } from '../../data/configs'
 import { subscribeMembers, updateMyMember } from '../../data/members'
-import { subscribeHead, subscribePresence } from '../../data/presence'
+import { claimHead, createPresenceWriter, releaseHead, subscribeHead, subscribePresence } from '../../data/presence'
 import type { Head, Loom, Member, ModelConfig, Presence, RuntimeLoom } from '../../data/types'
+import { writeUsage } from '../../data/usage'
 import { clearMocks, mockCommands, sampleIdentity, sampleProbe, sampleSpeed } from '../../ipc/mocks'
 import { useSession } from '../../shell/session'
-import { BackgroundSync, forgetLastRuntimeSync, resubscribing } from './background'
+import { BackgroundSync, forgetLastRuntimeSync, resubscribing, stopRuntime } from './background'
 import { apple36, internetPublic, lanPublic, members, models, nvidia } from './fixtures'
 import { LoomsContext, type LoomsState, type MyLoom } from './LoomsContext'
 import { MachineContext, type MachineState } from './MachineContext'
@@ -17,7 +18,10 @@ import { defaultConfig } from './runtimeLooms'
 vi.mock('../../shell/session', () => ({ useSession: vi.fn() }))
 vi.mock('../../data/configs', () => ({ subscribeConfigs: vi.fn(), saveConfig: vi.fn() }))
 vi.mock('../../data/members', () => ({ subscribeMembers: vi.fn(), updateMyMember: vi.fn() }))
-vi.mock('../../data/presence', () => ({ subscribePresence: vi.fn(), subscribeHead: vi.fn() }))
+vi.mock('../../data/presence', () => ({
+  subscribePresence: vi.fn(), subscribeHead: vi.fn(), createPresenceWriter: vi.fn(), claimHead: vi.fn(), releaseHead: vi.fn(),
+}))
+vi.mock('../../data/usage', () => ({ usageDay: (d: Date) => d.toISOString().slice(0, 10), writeUsage: vi.fn() }))
 
 const at = Timestamp.fromMillis(Date.UTC(2026, 9, 31, 9, 12))
 const config: ModelConfig = { memoryGB: 20, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: at }
@@ -92,6 +96,10 @@ beforeEach(() => {
   })
   vi.mocked(saveConfig).mockResolvedValue(undefined)
   vi.mocked(updateMyMember).mockResolvedValue(undefined)
+  vi.mocked(createPresenceWriter).mockImplementation(() => ({ write: vi.fn(), stop: vi.fn(async () => {}) }))
+  vi.mocked(claimHead).mockResolvedValue(false)
+  vi.mocked(releaseHead).mockResolvedValue(undefined)
+  vi.mocked(writeUsage).mockResolvedValue(undefined)
   calls = mockCommands().calls
 })
 afterEach(() => {
@@ -144,6 +152,26 @@ it('pushes runtime_sync once per distinct state', async () => {
   await settle()
   expect(syncs()).toHaveLength(2)
   expect(syncs()[1][0].peers[0]).toMatchObject({ nodeAddr: 'addr-sofia', givenMemoryGB: 24, online: true })
+})
+
+it('stops the runtime on sign-out, and the next sign-in pushes its whole state again', async () => {
+  const before = render(tree({ mine: [my(internetPublic)] }))
+  act(() => feed.members[internetPublic.id](members))
+  await settle()
+  expect(syncs()).toHaveLength(1)
+  const pushed = syncs()[0]
+
+  // A change the signed-out session still had pending is never pushed.
+  before.rerender(tree({ mine: [my(internetPublic, { ...config, memoryGB: 12 })] }))
+  await act(() => stopRuntime())
+  await settle()
+  expect(syncs()).toEqual([pushed, []])
+  before.unmount()
+
+  render(tree({ mine: [my(internetPublic)] }))
+  act(() => feed.members[internetPublic.id](members))
+  await settle()
+  expect(syncs()).toEqual([pushed, [], pushed])
 })
 
 it('a new snapshot of the same state does not delay the push', async () => {
@@ -234,7 +262,9 @@ it('a membership held from another of my machines is not announced, synced or gi
   const elsewhere = [sofia, { ...mira, machineId: 'm-other' }]
   const studio: Loom = { ...lanPublic, id: 'LM-7K3Q-92XD', name: 'Studio' }
   const closed: Loom = { ...lanPublic, id: 'LM-R8WD-5KTX', status: 'closed' }
-  render(tree({ mine: [my(lanPublic), my(studio, null), my(internetPublic), my(closed, null)] }))
+  const serving = { state: 'serving', load: 0.2, layers: null, isHead: false, error: null, usage: { day: '2026-10-31', requestsServed: 0, tokensServed: 0, requestsMade: 0 } } as const
+  const runtimeStatus = { nodeAddr: null, looms: [{ loomId: lanPublic.id, ...serving }, { loomId: internetPublic.id, ...serving }] }
+  render(tree({ mine: [my(lanPublic), my(studio, null), my(internetPublic), my(closed, null)], runtimeStatus }))
   act(() => feed.members[lanPublic.id](elsewhere))
   act(() => feed.members[studio.id](elsewhere))
   act(() => feed.members[internetPublic.id](members))
@@ -242,6 +272,12 @@ it('a membership held from another of my machines is not announced, synced or gi
   expect(argsOf('lan_announce')).toEqual([{ looms: [] }])
   expect(syncs().map((looms) => looms.map((l) => l.loomId))).toEqual([[internetPublic.id]])
   expect(saveConfig).not.toHaveBeenCalled()
+  expect(vi.mocked(createPresenceWriter).mock.calls).toEqual([[internetPublic.id, sampleIdentity.machineId, mira.uid]])
+  // The core serves it and a presence of this machine is in its feed with nobody at the head, yet nothing is claimed.
+  act(() => feed.presence[lanPublic.id]({ [sampleIdentity.machineId]: online({ uid: mira.uid, givenMemoryGB: 20 }) }))
+  act(() => feed.head[lanPublic.id](null))
+  await settle()
+  expect(claimHead).not.toHaveBeenCalled()
 
   // Once my member doc names this machine, the loom is held here.
   act(() => feed.members[studio.id](members))
@@ -249,6 +285,7 @@ it('a membership held from another of my machines is not announced, synced or gi
   expect(argsOf('lan_announce').at(-1)).toEqual({ looms: [{ loomId: studio.id, public: true, name: 'Studio', modelId: studio.modelId }] })
   expect(saveConfig).toHaveBeenCalledTimes(1)
   expect(vi.mocked(saveConfig).mock.calls[0].slice(0, 3)).toEqual([mira.uid, sampleIdentity.machineId, studio.id])
+  expect(vi.mocked(createPresenceWriter).mock.calls.map((c) => c[0])).toEqual([internetPublic.id, studio.id])
 })
 
 it('announces and syncs once the members of every open loom are in; a default config needs only its own', async () => {

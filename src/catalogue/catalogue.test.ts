@@ -20,3 +20,7 @@ it('flags anything that is not an array of objects', () => {
 it('has a model that fits a 16 GB Mac', () =>
   expect(catalogue.some((m) => m.memoryGB <= usableModelMemoryGB({ unifiedMemory: true, ramGB: 16, vramGB: 12 }))).toBe(true))
 it('modelById finds entries', () => expect(modelById(catalogue[0].id)).toBe(catalogue[0]))
+it('has 4 to 6 models and no placeholders', () => { expect(catalogue.length).toBeGreaterThanOrEqual(4); expect(catalogue.length).toBeLessThanOrEqual(6); expect(catalogue.some((m) => m.family === 'placeholder')).toBe(false); });
+it('pins every URL to a commit on huggingface', () => { for (const m of catalogue) expect(m.ggufUrl).toMatch(/^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\/[^/]+\.gguf$/); });
+it('has a permissive license', () => { for (const m of catalogue) expect(['Apache-2.0', 'MIT']).toContain(m.license); });
+it('keeps qwen3-8b-q4km exact', () => { expect(modelById('qwen3-8b-q4km')).toMatchObject({ layers: 36, sizeGB: 5.0, memoryGB: 7.3, sha256: 'd98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785' }); });
