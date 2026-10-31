@@ -1,10 +1,19 @@
+use shareloom_relay::iroh::{qad_when_cert_ready, settings_from, spawn_relay_http};
+
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
+async fn main() -> anyhow::Result<()> {
     let bind = std::env::var("SPEED_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+    let settings = settings_from(|k| std::env::var(k).ok());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
+    let relay = spawn_relay_http(&settings).await?;
+    eprintln!("speed on {bind}, iroh relay on {:?}", relay.http_addr());
+    let qad = qad_when_cert_ready(settings);
     axum::serve(listener, shareloom_relay::speed_router())
         .with_graceful_shutdown(shutdown())
-        .await
+        .await?;
+    qad.abort();
+    relay.shutdown().await?;
+    Ok(())
 }
 
 async fn shutdown() {

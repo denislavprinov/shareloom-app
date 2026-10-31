@@ -1,0 +1,135 @@
+{
+  "build": "b11669",
+  "release": "v0.7.0",
+  "base": {
+    "aarch64-apple-darwin": { "asset": "llama-b11669-bin-macos-arm64.tar.gz", "sha256": "dbed55493d72bc1ba2babc8770d669c2289b5bc4ee9fb2a4dfc158d45b7d13fd", "backend": "metal" },
+    "x86_64-pc-windows-msvc": { "asset": "llama-b11669-bin-win-vulkan-x64.zip", "sha256": "2c07574e7bde71321cb785282b20cc821e951132149eeceeea32ddebdbf0598e", "backend": "vulkan" },
+    "x86_64-unknown-linux-gnu": { "asset": "llama-b11669-bin-ubuntu-vulkan-x64.tar.gz", "sha256": "e8709e5ba6c1b093dea7f3de57f4aba842f9a188fba6b465782d65d6fcfa4d9f", "backend": "vulkan" }
+  },
+  "ci": {
+    "x86_64-unknown-linux-gnu": { "asset": "llama-b11669-bin-ubuntu-x64.tar.gz", "sha256": "cf07c1c112d709bd67e522017471de57ed0ec8bea031d732c5422351c07f65ac", "backend": "cpu" }
+  },
+  "cudaPacks": {
+    "x86_64-pc-windows-msvc": [
+      { "asset": "llama-b11669-bin-win-cuda-12.4-x64.zip", "sha256": "c2da1f73ed176ae093ac5aceb978a7b167a16113f6d74c6789eeaee2135cb8dc", "size": 266582698 },
+      { "asset": "cudart-llama-bin-win-cuda-12.4-x64.zip", "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "size": 391443627 }
+    ],
+    "x86_64-unknown-linux-gnu": [
+      { "asset": "llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz", "sha256": "4703ed1a3cd6e8504affb6cb9866f501e96d634d68a002dc9a8251c9e2819b49", "size": 172525113 },
+      { "asset": "cudart-llama-b11669-bin-ubuntu-cuda-12.8-x64.tar.gz", "sha256": "ab3eda89a82096bcba00b6448218c3c11eec2016b0f38d64884dc29736549f26", "size": 594377811 }
+    ]
+  },
+  "keep": [
+    "^(lib)?ggml[^/]*\\.(dll|so[.0-9]*)$",
+    "^(lib)?llama(-common|-server-impl)?[.0-9]*\\.(dll|so[.0-9]*)$",
+    "^(lib)?mtmd[.0-9]*\\.(dll|so[.0-9]*)$",
+    "^(cudart|cublas|cublasLt)64_[0-9]+\\.dll$",
+    "^lib(cudart|cublas|cublasLt)\\.so[.0-9]*$",
+    "^libomp\\.dll$",
+    "^LICENSE$",
+    "^LICENSE-LLVM-OpenMP$"
+  ],
+  "macLibs": [
+    "libllama-server-impl.dylib", "libllama-common.0.dylib", "libmtmd.0.dylib", "libllama.0.dylib", "libggml.0.dylib",
+    "libggml-cpu.0.dylib", "libggml-blas.0.dylib", "libggml-metal.0.dylib", "libggml-rpc.0.dylib", "libggml-base.0.dylib"
+  ],
+  "files": {
+    "aarch64-apple-darwin": {
+      "LICENSE-llama.cpp": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+      "lib/libggml-base.0.dylib": "35851d2f742b8bdda2ea9707ae4f9b8a8970d38b387ccdeb09fce518c64fda54",
+      "lib/libggml-blas.0.dylib": "12aefdc8dd4873d69554dc85a0dd09fffef9828e1fc9ecf6b48913ef2106b33a",
+      "lib/libggml-cpu.0.dylib": "f29b0322166bc9ea2a1f2482f9cd034959013228831f5bfd06aa770b75dd4d12",
+      "lib/libggml-metal.0.dylib": "448d7eafb7906c4bbd445cac28fad15ae9311b4315461283742a2fb1af2a5653",
+      "lib/libggml-rpc.0.dylib": "547ac08b705a96e82ddb9fcfc2529472f97f5da1957984b3a7652cd5875d452d",
+      "lib/libggml.0.dylib": "a97bc40525aea78834fdf28197b5b21f149b6d5ac2d3b615b95b86f775a69477",
+      "lib/libllama-common.0.dylib": "725c24d32d0abd5fd6d2baf589d5294bfea90c072ed4db99cb62fe88d4ed7f42",
+      "lib/libllama-server-impl.dylib": "f1fb36acea8df4eefd90aafe30af16a1a87d7f8b45da3576a3d64100cf18a435",
+      "lib/libllama.0.dylib": "7d461aace0a3ace6d5733bde2ec2d03b54f00ef620a6f3bbedb735eb1cbb5035",
+      "lib/libmtmd.0.dylib": "b59316a5d3ad780edfe98df05bf4a3f24fd17eb9cc4d5c53324d5ef6882465b2",
+      "shareloom-llama-server-aarch64-apple-darwin": "981b460a278e9a0c880cef32d6fab42785a119084456b16845304cf38c32cf69",
+      "shareloom-rpc-server-aarch64-apple-darwin": "e5e80be949739e616bd11ec7bee841e80d22c11af0e5945bf987cff6e8e6daff"
+    },
+    "x86_64-pc-windows-msvc": {
+      "LICENSE-LLVM-OpenMP": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4",
+      "LICENSE-llama.cpp": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+      "lib/ggml-base.dll": "0a259689ea3c105a8122159eb97fb53733f2531fadd3e9739689961cdab27600",
+      "lib/ggml-cpu-alderlake.dll": "98b3bd12a84e848f57686f6d5f0969654ec79cda0c7636498933ea1063d14aa6",
+      "lib/ggml-cpu-cannonlake.dll": "fef636daea23b26f935cf5983be9a29b79f0541cd148b9d64a32bc9ea0cec704",
+      "lib/ggml-cpu-cascadelake.dll": "b32ee94fa0a366886cd03be48f80f1d8c1bbb338d71fc734a263753ec46aa8fd",
+      "lib/ggml-cpu-cooperlake.dll": "e67357a558e71b834360b6f6d62abc6b9fe19930f6f7dd21ee0339e7b144306e",
+      "lib/ggml-cpu-haswell.dll": "d33deb9bf3dd25427404f0f94a13c6b3da92b9b57b794199a9f354c3a327efb6",
+      "lib/ggml-cpu-icelake.dll": "41abb00a64bbf099c137cdb3b9547c7eb90bcd9c1d7b83238cbf10a74f97addd",
+      "lib/ggml-cpu-ivybridge.dll": "d674c12b3f40d657b0989801699560e68247dbe9509823651b055ac3816ba37c",
+      "lib/ggml-cpu-piledriver.dll": "bb5215c806397adf56e986f52aa0c75b04b3b5b33203a722f647254eae2b94b2",
+      "lib/ggml-cpu-sandybridge.dll": "55d5659b45afcbe7a1d7611ab1914d2888476fc3024933e4b82122cdc58d6fd5",
+      "lib/ggml-cpu-sapphirerapids.dll": "83af3cacf3bf32b98626791358f950da4b45a22af85bde63afe537fe51e60848",
+      "lib/ggml-cpu-skylakex.dll": "20722299dc5e4703056ff95b7ef329c223390ab87469c822721c1e67e4cc2a24",
+      "lib/ggml-cpu-sse42.dll": "1c0fc615b6d97a79e58f33e8a7fb4e8de1834ad0f3f0e00e8943a4d416ddd242",
+      "lib/ggml-cpu-x64.dll": "7c9df996db7fe98510571524e3e62dd267a4034350185014814418dbad3c25ea",
+      "lib/ggml-cpu-zen4.dll": "83ae254f6204670e9011e11db84786122567bde2fab07354e7c4827c18589ee1",
+      "lib/ggml-rpc.dll": "b52bd8eddb79ebd1dc0b832b34483bef23d44a34c6d5639301d92cb971f874a4",
+      "lib/ggml-vulkan.dll": "17fe2fbe2534cd8e29e5190b99a95719b3e0614f7054bca4507d6ee50fca69f2",
+      "lib/ggml.dll": "2649a5d914934188cccbe2c58e4642d2d4408bcda0f7068d58390686bd7ea62f",
+      "lib/libomp.dll": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c",
+      "lib/llama-common.dll": "9adf40bc08e99005699d6397bcacb72c3aced68c9db01f13b5bd31c6abc7b2b5",
+      "lib/llama-server-impl.dll": "24b1249ddd19e3ba3551804707dbe2f3c154c007542899ea8b16d69a94ab6597",
+      "lib/llama.dll": "aacb073c9c0d30090dd3e56f49772545452ccc4fd311efbfdb7d1bba7bbb0bda",
+      "lib/mtmd.dll": "bd4a9dac32ba8b14cf95da3361495380ac556b34f48434ebe477ffef23f40bd1",
+      "shareloom-llama-server-x86_64-pc-windows-msvc.exe": "6a4635aeb35656153d4bfeeddf761d24ed84aada9c9108d580737cbed465141b",
+      "shareloom-rpc-server-x86_64-pc-windows-msvc.exe": "e852937ded50b18b1c22f67d2368dde42decd58ad7be8544cd771608aa6e2bda"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "LICENSE-llama.cpp": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+      "lib/libggml-base.so.0": "2c6ac9a8ae7c1455382c50587fe7d275e0607dfdaec4dcdb18689f31f6174c65",
+      "lib/libggml-cpu-alderlake.so": "703dc62b89d2a6d700b8d276b3b4ae994caa3a315588b6038b4511549c4a308b",
+      "lib/libggml-cpu-cannonlake.so": "b194dc5db78e21796342e573643006bcbd5ac3618b9ccbd08537bae0755c6972",
+      "lib/libggml-cpu-cascadelake.so": "47b94135ee53c347bf90461ea7f9c3a055fa19b9462ff220c90f4cfdfdf79a5c",
+      "lib/libggml-cpu-cooperlake.so": "b8dd831324fcc7e872ed66f840ead7f3cf7c571904db9b61574fb19ce00a935e",
+      "lib/libggml-cpu-haswell.so": "aec8dcc1487baeac0914aa3f6ba747beb868b61cd398e10c40c39addd2f80b64",
+      "lib/libggml-cpu-icelake.so": "eb79f0f5193557c52480cac8c85deb0f0e6793dd1cbd05793752071e5be10205",
+      "lib/libggml-cpu-ivybridge.so": "d2f79bcea05ed9fcf1b9e25bfaa9725655265cb7d7e0df79ffc9e996d1298820",
+      "lib/libggml-cpu-piledriver.so": "c8fec8f0f12d6a1a222c35d265618c582eacc3fd933a76dbd65c587114ed65f0",
+      "lib/libggml-cpu-sandybridge.so": "03a91516104c443a739804eef17c2d02bc6fe428b5399813c7e97e2282d29007",
+      "lib/libggml-cpu-sapphirerapids.so": "8a5d42ed076b212839c656d1e20731fb17b57b9f7ada0197680c735d70f15de2",
+      "lib/libggml-cpu-skylakex.so": "b34c8498cfb5368fd968699df833f956adb35432118074b45c962454ca229515",
+      "lib/libggml-cpu-sse42.so": "81d37cdf3002c8f8f9d44e90fff3d058c4952782aaec1d97bcb375c4db10c659",
+      "lib/libggml-cpu-x64.so": "2d1e8194f441ed4263bb28834cf44801a5e5e0a2592732fab5a2adc76b83290f",
+      "lib/libggml-cpu-zen4.so": "ccb8fff995e04e532dc535eba4d9a84cccd5acd7612326db14710d302f4a8e2f",
+      "lib/libggml-rpc.so": "e28139e2d982fb057b88d243e5b2e9d72c52f8b98ae910b1cf751240ef1f9803",
+      "lib/libggml-vulkan.so": "fc574140b19625f6c549e7cba76dbe555d89b07cdfb50a4f65c500fe08d378b2",
+      "lib/libggml.so.0": "8643a58bb37af6fb153e2ea98b48efa227855725ee51c05f4ca76b9867956463",
+      "lib/libllama-common.so.0": "462f7e9ce1c4c537533f1d4530b37201452599d90128c3c602507b315934e795",
+      "lib/libllama-server-impl.so": "9119be58c6ffa251c824cdf51677215735d6f4bdab131b17e7e549ff4e1ddcf1",
+      "lib/libllama.so.0": "522213ae6b6019ba8d2673e9254990c52f0a1a5fb047c75bfb93be1b34fad839",
+      "lib/libmtmd.so.0": "5dc23ec9996bacb9d2791e06848cce30e33901d131a0c61f9cf2b821a587b17e",
+      "shareloom-llama-server-x86_64-unknown-linux-gnu": "3f2b53013c2eb596c8aca87e4740240a41f95bcebf72e61084d6d5ba0db761cc",
+      "shareloom-rpc-server-x86_64-unknown-linux-gnu": "14c986a62dd4d37672bc5789b01717db590a0dbe6c58219a67c722624621128d"
+    },
+    "x86_64-unknown-linux-gnu/ci": {
+      "LICENSE-llama.cpp": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+      "lib/libggml-base.so.0": "2c6ac9a8ae7c1455382c50587fe7d275e0607dfdaec4dcdb18689f31f6174c65",
+      "lib/libggml-cpu-alderlake.so": "703dc62b89d2a6d700b8d276b3b4ae994caa3a315588b6038b4511549c4a308b",
+      "lib/libggml-cpu-cannonlake.so": "b194dc5db78e21796342e573643006bcbd5ac3618b9ccbd08537bae0755c6972",
+      "lib/libggml-cpu-cascadelake.so": "47b94135ee53c347bf90461ea7f9c3a055fa19b9462ff220c90f4cfdfdf79a5c",
+      "lib/libggml-cpu-cooperlake.so": "b8dd831324fcc7e872ed66f840ead7f3cf7c571904db9b61574fb19ce00a935e",
+      "lib/libggml-cpu-haswell.so": "aec8dcc1487baeac0914aa3f6ba747beb868b61cd398e10c40c39addd2f80b64",
+      "lib/libggml-cpu-icelake.so": "eb79f0f5193557c52480cac8c85deb0f0e6793dd1cbd05793752071e5be10205",
+      "lib/libggml-cpu-ivybridge.so": "d2f79bcea05ed9fcf1b9e25bfaa9725655265cb7d7e0df79ffc9e996d1298820",
+      "lib/libggml-cpu-piledriver.so": "c8fec8f0f12d6a1a222c35d265618c582eacc3fd933a76dbd65c587114ed65f0",
+      "lib/libggml-cpu-sandybridge.so": "03a91516104c443a739804eef17c2d02bc6fe428b5399813c7e97e2282d29007",
+      "lib/libggml-cpu-sapphirerapids.so": "8a5d42ed076b212839c656d1e20731fb17b57b9f7ada0197680c735d70f15de2",
+      "lib/libggml-cpu-skylakex.so": "b34c8498cfb5368fd968699df833f956adb35432118074b45c962454ca229515",
+      "lib/libggml-cpu-sse42.so": "81d37cdf3002c8f8f9d44e90fff3d058c4952782aaec1d97bcb375c4db10c659",
+      "lib/libggml-cpu-x64.so": "2d1e8194f441ed4263bb28834cf44801a5e5e0a2592732fab5a2adc76b83290f",
+      "lib/libggml-cpu-zen4.so": "ccb8fff995e04e532dc535eba4d9a84cccd5acd7612326db14710d302f4a8e2f",
+      "lib/libggml-rpc.so": "e28139e2d982fb057b88d243e5b2e9d72c52f8b98ae910b1cf751240ef1f9803",
+      "lib/libggml.so.0": "8643a58bb37af6fb153e2ea98b48efa227855725ee51c05f4ca76b9867956463",
+      "lib/libllama-common.so.0": "462f7e9ce1c4c537533f1d4530b37201452599d90128c3c602507b315934e795",
+      "lib/libllama-server-impl.so": "9119be58c6ffa251c824cdf51677215735d6f4bdab131b17e7e549ff4e1ddcf1",
+      "lib/libllama.so.0": "522213ae6b6019ba8d2673e9254990c52f0a1a5fb047c75bfb93be1b34fad839",
+      "lib/libmtmd.so.0": "5dc23ec9996bacb9d2791e06848cce30e33901d131a0c61f9cf2b821a587b17e",
+      "shareloom-llama-server-x86_64-unknown-linux-gnu": "3f2b53013c2eb596c8aca87e4740240a41f95bcebf72e61084d6d5ba0db761cc",
+      "shareloom-rpc-server-x86_64-unknown-linux-gnu": "14c986a62dd4d37672bc5789b01717db590a0dbe6c58219a67c722624621128d"
+    }
+  }
+}

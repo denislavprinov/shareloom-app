@@ -37,6 +37,7 @@ npm run emulators            # Auth, Firestore and RTDB emulators for local dev 
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run lint                 # prints nothing on success in agent sessions; npx oxlint -f default prints the summary
 npm run typecheck
+npm run sidecars -- --target <triple>   # the pinned llama.cpp engine into src-tauri/binaries/ (--variant ci: CPU-only Linux)
 npx firebase-tools deploy --only firestore,database --config firebase/firebase.json --project shareloom-d0d23
 ```
 
@@ -55,6 +56,8 @@ Folders appear as Plan 1's tasks create them.
 - `docs/design/shareloom-app-looms.html`: the design source, a standalone mock (views are routed by hash, e.g. `#machine`). The app is a port of it.
 - `docs/superpowers/specs/`: the looms design spec.
 - `scripts/`: `sync-rules-catalogue.ts` writes the model catalogue block into `firebase/firestore.rules`.
+- `scripts/sidecars/`: `fetch-sidecars.mjs` (`npm run sidecars`), the engine pins in `sidecars.lock.json`, its `node:test` file and the engine's saved `--help` text (`help/`).
+- `spikes/`: Plan 3's spike tools, each its own crate outside the app build: `iroh-tunnel/` (`sl-spike`). `README.md` says how to run them and what they found.
 - `src/`: `main.tsx`, `App.tsx`, `vite-env.d.ts` (the `VITE_*` env keys).
 - `src/test/`: `setup.ts`, the Vitest setup with stubs for what jsdom lacks.
 - `src/styles/`: fonts, design tokens, glass, controls, shell, views, sign-in and motion CSS, and the thread colours (`threads.ts`).
@@ -96,6 +99,30 @@ Folders appear as Plan 1's tasks create them.
 - **API model name = loom ID**: the Use tab shows `model: "<loomId>"` as the value that picks the loom on the local endpoint.
 - **Discover "Speed not tested"**: when nothing fails but a speed row has no data (no speed test yet, or the relay was unreachable), the card says `Speed not tested` and keeps the Join button; the join check runs the test.
 - **The background speed test runs only when none is stored; the join check and Create run their own.**
+
+## Spike results
+
+- **Spike C (Task 1), engine:** go; per the owner, `cudaPacks` stays although CUDA isn't benchmarked yet. Run 2026-10-31 on an Apple M5 Mac (16 GB, macOS 26.6.2).
+  - **Pin:** llama.cpp `b11669` (release `v0.7.0`, commit `620d2225c`), every archive and output file pinned by sha256 in `scripts/sidecars/sidecars.lock.json`. `npm run sidecars` verified macOS 13 files, Windows 27, Linux Vulkan 25 and Linux CI 24; a changed digest exits 1 with `sha256 mismatch: lib/libggml.0.dylib`.
+  - **macOS, run:** `--version` prints on stderr `version: 0.7.0-dev (build 11669, commit 620d2225c)` and `built with AppleClang 21.0.0.21000101 for Darwin arm64`. `otool -L` lists only the 10 `macLibs` `@rpath` names, system libraries and frameworks; every dylib resolves from the executable's dir. `--list-devices` shows `MTL0: Apple M5` and `BLAS: Accelerate`. Saved help: llama-server 744 lines, ggml-rpc-server 10 lines (printed on stderr; `-H` defaults to `127.0.0.1`, `-p` to `50052`).
+  - **Prompt logging:** Qwen3-0.6B-Q8_0 on Metal, a chat prompt containing `SL-MARKER-7f3a`: absent from stdout and stderr at the default verbosity (3), so Task 7 needs no `-lv` flag.
+  - **Linux and Windows, static only** (`llvm-objdump`): both Linux executables have `RUNPATH $ORIGIN`; the glibc floor across every ELF output is `GLIBC_2.34` for the Vulkan build and the CI build (`GLIBCXX_3.4.30`).
+  - **Library path:** the executables find their libraries only in their own dir (`@loader_path`, `$ORIGIN`, the exe dir on Windows), not in `lib/`; the checks copied `lib/*` next to them.
+  - **Archive layout:** the macOS and Linux tarballs hold one top-level dir, `llama-b11669/`; the Windows zip is flat and has no `LICENSE` (only `LICENSE-LLVM-OpenMP`), so the script fetches `LICENSE` at the tag. macOS dylibs are `libX.dylib -> libX.0.dylib -> libX.0.<ver>.dylib` chains (install names are the `.0` names); Linux core libraries are `libX.so -> libX.so.0 -> libX.so.0.<ver>` chains and the binaries ask only for the `.so.0` SONAME. On Windows and Linux the backends (`ggml-cpu-*`, `ggml-vulkan`, `ggml-rpc`) load at runtime from the executable's dir, then the cwd; nothing links them, so they ship anyway.
+  - **System prerequisites the bundle doesn't carry:** Windows: the VC++ 2015–2022 runtime (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) and the driver's `vulkan-1.dll`. Linux: `libssl.so.3`, `libcrypto.so.3`, `libgomp.so.1`, `libstdc++.so.6`, `libvulkan.so.1`. macOS: weak `/usr/lib/librdma.dylib` and system frameworks.
+  - **Not run on hardware yet:** the Linux and Windows binaries (`ldd`, `dumpbin /dependents`), the Vulkan build's `--list-devices` and CPU inference without GPU drivers, CUDA vs Vulkan `llama-bench` on NVIDIA, cross-backend RPC (CUDA head with a Vulkan worker on one machine; Metal head with a Vulkan worker across two machines).
+- **Spike A (Task 2), lan RPC over iroh:** go for lan splitting, per the owner, although the tunnel isn't benchmarked yet; two endpoints with one key is no-go. Run 2026-10-31 on one Apple M5 Mac (16 GB, macOS 26.6.2, Wi-Fi), two processes with two key files; the tool is `spikes/iroh-tunnel` (`sl-spike`, see `spikes/README.md`). It ran on `iroh` 1.3.0 with `iroh-relay`, `iroh-base` and `iroh-dns` 1.4.1 and `noq*` 1.4.0; the locks now hold that whole stack at 1.3.0, and the run wasn't repeated.
+  - **Tunnel, one Mac:** `rpc-server -H 127.0.0.1 -p 50052`, `sl-spike worker --rpc-port 50052`, `sl-spike head --peer <id> --listen 127.0.0.1:50060`. The head found the worker by node id via mDNS (`shareloom-lan`) at once, from a headless terminal with no Local Network prompt. `llama-server --rpc 127.0.0.1:50060 --list-devices` printed `MTL0: Apple M5 (12124 MiB, 12123 MiB free)`, `BLAS: Accelerate (0 MiB, 0 MiB free)` and `RPC0: 127.0.0.1:50060 (12124 MiB, 12123 MiB free)`, in that order, so the `-dev` names are `MTL0`, `BLAS`, `RPC0`; it opened two RPC connections, one bi-stream each.
+  - **Paths:** one on each side, `ip:192.168.68.79:<port> ip=true relay=false selected=true` (the Wi-Fi address, rtt 0.5–1.7 ms).
+  - **Two endpoints with one key:** both bind (the lan endpoint and a relay-disabled `shareloom/spike/1` endpoint) and each accepts its own ALPN, but one peer process can't reach both: whichever it dials second fails with `the cryptographic handshake failed: error 120: peer doesn't support any known protocol`, in both orders, 3 runs each. The peer keeps one path per remote id and reuses it, even for a dial with an explicit address, so the second dial lands on the other endpoint. Task 8 therefore uses one endpoint and checks the mode per connection.
+  - **Not run on hardware yet:** everything across two machines: the direct-TCP baseline and the private-address check (Steps 2–3), `llama-bench` tunnel vs direct and the load times (Step 4), the split flags `-dev`/`-ts 3,1` and the CPU-only head (Step 5), each catalogue model split (Step 7), and the go/no-go numbers (Step 8).
+- **Spike B (Task 4), internet streaming over iroh:** go, per the owner, although it ran only on one Mac (loopback). Run 2026-10-31 on the Apple M5 Mac: Task 3's relay on `127.0.0.1:3340` (plain HTTP, QAD off), Qwen3-0.6B-Q8_0 on `llama-server` port 8091, `sl-spike serve-http` and `client-http` (see `spikes/README.md`), "Count from 1 to 50.", 5 runs per mode. `sl-spike` had Spike A's iroh crates; the relay had `iroh-relay` 1.3.0 with `iroh-base` and `iroh-dns` 1.4.1 and `noq*` 1.4.0 (now all 1.3.0; not repeated).
+  - **Address:** `serve-http` waits for `ep.online()` (about 3 s from start here), then prints `{"id":"<64 hex>","addrs":[{"Relay":"http://127.0.0.1:3340/"},{"Ip":"192.168.68.79:64636"}]}`, 147 bytes; presence stores this as `nodeAddr`. Printed before `online()`, it may lack the relay URL.
+  - **Streaming, loopback:** both modes streamed 88–452 content chunks. Time to the response headers: 23.2 ms direct and 34.0 ms relay-only (means), against 32.5 ms for curl's `time_starttransfer` straight to llama-server; 143 and 139 tok/s. `--relay-only` (`clear_ip_transports()`) stayed on `relay:http://127.0.0.1:3340/`; the default client was on `ip:192.168.68.79:<port>` at the first byte and at +10 s (the address carries the IP, so there was no relay-to-direct move to see).
+  - **TTFT and thinking:** llama-server puts Qwen3's thinking in `delta.reasoning_content` (512–2377 chunks per run here), so the first `delta.content` came after 3.3–17.5 s. Compare the time to the headers with the curl baseline, not TTFT.
+  - **Not run on hardware yet:** everything across networks (Steps 1–4): Qwen3-8B-Q4_K_M on B at home, A on a phone hotspot, the deployed relay, the RTTs to the relay and between A and B, the relay-to-direct move within 10 s and the NAT types, and the go/no-go numbers.
+
+Known follow-ups for Task 8, from reading iroh 1.3.0: the lan endpoint advertises every interface address, VPN and Docker ones included, so "private addresses only" needs `RouterBuilder::incoming_filter` (reject non-private `IncomingAddr::Ip`) and an `addr_filter` on what mDNS publishes; and if one key runs two endpoints, a peer that knows both of them merges their addresses (confirmed by Spike A: Task 8 uses one endpoint).
 
 ## Open items
 

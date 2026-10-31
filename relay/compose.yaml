@@ -1,0 +1,33 @@
+services:
+  caddy:
+    image: caddy:2.11.7
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?set RELAY_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    volumes:
+      - caddy_data:/data
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  relay:
+    build: .
+    restart: unless-stopped
+    # Caddy (root) writes its certificates 0600 in 0700 dirs. uid 0 reads them as their owner,
+    # with no capability needed; everything the relay binds is above 1024.
+    user: "0:0"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports:
+      - "7842:7842/udp"
+    environment:
+      SPEED_BIND: 0.0.0.0:8080
+      IROH_RELAY_BIND: 0.0.0.0:3340
+      IROH_QUIC_CERT: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${RELAY_DOMAIN}/${RELAY_DOMAIN}.crt
+      IROH_QUIC_KEY: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${RELAY_DOMAIN}/${RELAY_DOMAIN}.key
+    volumes:
+      - caddy_data:/caddy-data:ro
+volumes:
+  caddy_data:

@@ -16,6 +16,7 @@
     "test:flow": "firebase emulators:exec --only auth,firestore,database --project demo-shareloom --config firebase/firebase.json \"vitest run --project flow\"",
     "emulators": "firebase emulators:start --config firebase/firebase.json --project demo-shareloom --only auth,firestore,database",
     "rules:catalogue": "node scripts/sync-rules-catalogue.ts",
+    "sidecars": "node scripts/sidecars/fetch-sidecars.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

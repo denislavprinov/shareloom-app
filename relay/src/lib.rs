@@ -1,3 +1,5 @@
+pub mod iroh;
+
 use std::convert::Infallible;
 use std::sync::LazyLock;
 
