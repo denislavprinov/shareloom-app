@@ -331,6 +331,6 @@ Four plans, in this order (3's spike can start alongside 1):
 
 - **Release hosting**: the app repo is private, so GitHub Releases aren't downloadable by the public. Make the repo public, or use a separate public releases repo, or another host.
 - **Code signing**: an Apple Developer account (notarization) and a Windows code-signing certificate.
-- **Relay server**: a VPS provider and a domain (placeholder: `relay.shareloom.app`).
+- **Relay server**: a Hetzner Cloud VPS and the domain `loomshare.app`; the relay is `relay.loomshare.app`.
 - **Google sign-in in the app**: a Google OAuth client of type Desktop app in the `shareloom-d0d23` Google Cloud project.
 - **Realtime Database**: needs to be created in the console.

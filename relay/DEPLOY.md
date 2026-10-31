@@ -8,7 +8,7 @@ One small VPS runs two containers (`compose.yaml`):
   Caddy terminates TLS) on `:3340`, and QUIC address discovery (QAD) on UDP `7842` with Caddy's
   certificate, read from Caddy's data volume (mounted read-only).
 
-The app's relay is `SHARELOOM_RELAY_URL`, else the placeholder `https://relay.shareloom.app`.
+The app's relay is `SHARELOOM_RELAY_URL`, else `https://relay.loomshare.app`.
 
 ## Settings
 
@@ -40,7 +40,7 @@ Request to the owner:
 
 > Please create a small VPS (for example Hetzner CX22: 2 vCPU, 4 GB RAM, Ubuntu 24.04, about €4/month)
 > and give me SSH access. Point DNS `A` records (and `AAAA` if it has IPv6) for the relay domain
-> (placeholder `relay.shareloom.app`) to it. Open TCP 80, TCP 443 and UDP 7842 in the provider firewall.
+> (`relay.loomshare.app`) to it. Open TCP 80, TCP 443 and UDP 7842 in the provider firewall.
 > Tell me the domain and a contact email for Let's Encrypt.
 
 Expected: SSH works, and `dig +short <domain>` returns the VPS IP. Read the IPv6 note below before adding

@@ -10,7 +10,7 @@ Current milestone: **Plan 3 runtime and internet split looms**: model downloads,
 the iroh transport, lan splits, internet copies and internet splits, the local endpoint, presence, head
 election, usage and the Use tab chat.
 Status: **Plan 3 code done; internet split code done; owner steps pending** (Plan 1's check of sign-in
-against production; Plan 3's relay VPS and domain, the CUDA pack on an NVIDIA machine, and the lan and
+against production; Plan 3's CUDA pack on an NVIDIA machine, and the lan and
 copies scripts in `docs/testing/` on real machines and networks; the split run in
 `docs/testing/two-machine-internet-split.md`).
 
@@ -113,7 +113,7 @@ Folders appear as Plan 1's tasks create them.
 - **RAM and VRAM are rounded to whole GiB** (`gib_rounded`), so a 16 GB machine that reports about 15.6 GiB passes a 16 GB minimum.
 - **Network ID** is `hex(sha256("{mac}|{subnet}"))[..16]`, from the default gateway's MAC (lowercase, colon form) and the subnet; when the OS can't resolve the gateway MAC (netdev's zero MAC), the gateway's IP address stands in for it.
 - **Network name** (`networkName`) comes only from Windows (`netsh`) and Linux (`nmcli`) Wi-Fi, and only when the OS allows it (Windows 11 24H2 needs location permission); otherwise, and on every Mac, it is `null`, and the UI shows it only when non-null.
-- **Speed test** (`speed_test`, against the relay's `/speed/*`): 4 streams, 25 MiB down and 8 MiB up per stream, each phase capped at 8 s, latency the median of 5 pings after one warm-up; a phase that measured nothing is an error, never 0 Mbps. The relay is `SHARELOOM_RELAY_URL` (runtime, then build time), else `https://relay.shareloom.app`; a local relay runs on `127.0.0.1:8787` (`SPEED_BIND=127.0.0.1:8787`), because 8080 is the Firestore emulator's.
+- **Speed test** (`speed_test`, against the relay's `/speed/*`): 4 streams, 25 MiB down and 8 MiB up per stream, each phase capped at 8 s, latency the median of 5 pings after one warm-up; a phase that measured nothing is an error, never 0 Mbps. The relay is `SHARELOOM_RELAY_URL` (runtime, then build time), else `https://relay.loomshare.app`; a local relay runs on `127.0.0.1:8787` (`SPEED_BIND=127.0.0.1:8787`), because 8080 is the Firestore emulator's.
 - **LAN beacon** (`_shareloom._udp`): TXT keys `v key mid net` on every loom, plus `id name model` on public looms only; the SRV record's port 41414 is required by mDNS but nothing listens on it.
 - **Model files** live at `<model_dir>/<modelId>.gguf` (`<modelId>.gguf.part` while downloading), with `model_dir` = `<app_data_dir>/models`; `model_disk_usage` scans there and the probe's `freeDiskGB` is measured there.
 - **API model name = loom ID**: the Use tab shows `model: "<loomId>"` as the value that picks the loom on the local endpoint.
@@ -159,7 +159,7 @@ Known follow-ups for Task 8, from reading iroh 1.3.0: the lan endpoint advertise
 
 - **Release hosting**: the app repo is private, so releases go to the public `denislavprinov/shareloom-releases` (see Distribution), which doesn't exist yet. The owner creates it (public, with a first commit so `main` exists: drafts target it and `latest.json` lands on it) and the `RELEASES_TOKEN` secret (`docs/releasing.md`).
 - **Code signing**: an Apple Developer account (notarization) and a Windows code-signing certificate.
-- **Relay server**: a VPS provider and a domain. The relay domain `relay.shareloom.app` (the default of `relay_base_url()`) is a placeholder until the owner confirms it.
+- **Relay server**: deployed 2026-11-01. `relay.loomshare.app` (the default of `relay_base_url()`) runs on a Hetzner Cloud CX23 (`2.29.130.36`, x86, Ubuntu 24.04 with Docker, Hetzner firewall `relay`: TCP 22, 80, 443, UDP 7842) per `relay/DEPLOY.md`; the domain `loomshare.app` is at Hostinger (one `A` record, no `AAAA`), and the server keeps `RELAY_DOMAIN` and `ACME_EMAIL` in `~/shareloom-relay/.env`. Not measured yet: relayed traffic between two networks.
 - **Orphaned model files**: models orphaned by a removal while the app was closed stay on disk (the UI deletes a model only when it sees a loom leave My looms while it runs).
 - **Lan peer with an internet path**: two machines that share a lan loom and any internet loom can't keep a lan split. iroh keeps one address set per remote, a `Mode::Internet` dial with a presence `nodeAddr` adds its relay URL to it (a copies loom's `poll_peers` every 10 s, a split internet loom's RPC and chats), and every later lan connection to that peer then gains a relay path and is closed with 451 (Task 8's known limit). On one host that happens every time (`tests/security.rs`); not measured on hardware. The lan head then serves alone, and the dropped worker reports "Waiting for a head". The lan rule fails safe (no lan traffic leaves the network); the split script's step 9 checks it.
 - **Lan looms with a VPN on both machines**: iroh opens paths over every interface address, so when both machines run the same VPN (Tailscale's `100.64/10` or its IPv6, WireGuard) a lan connection can gain a path through it and is closed with 451 `lan only`. VPN prefixes never count as on-link, by design. Not measured on hardware. (Dual-stack LANs with SLAAC global IPv6 are fixed: see the Lan looms decision. Before the fix, the loopback lan tests failed on a Mac on a phone hotspot, 2026-10-31.)

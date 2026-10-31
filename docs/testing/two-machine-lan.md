@@ -50,7 +50,7 @@ result; file a bug for any mismatch and fix it in the owning task's code before 
    `or net fe80::/10` inside the brackets: traffic between A and B on that prefix stays on the
    link.
    - Expected: no packets except DNS, Firebase (Google addresses) and NTP, and nothing to the relay
-     host (resolve `relay.shareloom.app`, or the host in `SHARELOOM_RELAY_URL`, and check that none
+     host (resolve `relay.loomshare.app`, or the host in `SHARELOOM_RELAY_URL`, and check that none
      of its addresses shows up).
 7. **No internet.** Unplug the router's WAN cable, then chat from B again.
    - Expected: chat still works: the split and its tunnels need only the LAN. Plug the cable back

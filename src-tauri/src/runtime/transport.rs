@@ -50,7 +50,7 @@ pub const ALPN_HTTP: &[u8] = b"shareloom/http/1";
 /// The mDNS service iroh announces lan endpoints under (`_shareloom-lan._udp`, in `Info.plist`).
 const MDNS_SERVICE: &str = "shareloom-lan";
 /// Used only when every configured relay URL fails to parse.
-const FALLBACK_RELAY_URL: &str = "https://relay.shareloom.app";
+const FALLBACK_RELAY_URL: &str = "https://relay.loomshare.app";
 /// The RTDB rules' limit on a presence `nodeAddr` (`firebase/database.rules.json`).
 const NODE_ADDR_MAX: usize = 1024;
 const MAX_FRAME: usize = 16 * 1024;
@@ -1523,7 +1523,7 @@ mod tests {
 
     #[test]
     fn iroh_relay_url_from_prefers_runtime_then_compiled_then_base() {
-        let base = || "https://relay.shareloom.app".to_owned();
+        let base = || "https://relay.loomshare.app".to_owned();
         let url = |s: &str| s.parse::<RelayUrl>().unwrap();
         assert_eq!(
             iroh_relay_url_from(
@@ -1543,11 +1543,11 @@ mod tests {
         );
         assert_eq!(
             iroh_relay_url_from(Some(String::new()), Some(""), base()),
-            url("https://relay.shareloom.app")
+            url("https://relay.loomshare.app")
         );
         assert_eq!(
             iroh_relay_url_from(None, None, base()),
-            url("https://relay.shareloom.app")
+            url("https://relay.loomshare.app")
         );
     }
 

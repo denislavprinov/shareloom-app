@@ -11,10 +11,9 @@ code before the release.
 - **Machine B** on a phone hotspot, so A and B are on different networks and NATs.
 - Both run the same build of this branch and are signed in with different accounts.
 - **The relay:** both machines need one relay they can reach from the internet: the deployed
-  `shareloom-relay` (`relay/DEPLOY.md`; the app's default is `https://relay.shareloom.app`, a
-  placeholder until the owner confirms the domain), or another one set with `SHARELOOM_RELAY_URL`
-  (and `SHARELOOM_IROH_RELAY_URL` when the iroh relay runs on another port than the speed server).
-  A relay on `127.0.0.1` can't serve two networks.
+  `shareloom-relay` (`relay/DEPLOY.md`; the app's default is `https://relay.loomshare.app`), or
+  another one set with `SHARELOOM_RELAY_URL` (and `SHARELOOM_IROH_RELAY_URL` when the iroh relay runs
+  on another port than the speed server). A relay on `127.0.0.1` can't serve two networks.
 - Each machine has at least the memory and disk `qwen3-8b-q4km` asks for: an internet loom runs a
   whole copy on every serving machine.
 

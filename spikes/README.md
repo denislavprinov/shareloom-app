@@ -217,7 +217,7 @@ so the numbers say nothing about real networks. Streaming over iroh stays **go**
 {"id":"9c04b09de49a7f2279cc14629516574c85de0ce4b39aa2973d5fd423899ed8ca","addrs":[{"Relay":"http://127.0.0.1:3340/"},{"Ip":"192.168.68.79:64636"}]}
 ```
 
-147 bytes: the relay URL and one IPv4 address. `https://relay.shareloom.app/` would add 6 bytes, and each
+147 bytes: the relay URL and one IPv4 address. `https://relay.loomshare.app/` would add 6 bytes, and each
 further IPv4 address about 30.
 
 ### Streaming (Steps 2 and 3, loopback)
