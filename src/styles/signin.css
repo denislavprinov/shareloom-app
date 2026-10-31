@@ -117,11 +117,13 @@
   color: var(--ink-3);
 }
 
+/* padding resets the views' unscoped .row (mockup section 10), which loads before this file. */
 .signin .row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+  padding: 0;
   font-size: 13.5px;
 }
 
@@ -145,7 +147,10 @@
   margin-top: -16px;
 }
 
+/* display and max-width reset the views' chat .msg (mockup section 11). */
 .signin .msg {
+  display: block;
+  max-width: none;
   margin: 0;
   padding: 10px 14px;
   border-radius: 12px;

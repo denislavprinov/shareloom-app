@@ -27,6 +27,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:emulator
+      - run: npm run test:flow
 
   rust:
     runs-on: ubuntu-24.04
@@ -37,7 +38,9 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            relay
       # generate_context! may need frontendDist (../dist) to exist.
       - run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
       - run: cargo fmt --check
@@ -46,3 +49,9 @@ jobs:
         working-directory: src-tauri
       - run: cargo test --locked
         working-directory: src-tauri
+      - run: cargo fmt --check
+        working-directory: relay
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: relay
+      - run: cargo test --locked
+        working-directory: relay

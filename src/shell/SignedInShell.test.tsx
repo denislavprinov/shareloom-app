@@ -1,16 +1,48 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { User } from 'firebase/auth'
 import { reconcileAcl } from '../data/acl'
+import { subscribeMyLooms } from '../data/looms'
+import { subscribeOwnerPendingRequests } from '../data/requests'
 import { ensureUserDoc } from '../data/users'
 import { clearMocks, mockCommands } from '../ipc/mocks'
+import { internetPublic, requests } from '../views/common/fixtures'
 import { SignedInShell } from './SignedInShell'
 
+// Every data export the providers, the background hooks and the views call: a factory without one throws
+// `No "x" export is defined on the mock`, and a module left unmocked reaches `dataContext()`.
+const { sub, write } = vi.hoisted(() => ({
+  /** A subscription that calls back at once with `value` (its callback is argument `cbAt`); unsubscribing is a no-op. */
+  sub: (cbAt: number, value: unknown) => vi.fn((...a: unknown[]) => {
+    ;(a[cbAt] as (v: unknown) => void)(value)
+    return () => {}
+  }),
+  write: () => vi.fn(async (..._a: unknown[]) => {}),
+}))
+
 vi.mock('firebase/auth')
+vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.1.0' }))
 vi.mock('../lib/firebase', () => ({ auth: {} }))
 vi.mock('../data/users', () => ({ ensureUserDoc: vi.fn() }))
 vi.mock('../data/acl', () => ({ reconcileAcl: vi.fn() }))
+vi.mock('../data/looms', () => ({
+  subscribeMyLooms: sub(1, []), subscribePublicLooms: sub(0, []), subscribeLoom: sub(1, null),
+  getLoom: vi.fn(async () => null), createLoom: write(), updateLoom: write(), transferOwnership: write(), closeLoom: write(),
+}))
+vi.mock('../data/requests', () => ({
+  subscribeMyPendingRequests: sub(1, []), subscribeOwnerPendingRequests: sub(1, []), subscribePendingRequests: sub(1, []),
+  subscribeMyRequest: sub(2, null),
+  sendJoinRequest: write(), withdrawJoinRequest: write(), approveJoinRequest: write(), declineJoinRequest: write(),
+  canRequestAgainAt: () => null,
+}))
+vi.mock('../data/configs', () => ({ subscribeConfigs: sub(2, {}), saveConfig: write() }))
+vi.mock('../data/machines', () => ({ getMachine: vi.fn(async () => null), saveMachine: write() }))
+vi.mock('../data/members', () => ({
+  subscribeMembers: sub(1, []), removeMember: write(), leaveLoom: write(), updateMyMember: write(),
+}))
+vi.mock('../data/presence', () => ({ subscribePresence: sub(1, {}), subscribeHead: sub(1, null) }))
+vi.mock('../data/usage', () => ({ usageDay: () => '2026-10-31', subscribeUsageForDay: sub(2, []) }))
 
 const BANNER = 'Check your inbox for a link to verify your email.'
 
@@ -27,6 +59,7 @@ beforeEach(() => {
   mockCommands()
 })
 afterEach(() => {
+  cleanup()   // before clearMocks: unmounting stops the LAN beacon through the mock core
   clearMocks()
   vi.clearAllMocks()
   history.replaceState(null, '', '#')
@@ -39,7 +72,7 @@ describe('SignedInShell', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'My looms' })).toBeInTheDocument()
     expect(document.title).toBe('My looms · Shareloom')
     expect(screen.getByRole('main')).toHaveAttribute('id', 'main')
-    expect(screen.getByRole('link', { name: 'My looms' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: /^My looms/ })).toHaveAttribute('aria-current', 'page')
     await waitFor(() => expect(reconcileAcl).toHaveBeenCalledWith('u1'))
   })
 
@@ -50,7 +83,7 @@ describe('SignedInShell', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Discover' })).not.toHaveFocus()
     main.scrollTop = 240
 
-    await userEvent.click(screen.getByRole('link', { name: 'My looms' }))
+    await userEvent.click(screen.getByRole('link', { name: /^My looms/ }))
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'My looms' })).toHaveFocus())
     expect(main.scrollTop).toBe(0)
     expect(document.title).toBe('My looms · Shareloom')
@@ -66,5 +99,22 @@ describe('SignedInShell', () => {
     rerender(<SignedInShell user={userOf({ emailVerified: false })} />)
     expect(screen.queryByText(BANNER)).toBeNull()
     await waitFor(() => expect(reconcileAcl).toHaveBeenCalled())
+  })
+
+  it('shows my looms count, the requests waiting and this machine in the sidebar', async () => {
+    vi.mocked(subscribeMyLooms).mockImplementationOnce((_uid, cb) => {
+      cb([{ loom: internetPublic, role: 'owner' }])
+      return () => {}
+    })
+    vi.mocked(subscribeOwnerPendingRequests).mockImplementationOnce((_uid, cb) => {
+      cb(requests)
+      return () => {}
+    })
+    render(<SignedInShell user={userOf()} />)
+    // The count joins the link's name, hence the prefix match.
+    const link = screen.getByRole('link', { name: /^My looms/ })
+    expect(link.querySelector('.nav__count')).toHaveTextContent('1')
+    expect(within(link).getByLabelText('1 join requests waiting')).toHaveTextContent('1')
+    expect(await screen.findByRole('link', { name: 'Mira’s MacBook Pro · Online' })).toHaveAttribute('href', '#machine')
   })
 })

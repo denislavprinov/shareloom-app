@@ -29,13 +29,24 @@ iroh-base = { version = "=1.3.0", features = ["key"] }
 uuid = { version = "=1.28.0", features = ["v4"] }
 getrandom = "=0.4.3"
 base64 = "=0.23.1"
-reqwest = { version = "=0.13.5", features = ["json", "form"] }
+reqwest = { version = "=0.13.5", features = ["json", "form", "stream"] }
+futures-util = "=0.3.33"
 url = "=2.5.8"
 sha2 = "=0.11.1"
+netdev = "=0.46.3"
+mdns-sd = "=0.21.5"
+hex = "=0.4.3"
 thiserror = "=2.0.21"
 tokio = { version = "=1.53.3", features = ["net", "time", "sync", "io-util", "macros", "rt"] }
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system", "disk"] }
+whoami = "=2.1.3"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+nvml-wrapper = "=0.13.0"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
 tauri = { version = "=2.12.4", features = ["tray-icon", "test"] }
 tokio = { version = "=1.53.3", features = ["test-util"] }
+shareloom-relay = { path = "../relay" }
+axum = "=0.8.9"

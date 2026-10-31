@@ -1,0 +1,46 @@
+// What a machine is doing in a loom, for `StatusBlock`: this machine from `runtime_status` and its
+// config, other members from presence. Pure.
+import type { NetworkMode, Presence, RuntimeStatus } from '../../data/types'
+import { gbText } from './format'
+
+export interface StatusView { kind: 'serving' | 'downloading' | 'loading' | 'paused' | 'waiting' | 'offline' | 'error'; label: string; sub: string; progress: number | null }
+
+const view = (kind: StatusView['kind'], label: string, sub = '', progress: number | null = null): StatusView => ({ kind, label, sub, progress })
+
+function serving(network: NetworkMode, layers: [number, number] | null, layerCount: number, sharePct: number | null, isHead: boolean): StatusView {
+  if (network === 'internet') return view('serving', 'Serving', sharePct === null ? 'Full copy' : `Full copy · ${sharePct}% of requests`)
+  const parts: string[] = []
+  if (layers) parts.push(`layers ${layers[0]}–${layers[1]} of ${layerCount}`)
+  if (isHead) parts.push('head')
+  return view('serving', 'Serving', parts.join(' · '))
+}
+
+export function myStatus(a: { network: NetworkMode; runtime: RuntimeStatus['looms'][number] | null; paused: boolean; progress: { bytes: number; total: number } | null; sizeGB: number; layerCount: number; memberCount: number; cap: number; sharePct: number | null }): StatusView {
+  const r = a.runtime
+  if (a.paused) return view('paused', 'Paused')
+  switch (r?.state) {
+    case 'downloading': {
+      const p = a.progress
+      const pct = p && p.total > 0 ? Math.min(100, Math.floor((p.bytes * 100) / p.total)) : 0
+      const done = p && p.total > 0 ? Math.min(a.sizeGB, (a.sizeGB * p.bytes) / p.total) : 0
+      return view('downloading', `Downloading ${pct}%`, `${gbText(done)} of ${gbText(a.sizeGB)} GB`, pct)
+    }
+    case 'loading': return view('loading', 'Loading')
+    case 'serving': return serving(a.network, r.layers, a.layerCount, a.sharePct, r.isHead)
+    case 'paused': return view('paused', 'Paused', r.error ?? '')
+    case 'error': return view('error', 'Error', r.error ?? '')
+    default: return view('waiting', 'Idle', a.network === 'lan' ? `${a.memberCount} of ${a.cap} joined` : '')
+  }
+}
+
+export function memberStatus(a: { network: NetworkMode; presence: Presence | undefined; layerCount: number; sharePct: number | null }): StatusView {
+  const p = a.presence
+  switch (p?.state) {
+    case undefined: return view('offline', 'Offline')
+    case 'serving': return serving(a.network, p.layers, a.layerCount, a.sharePct, false)
+    case 'downloading': return view('downloading', 'Downloading')
+    case 'loading': return view('loading', 'Loading')
+    case 'paused': return view('paused', 'Paused')
+    case 'idle': return view('waiting', 'Idle')
+  }
+}

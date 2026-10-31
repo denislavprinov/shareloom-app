@@ -1,21 +1,42 @@
 import type { User } from 'firebase/auth'
 import { useEffect, useRef } from 'react'
+import { Announcer } from '../views/common/announce'
+import { BackgroundSync } from '../views/common/background'
+import { HintLayer } from '../views/common/Hint'
+import { LoomsProvider, useLooms } from '../views/common/LoomsContext'
+import { MachineProvider, useMachine } from '../views/common/MachineContext'
 import { useRoute } from './router'
 import { ROUTES } from './routes'
 import { SessionProvider, useSession } from './session'
 import { Sidebar } from './Sidebar'
 
-/** Signed in: the session, then the window shell. */
+/** Signed in: the session, then this machine and the person's looms, the background work and the window shell. */
 export function SignedInShell({ user }: { user: User }) {
   return (
     <SessionProvider user={user}>
-      <Shell />
+      <Providers />
     </SessionProvider>
+  )
+}
+
+function Providers() {
+  const { user, identity } = useSession()
+  return (
+    <MachineProvider uid={user.uid}>
+      <LoomsProvider uid={user.uid} machineId={identity?.machineId ?? null}>
+        <BackgroundSync />
+        <HintLayer />
+        <Announcer />
+        <Shell />
+      </LoomsProvider>
+    </MachineProvider>
   )
 }
 
 function Shell() {
   const { user } = useSession()
+  const { ready, mine, pendingTotal } = useLooms()
+  const { probe } = useMachine()
   const route = useRoute()
   const { title, component: View } = ROUTES[route.name]
   const mainRef = useRef<HTMLElement>(null)
@@ -40,7 +61,12 @@ function Shell() {
 
   return (
     <div className="shell">
-      <Sidebar route={route} />
+      <Sidebar
+        route={route}
+        myLoomsCount={ready ? mine.length : undefined}
+        pendingRequests={pendingTotal}
+        machine={probe ? { name: probe.name, online: probe.networkId !== null } : undefined}
+      />
       <main className="main" id="main" ref={mainRef}>
         <div className="view">
           {unverified && <p className="eyebrow">Check your inbox for a link to verify your email.</p>}

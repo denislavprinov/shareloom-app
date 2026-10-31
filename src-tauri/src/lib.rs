@@ -1,5 +1,7 @@
 pub mod auth;
+mod config;
 pub mod error;
+pub mod lan;
 pub mod machine;
 pub mod paths;
 pub mod runtime;
@@ -22,6 +24,11 @@ macro_rules! app_handlers {
             $crate::runtime::runtime_status,
             $crate::runtime::endpoint_info,
             $crate::auth::google::google_sign_in,
+            $crate::machine::speed::speed_test,
+            $crate::machine::probe::machine_probe,
+            $crate::machine::disk::model_disk_usage,
+            $crate::lan::beacon::lan_announce,
+            $crate::lan::beacon::lan_scan,
         ]
     };
 }
@@ -44,6 +51,7 @@ pub fn run() {
                 .build(),
         )
         .manage(runtime::RuntimeState::default())
+        .manage(lan::beacon::LanState::default())
         .manage(auth::google::GoogleSignIn::default())
         .setup(|app| {
             app.manage(paths::AppPaths::resolve(app.handle())?);
@@ -62,11 +70,14 @@ pub fn run() {
         .invoke_handler(app_handlers!())
         .build(tauri::generate_context!())
         .expect("error while building Shareloom")
-        .run(|_app, _event| {
-            // Named with `_`: on Linux/Windows the cfg removes the body, and unused names fail `clippy -D warnings`.
+        .run(|app, event| {
+            // Unregisters the beacons: the daemon sends goodbye packets before the process ends.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<lan::beacon::LanState>().shutdown();
+            }
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = _event {
-                tray::show_main(_app);
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main(app);
             }
         });
 }

@@ -27,6 +27,17 @@ export default mergeConfig(
             hookTimeout: 30_000,
           },
         },
+        {
+          extends: true,
+          test: {
+            name: 'flow',
+            environment: 'node',
+            include: ['src/**/*.integration.test.ts'],
+            env: { VITE_USE_EMULATORS: '1' },
+            fileParallelism: false,
+            testTimeout: 30_000,
+          },
+        },
       ],
     },
   }),

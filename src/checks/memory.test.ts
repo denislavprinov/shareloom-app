@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { internetRamFloorGB, meetsMemoryFloor, memoryFloor, usableModelMemoryGB } from './memory'
+import type { Minimums } from '../data/types'
+import { gte, internetRamFloorGB, meetsMemoryFloor, memoryFloor, minimumUsableGB, tenths, usableModelMemoryGB } from './memory'
+
+const minimums = (m: Partial<Minimums>): Minimums => ({
+  cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 8, os: ['macos', 'windows', 'linux'],
+  downMbps: null, upMbps: null, latencyMs: null, ...m,
+})
 
 it.each([
   [{ unifiedMemory: true, ramGB: 36, vramGB: 27 }, 27],
@@ -30,3 +36,19 @@ it('memoryFloor names the field to raise', () => {
   expect(memoryFloor('vram', 7.5)).toEqual({ field: 'vramGB', gb: 8 })
   expect(memoryFloor('any', 7.5)).toEqual({ field: 'ramGB', gb: 13 })
 })
+it('minimumUsableGB: vram 16 → 16; ram 16 without a VRAM minimum → 9.6; ram 3 → 1.8 (not 1.7999…)', () => {
+  expect(minimumUsableGB(minimums({ gpu: 'vram', vramGB: 16, ramGB: 8 }))).toBe(16)
+  expect(minimumUsableGB(minimums({ gpu: 'any', ramGB: 16 }))).toBe(9.6)
+  expect(minimumUsableGB(minimums({ gpu: 'none', ramGB: 3 }))).toBe(1.8)
+  // floors like the probe, so a machine with exactly the minimums agrees with the minimum
+  expect(minimumUsableGB(minimums({ ramGB: 15.999 }))).toBe(usableModelMemoryGB({ unifiedMemory: false, ramGB: 15.999, vramGB: null }))
+})
+it('tenths and gte compare at 0.1 GB: gte(12 / 0.6 * 0.6, 12) is true', () => {
+  expect(tenths(0.6 * 3)).toBe(1.8)
+  expect(tenths(0.1 + 0.2)).toBe(0.3)
+  expect(gte(12 / 0.6 * 0.6, 12)).toBe(true)
+  expect(gte(12 / 0.6, 20)).toBe(true)
+  expect(gte(20, 12 / 0.6)).toBe(true)
+  expect(gte(11.9, 12)).toBe(false)
+})
+it('internetRamFloorGB(13) is 22', () => expect(internetRamFloorGB(13)).toBe(22))

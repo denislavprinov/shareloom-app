@@ -12,10 +12,11 @@ interface SegmentedProps<T> {
   options: SegmentedOption<T>[]
   onChange: (value: T) => void
   className?: string
+  disabled?: boolean
 }
 
 /** Toggle buttons over a glass thumb that slides under the pressed one. */
-export function Segmented<T extends string | number>({ label, value, options, onChange, className }: SegmentedProps<T>) {
+export function Segmented<T extends string | number>({ label, value, options, onChange, className, disabled }: SegmentedProps<T>) {
   const groupRef = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLSpanElement>(null)
   const [ready, setReady] = useState(false)
@@ -57,6 +58,7 @@ export function Segmented<T extends string | number>({ label, value, options, on
           key={option.value}
           type="button"
           aria-pressed={option.value === value}
+          disabled={disabled}
           onClick={() => onChange(option.value)}
         >
           {option.label}

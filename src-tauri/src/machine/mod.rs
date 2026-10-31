@@ -1,4 +1,8 @@
+pub mod disk;
+pub mod gpu;
 pub mod identity;
+pub mod probe;
+pub mod speed;
 
 use serde::Serialize;
 use tauri::{AppHandle, Runtime};

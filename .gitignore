@@ -37,3 +37,4 @@ firebase-debug.log*
 
 # Rust
 src-tauri/target/
+relay/target/

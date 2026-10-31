@@ -30,3 +30,20 @@ export function meetsMemoryFloor(min: Pick<Minimums, 'gpu' | 'vramGB' | 'ramGB'>
     ? min.vramGB !== null && min.vramGB >= memoryGB
     : min.ramGB >= internetRamFloorGB(memoryGB)
 }
+
+/** Round to 0.1 GB: `0.6 * 3` is 1.7999999999999998, which prints and compares as 1.8. */
+export function tenths(x: number): number {
+  return Math.round(x * 10) / 10
+}
+
+/** `a >= b` in whole tenths of a GB, never raw floats. */
+export function gte(a: number, b: number): boolean {
+  return Math.round(a * 10) >= Math.round(b * 10)
+}
+
+/** What a loom's minimums guarantee per member: a VRAM minimum in full, else the RAM minimum at 0.6 (floored like the probe). */
+export function minimumUsableGB(m: Minimums): number {
+  return m.gpu === 'vram' && m.vramGB != null
+    ? m.vramGB
+    : usableModelMemoryGB({ unifiedMemory: false, ramGB: m.ramGB, vramGB: null })
+}
