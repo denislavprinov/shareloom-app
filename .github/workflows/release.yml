@@ -1,0 +1,460 @@
+name: Release
+
+# A `v*` tag builds every platform into a draft release in RELEASES_REPO (docs/releasing.md). A manual dispatch is a
+# dry run: it builds and uploads workflow artifacts, and publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASES_REPO: ${{ vars.RELEASES_REPO || 'denislavprinov/shareloom-releases' }}
+  # A dispatch on a tag ref stays a dry run.
+  IS_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    # bash -eo pipefail, as in `build`: without pipefail a failed command before a pipe goes unnoticed.
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
+      version: ${{ steps.version.outputs.version }}
+      updater_key: ${{ steps.flags.outputs.updater_key }}
+      mac_signed: ${{ steps.flags.outputs.mac_signed }}
+      win_signed: ${{ steps.flags.outputs.win_signed }}
+      releases_owner: ${{ steps.flags.outputs.releases_owner }}
+      releases_name: ${{ steps.flags.outputs.releases_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+
+      # A secret can't be read in `if:`, so the flags step turns "is it set" into job outputs. A tag build without
+      # the updater key or RELEASES_TOKEN stops here.
+      - name: Flags
+        id: flags
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
+          HAS_MAC: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' && vars.APPLE_SIGNING_IDENTITY != '' }}
+          HAS_WIN: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_TENANT_ID != '' && vars.AZURE_SIGNING_ENDPOINT != '' && vars.AZURE_SIGNING_ACCOUNT != '' && vars.AZURE_SIGNING_PROFILE != '' }}
+        run: node scripts/release/ci.mjs flags >> "$GITHUB_OUTPUT"
+
+      - name: Version
+        id: version
+        run: |
+          if [ "$IS_TAG" = true ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(node -p "require('./package.json').version")
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tag against the versions and CHANGELOG.md
+        if: env.IS_TAG == 'true'
+        run: node scripts/release/version.mjs check --tag "$GITHUB_REF_NAME"
+
+      # Every catalogue model's URL, size and sha256 still resolve on Hugging Face.
+      - name: Check the model catalogue
+        if: env.IS_TAG == 'true'
+        run: node scripts/catalogue/check-catalogue.mjs
+
+      # Fails before any build when the signing key doesn't match plugins.updater.pubkey (installed apps would reject
+      # the update).
+      - name: Check the updater key against plugins.updater.pubkey
+        if: env.IS_TAG == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          echo x > "$RUNNER_TEMP/k.txt"
+          npx tauri signer sign "$RUNNER_TEMP/k.txt"
+          node scripts/release/manifest.mjs key-check --pubkey-from src-tauri/tauri.conf.json --sig "$RUNNER_TEMP/k.txt.sig"
+
+      # Reuses the tag's draft when a run is repeated; a published release is never touched. A reused draft loses every
+      # build-info-*.json: each build job uploads its own again as its last step, so only a platform that finished this
+      # attempt vouches for its bundles.
+      - name: Create or reuse the draft release
+        id: draft
+        if: env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Into a file first: under pipefail, `gh … | head -n1` could fail with SIGPIPE, and a failed lookup must
+          # never look like "no draft yet".
+          gh api "repos/$RELEASES_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | \"\(.id) \(.draft)\"" > "$RUNNER_TEMP/releases.txt"
+          found=$(head -n1 "$RUNNER_TEMP/releases.txt")
+          if [ -n "$found" ]; then
+            id="${found%% *}"
+            if [ "${found#* }" != true ]; then
+              echo "::error::$GITHUB_REF_NAME is already published in $RELEASES_REPO."
+              exit 1
+            fi
+            echo "Reusing the draft release $id."
+            gh api "repos/$RELEASES_REPO/releases/$id/assets" --paginate --jq '.[] | select(.name | startswith("build-info-")) | "\(.id) \(.name)"' > "$RUNNER_TEMP/build-info.txt"
+            while read -r asset name; do
+              gh api -X DELETE "repos/$RELEASES_REPO/releases/assets/$asset"
+              echo "Deleted $name from the draft."
+            done < "$RUNNER_TEMP/build-info.txt"
+          else
+            node --input-type=module -e "import { readFileSync, writeFileSync } from 'node:fs'; import { changelogSection } from './scripts/release/version.mjs'; writeFileSync(process.env.RUNNER_TEMP + '/notes.md', changelogSection(readFileSync('CHANGELOG.md', 'utf8'), process.argv[1]) ?? '')" "$VERSION"
+            pre=$(node --input-type=module -e "import { isPrerelease } from './scripts/release/version.mjs'; console.log(isPrerelease(process.argv[1]))" "$VERSION")
+            id=$(gh api -X POST "repos/$RELEASES_REPO/releases" -f tag_name="$GITHUB_REF_NAME" -f target_commitish=main -f name="Shareloom $VERSION" -F body=@"$RUNNER_TEMP/notes.md" -F draft=true -F prerelease="$pre" --jq .id)
+            echo "Created the draft release $id."
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos, os: macos-15, target: aarch64-apple-darwin, bundles: 'app,dmg' }
+          - { platform: windows, os: windows-2025, target: x86_64-pc-windows-msvc, bundles: nsis }
+          # 22.04: the oldest glibc, so the AppImage runs on the most distributions.
+          - { platform: linux, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: 'appimage,deb' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The job's first step. An earlier attempt's build-info-<platform>.json (a re-run job, or a tag pushed again)
+      # would vouch for the bundles this attempt uploads, even when they then fail the checks below.
+      - name: Delete this platform's build info from the draft
+        if: env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          NAME: build-info-${{ matrix.platform }}.json
+        run: |
+          list="$RUNNER_TEMP/build-info-assets.txt"
+          gh api "repos/$RELEASES_REPO/releases/$RELEASE_ID/assets" --paginate --jq ".[] | select(.name == \"$NAME\") | .id" > "$list"
+          deleted=0
+          while read -r asset; do
+            gh api -X DELETE "repos/$RELEASES_REPO/releases/assets/$asset"
+            echo "Deleted $NAME ($asset) from the draft."
+            deleted=$((deleted + 1))
+          done < "$list"
+          if [ "$deleted" -eq 0 ]; then
+            echo "The draft holds no $NAME."
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The sidecar fetch needs Node 26: on an older Node, `import.meta.main` is unset and it does nothing.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+
+      # With no arguments, installs the channel and components named in rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri
+
+      # libdbus-1-dev, libx11-dev and libxss-dev are the battery and idle crates' (as in ci.yml); patchelf bundles
+      # the AppImage.
+      - name: Install Linux packages
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libx11-dev libxss-dev patchelf
+
+      - run: npm ci
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/sidecars
+          key: sidecars-${{ matrix.target }}-${{ hashFiles('scripts/sidecars/sidecars.lock.json') }}
+      # llama.cpp into src-tauri/binaries/, every file checked against sidecars.lock.json.
+      - name: Fetch the engine sidecars
+        run: npm run sidecars -- --target ${{ matrix.target }}
+      - name: Check the engine sidecars
+        run: node scripts/release/sidecars.mjs check --target ${{ matrix.target }}
+
+      # The app can't promise a lower macOS than the engine runs on.
+      - name: Check the engine's minimum macOS version
+        if: matrix.platform == 'macos'
+        run: |
+          min=$(node -p "require('./src-tauri/tauri.conf.json').bundle.macOS.minimumSystemVersion")
+          # Succeeds when the dotted version $1 is at most $2.
+          version_le() {
+            local IFS=.
+            local -a a=($1) b=($2)
+            local i
+            for i in 0 1 2; do
+              if (( ${a[i]:-0} < ${b[i]:-0} )); then return 0; fi
+              if (( ${a[i]:-0} > ${b[i]:-0} )); then return 1; fi
+            done
+          }
+          bad=0
+          while IFS= read -r f; do
+            [[ "$(file -b "$f")" == *Mach-O* ]] || continue
+            # LC_BUILD_VERSION's `minos`, or LC_VERSION_MIN_MACOSX's `version` on older binaries. awk reads to the end:
+            # an early exit would kill otool with SIGPIPE, which fails the step under pipefail.
+            minos=$(otool -l "$f" | awk '$1 == "cmd" { b = ($2 == "LC_BUILD_VERSION"); v = ($2 == "LC_VERSION_MIN_MACOSX") } m == "" && ((b && $1 == "minos") || (v && $1 == "version")) { m = $2 } END { print m }')
+            if [ -z "$minos" ]; then
+              echo "::error::$f has no minimum macOS version."
+              bad=1
+            elif ! version_le "$minos" "$min"; then
+              echo "::error::$f needs macOS $minos, above bundle.macOS.minimumSystemVersion $min in src-tauri/tauri.conf.json."
+              bad=1
+            else
+              echo "$f: macOS $minos"
+            fi
+          done < <(find src-tauri/binaries -type f | sort)
+          exit "$bad"
+
+      # .env.production.local for Vite, and $GITHUB_ENV for src-tauri/build.rs. Fails listing every missing variable.
+      - name: Write the build-time keys
+        env:
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: node scripts/release/ci.mjs env
+
+      # The AZURE_SIGNING_* variables only become bundle.windows.signCommand on a signed Windows build.
+      - name: Write the CI Tauri config
+        env:
+          UPDATER_KEY: ${{ needs.prepare.outputs.updater_key }}
+          MAC_SIGNED: ${{ needs.prepare.outputs.mac_signed }}
+          WIN_SIGNED: ${{ needs.prepare.outputs.win_signed }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          node scripts/release/ci.mjs config --platform ${{ matrix.platform }} > src-tauri/tauri.ci.conf.json
+          cat src-tauri/tauri.ci.conf.json
+
+      # Signed macOS builds only (the Apple secrets are set, docs/releasing.md). The certificate goes into a temporary
+      # keychain on the search list, where the pre-sign step and Tauri both find the identity.
+      - name: Import the Apple signing certificate
+        if: matrix.platform == 'macos' && needs.prepare.outputs.mac_signed == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          cert="$RUNNER_TEMP/certificate.p12"
+          trap 'rm -f "$cert"' EXIT
+          keychain_password=$(openssl rand -hex 24)
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$cert"
+          security create-keychain -p "$keychain_password" "$keychain"
+          # Stays unlocked through the build and notarization.
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          # Lets codesign use the key without a prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          # The new keychain first, then the runner's own (printed quoted, one per line).
+          existing=()
+          while IFS= read -r k; do
+            existing+=("$k")
+          done < <(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          # The identity is a name ("Developer ID Application: Name (TEAMID)") or a SHA-1 hash.
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          if [[ "$identities" != *"\"$APPLE_SIGNING_IDENTITY\""* && "$identities" != *") $APPLE_SIGNING_IDENTITY \""* ]]; then
+            echo "$identities"
+            echo "::error::The APPLE_SIGNING_IDENTITY variable names no valid code-signing identity in the APPLE_CERTIFICATE secret."
+            exit 1
+          fi
+
+      # Tauri signs the app and the externalBin sidecars but not the dylibs bundle.macOS.files copies in, and
+      # notarization rejects any unsigned Mach-O. So every Mach-O under src-tauri/binaries is signed here, with the
+      # hardened runtime and a timestamp, after the checks above have verified the fetched files.
+      - name: Pre-sign the engine's Mach-O files
+        if: matrix.platform == 'macos' && needs.prepare.outputs.mac_signed == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          n=0
+          while IFS= read -r f; do
+            [[ "$(file -b "$f")" == *Mach-O* ]] || continue
+            codesign --force --timestamp --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$f"
+            n=$((n + 1))
+          done < <(find src-tauri/binaries -type f | sort)
+          if [ "$n" -eq 0 ]; then
+            echo "::error::src-tauri/binaries holds no Mach-O file to sign."
+            exit 1
+          fi
+          echo "Signed $n Mach-O files."
+
+      # The Apple values reach tauri-action only through $GITHUB_ENV from this signed-only step: an `env:` entry on
+      # tauri-action is set (empty) on unsigned builds too, and empty values would make Tauri try to sign. With them,
+      # Tauri signs, notarizes with notarytool and staples.
+      - name: Hand the Apple signing and notarization values to the build
+        if: matrix.platform == 'macos' && needs.prepare.outputs.mac_signed == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          # A line break would add lines of its own to $GITHUB_ENV.
+          for name in APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY; do
+            value="${!name}"
+            if [ -z "$value" ] || [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              echo "::error::$name must be one non-empty line."
+              exit 1
+            fi
+          done
+          key="$RUNNER_TEMP/AuthKey.p8"
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
+          {
+            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            echo "APPLE_API_KEY=$APPLE_API_KEY"
+            echo "APPLE_API_KEY_PATH=$key"
+          } >> "$GITHUB_ENV"
+
+      # Signed Windows builds only (the Azure secrets and variables are set, docs/releasing.md): Tauri runs
+      # bundle.windows.signCommand from the CI config on each file it signs. The CLI also needs .NET, the Azure CLI
+      # (C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin\az.cmd) and signtool
+      # (C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe), which the windows-2025 image ships;
+      # AZURE_CLI_PATH and SIGNTOOL_PATH in the build's env would point it elsewhere.
+      - name: Install the Azure Artifact Signing CLI
+        if: matrix.platform == 'windows' && needs.prepare.outputs.win_signed == 'true'
+        run: cargo install artifact-signing-cli --version 0.11.0 --locked
+
+      # On a tag, uploads the bundles and their updater signatures to the draft; on a dry run, to workflow artifacts.
+      - name: Build the bundles
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ env.IS_TAG == 'true' && secrets.RELEASES_TOKEN || github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Read by artifact-signing-cli, and only on a signed Windows build; elsewhere they are empty. Empty values are
+          # harmless: without WIN_SIGNED the CI config has no signCommand, so Tauri never runs the CLI.
+          AZURE_CLIENT_ID: ${{ matrix.platform == 'windows' && needs.prepare.outputs.win_signed == 'true' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ matrix.platform == 'windows' && needs.prepare.outputs.win_signed == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_TENANT_ID: ${{ matrix.platform == 'windows' && needs.prepare.outputs.win_signed == 'true' && secrets.AZURE_TENANT_ID || '' }}
+        with:
+          releaseId: ${{ env.IS_TAG == 'true' && needs.prepare.outputs.release_id || '' }}
+          owner: ${{ env.IS_TAG == 'true' && needs.prepare.outputs.releases_owner || '' }}
+          repo: ${{ env.IS_TAG == 'true' && needs.prepare.outputs.releases_name || '' }}
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.ci.conf.json
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: ${{ env.IS_TAG != 'true' }}
+          retryAttempts: 2
+
+      # Signed builds only: the bundle is signed, notarized and stapled, and every Mach-O in it has the hardened runtime
+      # and the app's Team ID (library validation loads the engine's dylibs only from the same team, which the smoke
+      # below then exercises). codesign and spctl print to stderr.
+      - name: Verify the signature and notarization
+        if: matrix.platform == 'macos' && needs.prepare.outputs.mac_signed == 'true'
+        run: |
+          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Shareloom.app"
+          bad=0
+          # Fails the step (at the end) unless the command exits 0 and prints the expected text.
+          expect() {
+            local want=$1 out status=0
+            shift
+            out=$("$@" 2>&1) || status=$?
+            echo "$out"
+            if [ "$status" -ne 0 ] || [[ "$out" != *"$want"* ]]; then
+              echo "::error::$* did not print \"$want\" (exit $status)."
+              bad=1
+            fi
+          }
+          expect 'valid on disk' codesign --verify --deep --strict --verbose=2 "$app"
+          expect 'source=Notarized Developer ID' spctl -a -vvv --type exec "$app"
+          expect 'The validate action worked!' xcrun stapler validate "$app"
+          # codesign -dv fails on an unsigned file; its output is parsed from a variable, never through a pipe.
+          flags_of() { awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^flags=/) f = $i } END { print f }' <<< "$1"; }
+          team_of() { awk '/^TeamIdentifier=/ { t = substr($0, 16) } END { print t }' <<< "$1"; }
+          info=$(codesign -dv "$app" 2>&1) || true
+          team=$(team_of "$info")
+          if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::$app has no Team ID (TeamIdentifier=${team:-none})."
+            bad=1
+          fi
+          n=0
+          while IFS= read -r f; do
+            [[ "$(file -b "$f")" == *Mach-O* ]] || continue
+            n=$((n + 1))
+            info=$(codesign -dv "$f" 2>&1) || true
+            flags=$(flags_of "$info")
+            file_team=$(team_of "$info")
+            if [ "$flags" = 'flags=0x10000(runtime)' ] && [ "$file_team" = "$team" ]; then
+              echo "$f: $flags TeamIdentifier=$file_team"
+            else
+              echo "::error::$f has ${flags:-no signature} and TeamIdentifier=${file_team:-none}, not flags=0x10000(runtime) and TeamIdentifier=$team."
+              bad=1
+            fi
+          done < <(find "$app" -type f | sort)
+          if [ "$n" -eq 0 ]; then
+            echo "::error::$app holds no Mach-O file."
+            bad=1
+          fi
+          exit "$bad"
+
+      # Signed Windows builds only: the NSIS installer and the app's main executable carry a valid Authenticode
+      # signature. The main binary keeps cargo's package name (shareloom-app.exe); only the installer is named after the
+      # product.
+      - name: Verify the Authenticode signatures
+        if: matrix.platform == 'windows' && needs.prepare.outputs.win_signed == 'true'
+        shell: pwsh
+        run: |
+          $release = 'src-tauri/target/${{ matrix.target }}/release'
+          $setups = @(Get-ChildItem -Path "$release/bundle/nsis" -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue)
+          if ($setups.Count -eq 0) {
+            Write-Output "::error::$release/bundle/nsis holds no *-setup.exe."
+            exit 1
+          }
+          $bad = 0
+          foreach ($file in @($setups.FullName) + (Join-Path $release 'shareloom-app.exe')) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              Write-Output "::error::$file does not exist."
+              $bad = 1
+              continue
+            }
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -eq 'Valid') {
+              Write-Output "${file}: Valid, signed by $($signature.SignerCertificate.Subject)"
+            } else {
+              Write-Output "::error::$file has the Authenticode status $($signature.Status), not Valid. $($signature.StatusMessage)"
+              $bad = 1
+            }
+          }
+          exit $bad
+
+      # The built engine runs from the app's layout: on macOS the dylibs sit beside the sidecar in the bundle.
+      - name: Smoke-test the engine (macOS)
+        if: matrix.platform == 'macos'
+        run: node scripts/release/sidecars.mjs smoke --dir src-tauri/target/${{ matrix.target }}/release/bundle/macos/Shareloom.app/Contents/MacOS
+      # tauri-build copies the sidecars into the release dir without the triple, and the platform config's
+      # `binaries/lib/*` into engine-lib/: the app's own resource_dir()/engine-lib layout.
+      - name: Smoke-test the engine (Windows, Linux)
+        if: matrix.platform != 'macos'
+        run: node scripts/release/sidecars.mjs smoke --dir src-tauri/target/${{ matrix.target }}/release --lib src-tauri/target/${{ matrix.target }}/release/engine-lib
+
+      # The job's last step: the publish workflow takes this file as proof that the platform's build finished.
+      - name: Upload the build info
+        if: env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SIGNED: ${{ matrix.platform == 'macos' && needs.prepare.outputs.mac_signed || matrix.platform == 'windows' && needs.prepare.outputs.win_signed || 'false' }}
+        run: |
+          file="$RUNNER_TEMP/build-info-${{ matrix.platform }}.json"
+          printf '{"platform":"%s","signed":%s}\n' "${{ matrix.platform }}" "$SIGNED" > "$file"
+          cat "$file"
+          gh release upload "$GITHUB_REF_NAME" "$file" --repo "$RELEASES_REPO" --clobber

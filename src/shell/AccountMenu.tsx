@@ -1,7 +1,10 @@
+import { getVersion } from '@tauri-apps/api/app'
 import { signOut } from 'firebase/auth'
 import { useEffect, useId, useRef, useState } from 'react'
 import { initialsOf } from '../auth/displayName'
 import { auth } from '../lib/firebase'
+import { checkForUpdates, type UpdaterState } from '../update/updater'
+import { useUpdater } from '../update/useUpdater'
 import { stopRuntime } from '../views/common/background'
 import { useSession } from './session'
 
@@ -13,16 +16,48 @@ function signOutHere(): void {
   )
 }
 
+/** The menu's update line; empty while nothing is worth saying. */
+function updateStatus(s: UpdaterState): string {
+  switch (s.kind) {
+    case 'checking':
+      return 'Checking for updates…'
+    case 'up-to-date':
+      return 'You’re up to date'
+    case 'downloading':
+      return s.percent === null ? `Downloading ${s.version}…` : `Downloading ${s.version}… ${s.percent}%`
+    case 'error':
+      return s.message
+    default:
+      return ''
+  }
+}
+
 /**
  * The account chip and its menu: a disclosure, not an ARIA menu. Escape or a click outside closes it
  * and returns focus to the chip (a click that focused something else keeps that focus).
  */
 export function AccountMenu() {
   const { user, displayName } = useSession()
+  const updater = useUpdater()
   const [open, setOpen] = useState(false)
+  const [version, setVersion] = useState<string | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const chipRef = useRef<HTMLButtonElement>(null)
   const panelId = useId()
+  const checkBusy = updater.kind === 'checking' || updater.kind === 'downloading' || updater.kind === 'installing'
+
+  useEffect(() => {
+    let live = true
+    getVersion().then(
+      (v) => {
+        if (live) setVersion(v)
+      },
+      () => {}, // outside Tauri: no version line
+    )
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -61,6 +96,19 @@ export function AccountMenu() {
         </span>
       </button>
       <div className="account-menu glass" id={panelId} hidden={!open}>
+        {version && <p className="hint">{`Version ${version}`}</p>}
+        <button
+          type="button"
+          aria-disabled={checkBusy}
+          onClick={() => {
+            if (!checkBusy) void checkForUpdates({ manual: true })
+          }}
+        >
+          Check for updates
+        </button>
+        <p className="hint" aria-live="polite">
+          {updateStatus(updater)}
+        </p>
         <button type="button" onClick={signOutHere}>
           Sign out
         </button>

@@ -361,6 +361,14 @@ input[type='range']:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px #fff
   text-align: left; font-size: 13.5px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s;
 }
 .account-menu button:hover { background: var(--wash); color: var(--ink); }
+.account-menu button[aria-disabled='true'], .account-menu button[aria-disabled='true']:hover { background: transparent; color: var(--ink-3); cursor: default; }
+/* The version line and the update status (empty until a manual check). */
+.account-menu .hint { padding: 6px 12px; }
+.account-menu .hint:empty { padding: 0; }
+/* A downloaded update waits for Restart; in a top bar (section 14) it is an icon beside the avatar. */
+.update-chip__full { display: grid; gap: 8px; padding: 12px; border-radius: 16px; }
+.update-chip__full b { font-size: 13px; font-weight: 500; }
+.update-chip__icon { display: none; }
 .avatar {
   width: 32px; height: 32px; border-radius: 50%; flex: none;
   display: grid; place-items: center;
@@ -740,10 +748,11 @@ tbody th { font-weight: 500; }
   .nav { flex-direction: row; flex: 1; min-width: 0; gap: 2px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
   .nav a { height: 34px; padding: 0 10px; gap: 7px; }
   .nav__count { margin-left: 2px; }
-  .sidebar__foot { margin: 0; }
+  .sidebar__foot { margin: 0; flex-direction: row; align-items: center; }
   .account { padding: 3px; border-radius: 999px; }
   .account-menu { top: calc(100% + 8px); bottom: auto; left: auto; width: 180px; }
-  .account__text, .machine-line { display: none; }
+  .account__text, .machine-line, .update-chip__full { display: none; }
+  .update-chip__icon { display: inline-flex; }
   .main { overflow: visible; }
   .view { padding: 24px 18px 34px; }
 }
@@ -771,9 +780,13 @@ tbody th { font-weight: 500; }
         <span class="logo">Shareloom</span>
         <ul class="nav" id="nav"></ul>
         <div class="sidebar__foot">
+          <div class="update-chip" id="update-chip" hidden></div>
           <div class="account-wrap">
             <button type="button" class="account glass glass--chip" id="account" aria-expanded="false" aria-controls="account-menu"></button>
             <div class="account-menu glass" id="account-menu" hidden>
+              <p class="hint" id="app-version"></p>
+              <button type="button" id="check-updates" aria-disabled="false">Check for updates</button>
+              <p class="hint" id="update-status" aria-live="polite"></p>
               <button type="button" id="sign-out">Sign out</button>
             </div>
           </div>
@@ -802,6 +815,9 @@ tbody th { font-weight: 500; }
    ========================================================================== */
 const DATA = {
   you: { name: 'Mira Lindqvist', initials: 'ML', email: 'mira.lindqvist@fastmail.com', city: 'Berlin' },
+
+  // The installed version, and the update already downloaded in the background (the sidebar's chip).
+  app: { version: '0.3.0', update: '0.3.1' },
 
   machine: {
     name: 'Mira’s MacBook Pro',
@@ -2532,6 +2548,62 @@ document.addEventListener('click', (e) => {
 });
 
 /* ==========================================================================
+   Updates: the mockup starts with DATA.app.update downloaded, so the chip shows. Check for updates in the
+   account menu walks the states the app shows: checking, then ready again, because the app never downloads a
+   version it already holds. Only a version not downloaded yet goes through downloading.
+   ========================================================================== */
+let update = { kind: 'ready', version: DATA.app.update };
+let downloaded = DATA.app.update;
+const updateBusy = () => ['checking', 'downloading', 'installing'].includes(update.kind);
+const updateStatus = (u) => u.kind === 'checking' ? 'Checking for updates…'
+  : u.kind === 'up-to-date' ? 'You’re up to date'
+  : u.kind === 'downloading' ? `Downloading ${u.version}…${u.percent === null ? '' : ` ${u.percent}%`}`
+  : u.kind === 'error' ? u.message : '';
+
+function setUpdate(next) {
+  const wasReady = update.kind === 'ready';
+  update = next;
+  $('#update-status').textContent = updateStatus(update);
+  $('#check-updates').setAttribute('aria-disabled', String(updateBusy()));
+  const chip = $('#update-chip'), ready = update.kind === 'ready';
+  chip.hidden = !ready;
+  if (ready === wasReady && chip.firstChild) return;   // keeps focus on Restart
+  const v = esc(update.version ?? '');
+  const pause = myLooms().some((l) => ['serving', 'loading'].includes(yourMember(l)?.status));
+  chip.innerHTML = !ready ? '' : `<div class="update-chip__full glass glass--chip">
+      <b>Version ${v} is ready</b>
+      ${pause ? '<p class="hint">Your looms pause while Shareloom restarts.</p>' : ''}
+      <button type="button" class="btn btn--glass btn--sm" data-restart>Restart to update</button>
+    </div>
+    <button type="button" class="btn btn--glass btn--sm btn--icon update-chip__icon" data-restart aria-label="Restart to update to version ${v}">${icon('refresh', 16)}</button>`;
+}
+
+function mountUpdates() {
+  $('#app-version').textContent = `Version ${DATA.app.version}`;
+  $('#check-updates').addEventListener('click', () => {
+    if (updateBusy()) return;
+    const version = DATA.app.update;
+    setUpdate({ kind: 'checking' });
+    setTimeout(() => {
+      if (version === downloaded) { setUpdate({ kind: 'ready', version }); return; }
+      let percent = 0;
+      setUpdate({ kind: 'downloading', version, percent: null });
+      const tick = setInterval(() => {
+        percent += 14;
+        if (percent < 100) { setUpdate({ kind: 'downloading', version, percent }); return; }
+        clearInterval(tick);
+        downloaded = version;
+        setUpdate({ kind: 'ready', version });
+      }, 300);
+    }, 900);
+  });
+  $('#update-chip').addEventListener('click', (e) => {
+    if (e.target.closest('[data-restart]')) announce('Mockup: nothing restarts. In the app, Shareloom installs the update and opens again.');
+  });
+  setUpdate(update);
+}
+
+/* ==========================================================================
    Start
    ========================================================================== */
 
@@ -2574,6 +2646,7 @@ function start() {
     if (document.activeElement === document.body) account.focus();
   });
   $('#sign-out').addEventListener('click', () => { toggleMenu(false); account.focus(); announce('Mockup: nobody was signed out.'); });
+  mountUpdates();
   addEventListener('hashchange', render);
   addEventListener('resize', () => $$('.seg').forEach(placeThumb));
   document.fonts?.ready.then(() => $$('.seg').forEach(placeThumb));

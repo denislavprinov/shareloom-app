@@ -53,6 +53,7 @@ pub fn run() {
                 ])
                 .build(),
         )
+        .plugin(tauri_plugin_process::init())
         .manage(lan::beacon::LanState::default())
         .manage(auth::google::GoogleSignIn::default())
         .setup(|app| {
@@ -62,6 +63,9 @@ pub fn run() {
                 tauri::async_runtime::block_on(runtime::Runtime::start(app.handle().clone()))?;
             app.manage(runtime);
             tray::install(app)?;
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             Ok(())
         })
         // Closing the main window hides it; Shareloom keeps running in the tray.

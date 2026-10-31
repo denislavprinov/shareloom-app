@@ -31,6 +31,11 @@ firebase-debug.log*
 .env
 .env.*
 !.env.example
+# Written by the release workflow (scripts/release/ci.mjs env); also matched by .env.* and *.local.
+.env.production.local
+
+# The release workflow's Tauri config patch (scripts/release/ci.mjs config)
+src-tauri/tauri.ci.conf.json
 
 # Local tooling
 .playwright-mcp/

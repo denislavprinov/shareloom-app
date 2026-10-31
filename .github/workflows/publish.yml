@@ -1,0 +1,160 @@
+name: Publish
+
+# Publishes a tag's draft release in RELEASES_REPO and, for a stable version, commits its latest.json to the releases
+# repo's main, which the updater and the website's /download read (docs/releasing.md). Safe to re-run: the
+# build-info-*.json assets stay on the release, and an already-published release is not published again.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag, e.g. v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  RELEASES_REPO: ${{ vars.RELEASES_REPO || 'denislavprinov/shareloom-releases' }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+      # Scripts read the tag only from here, never as ${{ inputs.tag }} inside `run:` (injection).
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+
+      - name: Check the tag against the versions and CHANGELOG.md
+        id: version
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9] ]]; then
+            echo "::error::The tag input must look like v1.2.3 or v1.2.3-rc.1."
+            exit 1
+          fi
+          node scripts/release/version.mjs check --tag "$TAG"
+          version="${TAG#v}"
+          pre=$(node --input-type=module -e "import { isPrerelease } from './scripts/release/version.mjs'; console.log(isPrerelease(process.argv[1]))" "$version")
+          commit=$(node --input-type=module -e "import { shouldCommitManifest } from './scripts/release/version.mjs'; console.log(shouldCommitManifest(process.argv[1]))" "$version")
+          {
+            echo "version=$version"
+            echo "pre=$pre"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+      # The tag endpoint doesn't return drafts, so the whole list is searched. $TAG passed the check above (v1.2.3 or
+      # v1.2.3-rc.1), so it is safe inside the jq string.
+      - name: Find the release
+        id: release
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The RELEASES_TOKEN secret is not set (docs/releasing.md)."
+            exit 1
+          fi
+          gh api "repos/$RELEASES_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\")" > found.jsonl
+          count=$(jq -s length found.jsonl)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::$RELEASES_REPO has no release (draft or published) for $TAG. Push the tag and wait for release.yml."
+            exit 1
+          fi
+          if [ "$count" -gt 1 ]; then
+            echo "::error::$RELEASES_REPO has $count releases for $TAG. Delete the extra drafts, then run this again."
+            exit 1
+          fi
+          cp found.jsonl release.json
+          jq '.assets' release.json > assets.json
+          {
+            echo "id=$(jq -r .id release.json)"
+            echo "draft=$(jq -r .draft release.json)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download the updater signatures and build info
+        run: gh release download "$TAG" --repo "$RELEASES_REPO" --pattern '*.sig' --pattern 'build-info-*.json' --dir dl
+
+      # Fails before anything goes public when an asset or a platform's build info is missing, or a signature doesn't
+      # come from the key in plugins.updater.pubkey.
+      - name: Make latest.json
+        run: node scripts/release/manifest.mjs make --repo "$RELEASES_REPO" --tag "$TAG" --assets assets.json --sig-dir dl --build-info-dir dl --changelog CHANGELOG.md --conf src-tauri/tauri.conf.json --out latest.json
+
+      # Skipped once the release is published, so a re-run never appends the warnings twice. Each unsigned download
+      # gets the website's warning copy in the release body.
+      - name: Publish the release
+        id: publish
+        if: steps.release.outputs.draft == 'true'
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+          PRE: ${{ steps.version.outputs.pre }}
+        run: |
+          jq -r '.body // ""' release.json > body.md
+          warn() { printf '\n%s\n' "$1" >> body.md; }
+          if [ "$(jq -r '.downloads["windows-x64"].signed' latest.json)" != true ]; then
+            warn 'This build isn’t signed yet. If Windows warns you, choose More info, then Run anyway.'
+          fi
+          if [ "$(jq -r '.downloads["macos-arm64"].signed' latest.json)" != true ]; then
+            warn 'This build isn’t notarized yet. If macOS blocks it, open System Settings › Privacy & Security and choose Open Anyway.'
+          fi
+          if [ "$PRE" = true ]; then make_latest=false; else make_latest=true; fi
+          gh api -X PATCH "repos/$RELEASES_REPO/releases/$RELEASE_ID" -F draft=false -F prerelease="$PRE" -f make_latest="$make_latest" -F body=@body.md --jq .html_url
+
+      # Gates the commit below: latest.json goes live only when every URL in it answers 200.
+      - name: Check every URL in latest.json
+        run: node scripts/release/manifest.mjs check-urls latest.json
+
+      # Stable versions only: pre-releases never reach installed apps or the website.
+      - name: Commit latest.json to the releases repo
+        id: commit
+        if: steps.version.outputs.commit == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # A 404 means there's no latest.json yet; then the PUT creates it without a sha.
+          sha_args=()
+          if sha=$(gh api "repos/$RELEASES_REPO/contents/latest.json?ref=main" --jq .sha 2> sha-error.txt); then
+            sha_args=(-f sha="$sha")
+          elif ! grep -q 'HTTP 404' sha-error.txt; then
+            cat sha-error.txt
+            exit 1
+          fi
+          # An assignment, so a failed base64 stops the step instead of sending empty content.
+          content=$(base64 -w0 latest.json)
+          gh api -X PUT "repos/$RELEASES_REPO/contents/latest.json" -f message="Shareloom $VERSION" -f branch=main -f content="$content" "${sha_args[@]}" --jq .commit.html_url
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PUBLISHED: ${{ steps.publish.outcome }}
+          COMMITTED: ${{ steps.commit.outcome }}
+        run: |
+          {
+            echo "## Shareloom $VERSION"
+            echo
+            if [ "$PUBLISHED" = success ]; then
+              echo "Published https://github.com/$RELEASES_REPO/releases/tag/$TAG"
+            else
+              echo "Already published: https://github.com/$RELEASES_REPO/releases/tag/$TAG"
+            fi
+            echo
+            jq -r '[.platforms[], .downloads[]] | map(.url) | unique | .[] | "- \(.)"' latest.json
+            echo
+            if [ "$COMMITTED" = success ]; then
+              echo "latest.json committed to $RELEASES_REPO main"
+            else
+              echo "latest.json not committed (pre-release)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

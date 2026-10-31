@@ -22,6 +22,24 @@ vi.mock('../../data/presence', () => ({
   subscribePresence: vi.fn(), subscribeHead: vi.fn(), createPresenceWriter: vi.fn(), claimHead: vi.fn(), releaseHead: vi.fn(),
 }))
 vi.mock('../../data/usage', () => ({ usageDay: (d: Date) => d.toISOString().slice(0, 10), writeUsage: vi.fn() }))
+const updating = vi.hoisted(() => {
+  let on = false
+  const subs = new Set<(u: boolean) => void>()
+  return {
+    isUpdating: () => on,
+    onUpdatingChange: (cb: (u: boolean) => void) => {
+      subs.add(cb)
+      return () => {
+        subs.delete(cb)
+      }
+    },
+    set(v: boolean) {
+      on = v
+      for (const cb of subs) cb(v)
+    },
+  }
+})
+vi.mock('../../update/updater', () => ({ isUpdating: updating.isUpdating, onUpdatingChange: updating.onUpdatingChange }))
 
 const at = Timestamp.fromMillis(Date.UTC(2026, 9, 31, 9, 12))
 const config: ModelConfig = { memoryGB: 20, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: at }
@@ -78,6 +96,7 @@ const online = (over: Partial<Presence> = {}): Presence => ({
 beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+  updating.set(false)
   forgetLastRuntimeSync()
   unsubs = []
   Object.assign(feed, { members: {}, presence: {}, head: {} })
@@ -172,6 +191,29 @@ it('stops the runtime on sign-out, and the next sign-in pushes its whole state a
   act(() => feed.members[internetPublic.id](members))
   await settle()
   expect(syncs()).toEqual([pushed, [], pushed])
+})
+
+it('does not push while updating and pushes again after', async () => {
+  const { rerender } = render(tree({ mine: [my(internetPublic)] }))
+  act(() => feed.members[internetPublic.id](members))
+  await settle()
+  expect(syncs()).toHaveLength(1)
+
+  act(() => updating.set(true))
+  rerender(tree({ mine: [my(internetPublic, { ...config, memoryGB: 16 })] }))
+  await settle()
+  expect(syncs()).toHaveLength(1)                     // nothing while the update stops the looms
+
+  act(() => updating.set(false))
+  await settle()
+  expect(syncs()).toHaveLength(2)                     // the current state, once the update gave up
+  expect(syncs()[1][0].config.memoryGB).toBe(16)
+
+  act(() => updating.set(true))
+  act(() => updating.set(false))
+  await settle()
+  expect(syncs()).toHaveLength(3)                     // the same state again: the core runs nothing after a stop
+  expect(syncs()[2]).toEqual(syncs()[1])
 })
 
 it('a new snapshot of the same state does not delay the push', async () => {

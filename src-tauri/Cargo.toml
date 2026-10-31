@@ -60,6 +60,10 @@ subtle = "=2.6.1"
 # Test-only constructors and accessors (`Transport::endpoint`, `Transport::start_with_relay`) for `tests/*.rs`.
 test-harness = []
 
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = "=2.14.0"
+tauri-plugin-process = "=2.4.0"
+
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 nvml-wrapper = "=0.13.0"
 

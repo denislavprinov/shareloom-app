@@ -17,12 +17,16 @@
     "emulators": "firebase emulators:start --config firebase/firebase.json --project demo-shareloom --only auth,firestore,database",
     "rules:catalogue": "node scripts/sync-rules-catalogue.ts",
     "sidecars": "node scripts/sidecars/fetch-sidecars.mjs",
+    "release:bump": "node scripts/release/version.mjs bump",
+    "release:check": "node scripts/release/version.mjs check",
     "tauri": "tauri"
   },
   "dependencies": {
     "@fontsource/outfit": "5.3.0",
     "@fontsource/poppins": "5.3.0",
     "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/plugin-process": "2.4.0",
+    "@tauri-apps/plugin-updater": "2.14.0",
     "firebase": "13.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

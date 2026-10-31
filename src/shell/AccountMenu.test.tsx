@@ -4,8 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { signOut, type User } from 'firebase/auth'
 import { clearMocks, mockCommands } from '../ipc/mocks'
 import { auth } from '../lib/firebase'
+import type { UpdaterState } from '../update/updater'
+import { CHECK_FAILED, checkForUpdates } from '../update/updater'
 import { AccountMenu } from './AccountMenu'
 
+const upd = vi.hoisted(() => ({ state: { kind: 'idle' } as UpdaterState }))
 vi.mock('firebase/auth')
 vi.mock('../lib/firebase', () => ({ auth: {} }))
 vi.mock('./session', () => ({
@@ -15,11 +18,19 @@ vi.mock('./session', () => ({
     identity: null,
   }),
 }))
+vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.3.0' }))
+vi.mock('../update/updater', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../update/updater')>()),
+  getUpdaterState: () => upd.state,
+  subscribeUpdater: () => () => {},
+  checkForUpdates: vi.fn(async () => {}),
+}))
 
 let calls: { cmd: string; args: unknown }[]
 const syncs = () => calls.filter((c) => c.cmd === 'runtime_sync').map((c) => c.args)
 
 beforeEach(() => {
+  upd.state = { kind: 'idle' }
   vi.mocked(signOut).mockResolvedValue(undefined)
   calls = mockCommands().calls
 })
@@ -93,5 +104,26 @@ describe('AccountMenu', () => {
     expect(chip()).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
     expect(chip()).toHaveFocus()
+  })
+
+  it('shows the version and checks for updates on click', async () => {
+    const user = userEvent.setup()
+    render(<AccountMenu />)
+    await user.click(screen.getByRole('button', { name: /mira@example\.com/ }))
+    expect(await screen.findByText('Version 0.3.0')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Check for updates' }))
+    expect(checkForUpdates).toHaveBeenCalledWith({ manual: true })
+  })
+
+  it.each([
+    [{ kind: 'up-to-date' }, 'You’re up to date'],
+    [{ kind: 'error', message: CHECK_FAILED }, CHECK_FAILED],
+    [{ kind: 'downloading', version: '0.3.1', percent: 42 }, 'Downloading 0.3.1… 42%'],
+  ] as [UpdaterState, string][])('menu status %#', async (state, text) => {
+    upd.state = state
+    const user = userEvent.setup()
+    const { container } = render(<AccountMenu />)
+    await user.click(screen.getByRole('button', { name: /mira@example\.com/ }))
+    expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent(text)
   })
 })

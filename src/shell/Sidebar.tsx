@@ -1,5 +1,6 @@
 import { Icon, type IconName } from '../components/Icon'
 import { Logo } from '../components/Logo'
+import { UpdateChip } from '../update/UpdateChip'
 import { AccountMenu } from './AccountMenu'
 import { NAV_PARENT, type Route, type RouteName } from './router'
 
@@ -46,6 +47,7 @@ export function Sidebar({ route, myLoomsCount, pendingRequests, machine }: Sideb
         ))}
       </ul>
       <div className="sidebar__foot">
+        <UpdateChip />
         <AccountMenu />
         {machine && (
           <a className="machine-line" href="#machine">

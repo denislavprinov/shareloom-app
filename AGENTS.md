@@ -41,6 +41,8 @@ npm run typecheck
 npm run sidecars -- --target <triple>   # the pinned llama.cpp engine into src-tauri/binaries/ (--variant ci: CPU-only Linux)
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored engine_   # the engine tests on the fetched sidecars (downloads a 19 MB fixture model once)
 node scripts/catalogue/check-catalogue.mjs   # re-checks every catalogue model's size and sha256 on Hugging Face; run before a release
+npm run release:bump -- X.Y.Z             # the version in package.json and src-tauri/Cargo.toml (docs/releasing.md)
+npm run release:check -- --tag vX.Y.Z     # the tag, the versions and the CHANGELOG section agree
 npx firebase-tools deploy --only firestore,database --config firebase/firebase.json --project shareloom-d0d23
 ```
 
@@ -62,8 +64,10 @@ Folders appear as Plan 1's tasks create them.
 
 - `docs/design/shareloom-app-looms.html`: the design source, a standalone mock (views are routed by hash, e.g. `#machine`). The app is a port of it.
 - `docs/superpowers/specs/`: the looms design spec.
+- `docs/releasing.md`: the release checklist, rollback and the release secrets.
 - `scripts/`: `sync-rules-catalogue.ts` writes the model catalogue block into `firebase/firestore.rules`.
 - `scripts/sidecars/`: `fetch-sidecars.mjs` (`npm run sidecars`), the engine pins in `sidecars.lock.json`, its `node:test` file and the engine's saved `--help` text (`help/`).
+- `scripts/release/`: the release scripts and their Vitest files (fixtures in `__fixtures__/`): `version.mjs` (`release:bump`, `release:check`, `isPrerelease`, `shouldCommitManifest`), `manifest.mjs` (`latest.json`: `make`, `check-urls`, `key-check`), `ci.mjs` (the release build's `flags`, build-time `env` and CI Tauri `config`) and `sidecars.mjs` (the engine `check` and `smoke` run).
 - `spikes/`: Plan 3's spike tools, each its own crate outside the app build: `iroh-tunnel/` (`sl-spike`). `README.md` says how to run them and what they found.
 - `src/`: `main.tsx`, `App.tsx`, `vite-env.d.ts` (the `VITE_*` env keys).
 - `src/test/`: `setup.ts`, the Vitest setup with stubs for what jsdom lacks.
@@ -76,12 +80,13 @@ Folders appear as Plan 1's tasks create them.
 - `src/ipc/`: the typed wrappers for every Tauri command (`commands.ts`) and their mocks.
 - `src/auth/`: the sign-in screen and form, auth errors, the Google flow, the auth-user hook and display names.
 - `src/shell/`: router, routes, session, the signed-in shell, sidebar and account menu.
+- `src/update/`: the updater (`updater.ts`, the `useUpdater` hook) and the sidebar's `UpdateChip`; the account menu's Check for updates uses them.
 - `src/views/`: one empty view each for discover, join check, my looms, loom, create and machine. Plan 2 replaces them.
 - `firebase/`: `firebase.json`, `.firebaserc`, the Firestore rules and indexes, the RTDB rules.
 - `firebase/tests/`: the rules tests on the emulators and their helpers.
 - `src-tauri/`: the Rust core: `Cargo.toml`, `build.rs` (forwards every `SHARELOOM_*` key to `option_env!`), `tauri.conf.json`, capabilities, icons, `examples/google_token.rs`, `tests/ipc_contract.rs`.
 - `src-tauri/src/`: `main.rs`, `lib.rs`, errors, paths, the tray, `machine/` (identity), `auth/` (Google OAuth) and `runtime/` (the commands in `mod.rs`, the reconcile loop in `supervisor.rs`, and `types`, `catalogue`, `models`, `engine`, `sidecar`, `transport`, `gate`, `lan`, `internet`, `proxy`, `endpoint` and `usage`).
-- `.github/workflows/`: CI (`ci.yml`).
+- `.github/workflows/`: CI (`ci.yml`), the release build (`release.yml`) and the publish workflow (`publish.yml`); see Distribution.
 
 ## Decisions
 
@@ -112,6 +117,17 @@ Folders appear as Plan 1's tasks create them.
 - **Discover "Speed not tested"**: when nothing fails but a speed row has no data (no speed test yet, or the relay was unreachable), the card says `Speed not tested` and keeps the Join button; the join check runs the test.
 - **The background speed test runs only when none is stored; the join check and Create run their own.**
 
+## Distribution
+
+`docs/releasing.md` is the release checklist (versioning, each release's steps, rollback, secrets).
+
+- **Release hosting: the public repo `denislavprinov/shareloom-releases`** (the `RELEASES_REPO` variable overrides it), not created yet (see Open items). The app repo stays private; the workflows write to the releases repo with the `RELEASES_TOKEN` fine-grained token.
+- **Two workflows.** `release.yml`: a `v*` tag push builds every platform into a draft release in the releases repo (4 installers, `.app.tar.gz`, 4 `.sig` files, 3 `build-info-*.json`); a manual dispatch is a dry run (workflow artifacts only, nothing published). `publish.yml`: manual (input `tag`); makes `latest.json`, publishes the draft (`-beta.N`/`-rc.N` as a GitHub pre-release), runs `check-urls`, then commits `latest.json` for a stable version. It can be re-run: the `build-info-*.json` assets stay, and a published release isn't published again.
+- **`latest.json`: one file on the releases repo's `main`** (`https://raw.githubusercontent.com/<RELEASES_REPO>/main/latest.json`; raw.githubusercontent.com sends `Access-Control-Allow-Origin: *`, release downloads don't) feeds the updater (`plugins.updater.endpoints`) and the website's `/download`. Keys: `version`, `notes` (the CHANGELOG section), `pub_date`, `platforms` (7: `darwin-aarch64`, `darwin-aarch64-app`, `windows-x86_64`, `windows-x86_64-nsis`, `linux-x86_64`, `linux-x86_64-appimage`, `linux-x86_64-deb`, each `{ url, signature }`) and `downloads` (4: `macos-arm64`, `windows-x64`, `linux-x64-appimage`, `linux-x64-deb`, each `{ name, url, size, signed }`). Every URL is `https://github.com/<RELEASES_REPO>/releases/download/<tag>/<encodeURIComponent(name)>`. Written only by `publish.yml`, only for stable versions (`shouldCommitManifest`), and only after `check-urls` saw a 200 from every URL; `manifest.mjs make` throws on a missing asset, a missing `build-info-*.json` or a signature from another key.
+- **Signing: unsigned builds until the owner adds the certificates, and flagged.** Without the Apple secrets the macOS build is ad-hoc signed without the hardened runtime; without the Azure ones the Windows build is unsigned. Each build job's last step uploads `build-info-<platform>.json` (`{ platform, signed }`), which becomes `downloads[*].signed` (`signed`: the OS opens the file without an unknown-developer warning; Linux is always `true`), and `publish.yml` adds the website's warning copy to the release body for each unsigned download.
+- **Updater key custody: the owner holds the private key** (the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets). Losing it strands every installed app. The committed `plugins.updater.pubkey` is the placeholder `REPLACE_WITH_THE_UPDATER_PUBLIC_KEY` until the owner sends the real public key; until then `manifest.mjs key-check` stops every tag release.
+- **macOS minimum: `bundle.macOS.minimumSystemVersion` `13.3`**, the engine's floor (the macOS build fails when an engine file needs a later macOS). It must match the website's `src/download/view.ts`.
+
 ## Spike results
 
 - **Spike C (Task 1), engine:** go; per the owner, `cudaPacks` stays although CUDA isn't benchmarked yet. Run 2026-10-31 on an Apple M5 Mac (16 GB, macOS 26.6.2).
@@ -138,7 +154,7 @@ Known follow-ups for Task 8, from reading iroh 1.3.0: the lan endpoint advertise
 
 ## Open items
 
-- **Release hosting**: the app repo is private, so GitHub Releases aren't downloadable by the public. Make the repo public, or use a separate public releases repo, or another host.
+- **Release hosting**: the app repo is private, so releases go to the public `denislavprinov/shareloom-releases` (see Distribution), which doesn't exist yet. The owner creates it (public, with a first commit so `main` exists: drafts target it and `latest.json` lands on it) and the `RELEASES_TOKEN` secret (`docs/releasing.md`).
 - **Code signing**: an Apple Developer account (notarization) and a Windows code-signing certificate.
 - **Relay server**: a VPS provider and a domain. The relay domain `relay.shareloom.app` (the default of `relay_base_url()`) is a placeholder until the owner confirms it.
 - **Orphaned model files**: models orphaned by a removal while the app was closed stay on disk (the UI deletes a model only when it sees a loom leave My looms while it runs).

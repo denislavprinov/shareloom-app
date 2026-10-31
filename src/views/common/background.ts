@@ -10,6 +10,7 @@ import type { Head, Member, NetworkMode, Presence, RuntimeLoom } from '../../dat
 import { lanAnnounce, runtimeSync, type AnnouncedLoom } from '../../ipc/commands'
 import { useHeadElection, useModelCleanup, usePresenceSync, useUsageWriter } from '../../runtime/hooks'
 import { useSession } from '../../shell/session'
+import { isUpdating, onUpdatingChange } from '../../update/updater'
 import { useLooms } from './LoomsContext'
 import { useMachine } from './MachineContext'
 import { buildRuntimeLooms, defaultConfig } from './runtimeLooms'
@@ -210,6 +211,13 @@ export function useRuntimeSync({ members, presence, head, held }: LoomFeeds): vo
   useEffect(() => {
     latest.current = looms
   }, [looms])
+  // Bumped when an update's stop ends without an install: the core then runs nothing, so the same state goes again.
+  const [resumed, setResumed] = useState(0)
+  useEffect(() => onUpdatingChange((updating) => {
+    if (updating) return
+    lastPushed = null
+    setResumed((n) => n + 1)
+  }), [])
 
   // Keyed on the JSON, not the object: runtime status events renew `mine` without changing what gets pushed, and
   // must not keep restarting the debounce. The timer pushes the latest `looms`, which has this JSON.
@@ -217,7 +225,7 @@ export function useRuntimeSync({ members, presence, head, held }: LoomFeeds): vo
     if (json === null) return
     const timer = setTimeout(() => {
       const looms = latest.current
-      if (looms === null || json === lastPushed || mountedIn.current !== session) return
+      if (looms === null || isUpdating() || json === lastPushed || mountedIn.current !== session) return
       lastPushed = json
       runtimeSync(looms).catch((e: unknown) => {
         warn('Syncing the runtime')(e)
@@ -225,7 +233,7 @@ export function useRuntimeSync({ members, presence, head, held }: LoomFeeds): vo
       })
     }, SYNC_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [json])
+  }, [json, resumed])
 }
 
 /**

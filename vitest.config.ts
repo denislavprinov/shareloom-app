@@ -11,7 +11,7 @@ export default mergeConfig(
           test: {
             name: 'unit',
             environment: 'jsdom',
-            include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts'],
+            include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'scripts/release/**/*.test.mjs'],
             exclude: ['src/**/*.emu.test.ts', 'src/**/*.integration.test.ts'],
             setupFiles: ['src/test/setup.ts'],
           },

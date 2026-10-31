@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth'
 import { useEffect, useRef } from 'react'
+import { startUpdateChecks } from '../update/updater'
 import { Announcer } from '../views/common/announce'
 import { BackgroundSync } from '../views/common/background'
 import { HintLayer } from '../views/common/Hint'
@@ -47,6 +48,8 @@ function Shell() {
   useEffect(() => {
     document.title = `${title} · Shareloom`
   }, [title])
+
+  useEffect(() => startUpdateChecks(), [])
 
   useEffect(() => {
     if (shown.current === route) return

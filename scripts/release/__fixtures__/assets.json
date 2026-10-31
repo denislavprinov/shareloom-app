@@ -1,0 +1,14 @@
+[
+  { "name": "Shareloom_0.3.0_aarch64.dmg", "size": 148213760 },
+  { "name": "Shareloom_0.3.0_aarch64.app.tar.gz", "size": 140000000 },
+  { "name": "Shareloom_0.3.0_aarch64.app.tar.gz.sig", "size": 420 },
+  { "name": "Shareloom_0.3.0_x64-setup.exe", "size": 98000000 },
+  { "name": "Shareloom_0.3.0_x64-setup.exe.sig", "size": 420 },
+  { "name": "Shareloom_0.3.0_amd64.AppImage", "size": 121400000 },
+  { "name": "Shareloom_0.3.0_amd64.AppImage.sig", "size": 420 },
+  { "name": "Shareloom_0.3.0_amd64.deb", "size": 95100000 },
+  { "name": "Shareloom_0.3.0_amd64.deb.sig", "size": 420 },
+  { "name": "build-info-macos.json", "size": 40 },
+  { "name": "build-info-windows.json", "size": 42 },
+  { "name": "build-info-linux.json", "size": 40 }
+]
