@@ -2,10 +2,11 @@
 //! the lan guards, the `Hello` frames and the local RPC tunnels.
 //!
 //! Spike A ruled out two endpoints with one key, so lan and internet looms share one endpoint and the
-//! lan rules hold per connection. A connection is lan-mode when it carries `ALPN_RPC`, when no internet
-//! loom is synced, when its remote is admitted only for lan looms, or (`ALPN_HTTP`) when its first
-//! admitted `Hello` names a lan loom. Lan-mode connections use LAN IPs only (and, for later paths,
-//! global IPv6 addresses on this machine's own link), never a relay.
+//! lan rules hold per connection. A connection is lan-mode when no internet loom is synced, when its
+//! remote is admitted only for lan looms, or when its first admitted `Hello` names a lan loom; this
+//! holds for `ALPN_RPC` too, which carries lan looms and split internet looms. Lan-mode connections use
+//! LAN IPs only (and, for later paths, global IPv6 addresses on this machine's own link), never a
+//! relay.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -23,8 +24,9 @@ use futures_util::future::BoxFuture;
 use iroh::address_lookup::AddrFilter;
 use iroh::endpoint::{
     AfterHandshakeOutcome, BeforeConnectOutcome, ConnectError, ConnectWithOptsError,
-    ConnectingError, Connection, ConnectionError, EndpointHooks, Incoming, IncomingAddr, PathEvent,
-    PathEventStream, PortmapperConfig, RecvStream, SendStream, WeakConnectionHandle, presets,
+    ConnectingError, Connection, ConnectionError, EndpointHooks, IdleTimeout, Incoming,
+    IncomingAddr, PathEvent, PathEventStream, PortmapperConfig, QuicTransportConfig, RecvStream,
+    SendStream, WeakConnectionHandle, presets,
 };
 use iroh::protocol::{AcceptError, IncomingFilterOutcome, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
@@ -52,9 +54,33 @@ const FALLBACK_RELAY_URL: &str = "https://relay.shareloom.app";
 /// The RTDB rules' limit on a presence `nodeAddr` (`firebase/database.rules.json`).
 const NODE_ADDR_MAX: usize = 1024;
 const MAX_FRAME: usize = 16 * 1024;
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the accepting side waits for a stream's `Hello`: over the internet that may take relay
+/// round trips.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+/// Idle timeout for every connection, headroom over noq's 30 s default. iroh's 5 s keep-alive is
+/// what keeps a quiet split loom's RPC connections (held open by `llama-server` between requests)
+/// open through NAT and relay idling; a silent outage still ends a path after iroh's own path idle
+/// limits (15 s direct, 30 s relay), and the connection with its last path.
+const MAX_IDLE: Duration = Duration::from_secs(60);
+
+/// How long a dial may take: 30 s over the internet, for relay round trips plus hole punching.
+pub fn dial_timeout(mode: Mode) -> Duration {
+    match mode {
+        Mode::Lan => Duration::from_secs(10),
+        Mode::Internet => Duration::from_secs(30),
+    }
+}
+
+/// How long the opening side waits for a stream's `HelloReply`. A split internet loom's worker
+/// pre-seeds its tensor cache from its own GGUF before it answers the head's RPC `Hello`, so an
+/// internet RPC stream gets 6 min.
+pub fn reply_timeout(mode: Mode, alpn: &[u8]) -> Duration {
+    match mode {
+        Mode::Lan => Duration::from_secs(10),
+        Mode::Internet if alpn == ALPN_RPC => Duration::from_secs(6 * 60),
+        Mode::Internet => Duration::from_secs(30),
+    }
+}
 
 /// Connection close codes, sent with the reason as the close reason.
 const CLOSE_NOT_A_MEMBER: u32 = 403;
@@ -65,7 +91,8 @@ const LAN_ONLY: &str = "lan only";
 /// Stream refusals.
 const NOT_A_MEMBER_OF_LOOM: &str = "not a member of this loom";
 const WRONG_MODE: &str = "wrong connection mode";
-const RPC_LAN_ONLY: &str = "rpc is lan only";
+/// An `ALPN_RPC` stream for a copies loom (an internet loom whose members each run a whole copy).
+pub const RPC_SPLIT_ONLY: &str = "rpc is for split looms";
 const HEAD_IS_ME: &str = "this machine is the head";
 const NOT_THE_HEAD: &str = "not the head";
 const UNKNOWN_PROTOCOL: &str = "unknown protocol";
@@ -250,6 +277,12 @@ pub struct Hello {
     pub loom_id: String,
     pub engine: String,
     pub layers: Option<[u32; 2]>,
+    /// A split internet loom's worker also holds the output layer.
+    #[serde(default)]
+    pub output: bool,
+    /// A notice to a split internet loom's member that it stands by (outside the chosen set).
+    #[serde(default)]
+    pub standby: bool,
 }
 
 /// The accepting side's answer to a `Hello`.
@@ -300,6 +333,8 @@ struct LoomAllow {
     peers: HashSet<EndpointId>,
     head: Option<EndpointId>,
     head_is_me: bool,
+    /// `RuntimeLoom::is_split`: every lan loom and a split internet loom.
+    split: bool,
 }
 
 pub type SharedAllowlist = Arc<RwLock<Allowlist>>;
@@ -324,6 +359,7 @@ impl Allowlist {
                         .collect(),
                     head,
                     head_is_me: head_machine == Some(my_machine_id),
+                    split: loom.is_split(),
                 };
                 (loom.loom_id.clone(), allow)
             })
@@ -339,8 +375,8 @@ impl Allowlist {
     }
 
     /// A stream for `loom_id` on a connection of `mode`: `node` must be a peer of that loom, whose
-    /// network must be `mode`. `ALPN_RPC` also needs a lan loom, a head other than this machine, and
-    /// `node` to be that head.
+    /// network must be `mode`. `ALPN_RPC` also needs a split loom (every lan loom, a split internet
+    /// loom), a head other than this machine, and `node` to be that head.
     pub fn admits_stream(
         &self,
         mode: Mode,
@@ -362,8 +398,8 @@ impl Allowlist {
         if alpn != ALPN_RPC {
             return Err(UNKNOWN_PROTOCOL);
         }
-        if loom.mode != Mode::Lan {
-            return Err(RPC_LAN_ONLY);
+        if !loom.split {
+            return Err(RPC_SPLIT_ONLY);
         }
         if loom.head_is_me {
             return Err(HEAD_IS_ME);
@@ -422,9 +458,11 @@ struct LanGuard {
 }
 
 impl LanGuard {
-    /// Whether a connection with `remote` on `alpn` is lan-mode before any `Hello`.
-    fn applies(&self, remote: &EndpointId, alpn: &[u8]) -> bool {
-        alpn == ALPN_RPC || !self.internet || read(&self.allow).lan_only(remote)
+    /// Whether a connection with `remote` is lan-mode before any `Hello`, whatever its ALPN: RPC also
+    /// carries split internet looms. Otherwise the first `Hello` decides (`Handler::admit`) or, on
+    /// this machine's own dials, `Transport::connection`.
+    fn applies(&self, remote: &EndpointId) -> bool {
+        !self.internet || read(&self.allow).lan_only(remote)
     }
 }
 
@@ -432,9 +470,9 @@ impl EndpointHooks for LanGuard {
     async fn before_connect<'a>(
         &'a self,
         remote_addr: &'a EndpointAddr,
-        alpn: &'a [u8],
+        _alpn: &'a [u8],
     ) -> BeforeConnectOutcome {
-        if self.applies(&remote_addr.id, alpn) && !is_lan_endpoint_addr(remote_addr) {
+        if self.applies(&remote_addr.id) && !is_lan_endpoint_addr(remote_addr) {
             BeforeConnectOutcome::Reject
         } else {
             BeforeConnectOutcome::Accept
@@ -442,7 +480,7 @@ impl EndpointHooks for LanGuard {
     }
 
     async fn after_handshake<'a>(&'a self, conn: &'a Connection) -> AfterHandshakeOutcome {
-        if !self.applies(&conn.remote_id(), conn.alpn()) || guard_lan_paths(conn) {
+        if !self.applies(&conn.remote_id()) || guard_lan_paths(conn) {
             AfterHandshakeOutcome::Accept
         } else {
             AfterHandshakeOutcome::Reject {
@@ -496,6 +534,13 @@ async fn watch_lan_paths(mut events: PathEventStream, conn: WeakConnectionHandle
             return;
         }
     }
+}
+
+/// Whether this machine's own dial must start the lan path guard itself: a lan dial on an
+/// internet-bound endpoint, whose hooks skip a remote that is also in an internet loom (RPC included,
+/// for split internet looms). A lan-only endpoint's hooks already guard every connection.
+fn dial_needs_path_guard(mode: Mode, internet: bool) -> bool {
+    mode == Mode::Lan && internet
 }
 
 /// With no internet loom synced, only LAN IPs may connect; with one, relay and public addresses are
@@ -666,8 +711,8 @@ impl fmt::Debug for Handler {
 
 impl ProtocolHandler for Handler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        // An RPC connection is lan-mode; an HTTP one takes the mode of its first admitted `Hello`.
-        let mode = Arc::new(Mutex::new((conn.alpn() == ALPN_RPC).then_some(Mode::Lan)));
+        // Every connection, RPC or HTTP, takes the mode of its first admitted `Hello`.
+        let mode = Arc::new(Mutex::new(None));
         let mut revalidated = self.revalidations.subscribe();
         loop {
             tokio::select! {
@@ -827,6 +872,9 @@ struct Inner {
     bound: Mutex<Bound>,
     conns: Mutex<HashMap<ConnKey, Connection>>,
     revalidations: Revalidations,
+    /// The endpoint binds without IP transports (`Transport::start_relay_only`).
+    #[cfg(any(test, feature = "test-harness"))]
+    relay_only: bool,
 }
 
 impl Inner {
@@ -867,6 +915,22 @@ impl Transport {
         Ok(Transport::new(secret, allow, inbound, relay))
     }
 
+    /// `start_with_relay` on an endpoint without IP transports: every path to it goes through the
+    /// relay, as when hole punching fails.
+    #[cfg(any(test, feature = "test-harness"))]
+    pub async fn start_relay_only(
+        secret: SecretKey,
+        allow: SharedAllowlist,
+        inbound: Arc<dyn Inbound>,
+        relay: RelayUrl,
+    ) -> anyhow::Result<Transport> {
+        let mut transport = Transport::new(secret, allow, inbound, relay);
+        Arc::get_mut(&mut transport.inner)
+            .expect("a new transport has one handle")
+            .relay_only = true;
+        Ok(transport)
+    }
+
     fn new(
         secret: SecretKey,
         allow: SharedAllowlist,
@@ -883,6 +947,8 @@ impl Transport {
                 bound: Mutex::new(Bound::default()),
                 conns: Mutex::new(HashMap::new()),
                 revalidations: Arc::new(watch::Sender::new(0)),
+                #[cfg(any(test, feature = "test-harness"))]
+                relay_only: false,
             }),
         }
     }
@@ -923,8 +989,15 @@ impl Transport {
 
     async fn bind(&self, lan: bool, internet: bool) -> anyhow::Result<Router> {
         let inner = &self.inner;
+        // iroh's builder keeps its 5 s keep-alive; only the idle timeout goes up.
+        let quic = QuicTransportConfig::builder()
+            .max_idle_timeout(Some(
+                IdleTimeout::try_from(MAX_IDLE).expect("60 s fits a QUIC VarInt"),
+            ))
+            .build();
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(inner.secret.clone())
+            .transport_config(quic)
             .alpns(vec![ALPN_RPC.to_vec(), ALPN_HTTP.to_vec()])
             // Hooks run in install order and the first rejection wins: a non-member gets 403.
             .hooks(MemberGuard {
@@ -958,6 +1031,10 @@ impl Transport {
                     .service_name(MDNS_SERVICE)
                     .addr_filter(lan_ips),
             );
+        }
+        #[cfg(any(test, feature = "test-harness"))]
+        if inner.relay_only {
+            builder = builder.clear_ip_transports();
         }
         // Never await `online()` here: with the relay disabled it never returns.
         let endpoint = builder.bind().await?;
@@ -1014,9 +1091,13 @@ impl Transport {
         hello: &Hello,
     ) -> Result<BiStream, OpenError> {
         let conn = self.connection(mode, peer, alpn).await?;
-        match tokio::time::timeout(REPLY_TIMEOUT, open_stream(&conn, hello)).await {
+        let timeout = reply_timeout(mode, alpn);
+        match tokio::time::timeout(timeout, open_stream(&conn, hello)).await {
             Ok(opened) => opened,
-            Err(_) => Err(OpenError::Connect("no reply within 10 s".into())),
+            Err(_) => Err(OpenError::Connect(format!(
+                "no reply within {} s",
+                timeout.as_secs()
+            ))),
         }
     }
 
@@ -1051,19 +1132,42 @@ impl Transport {
                 EndpointAddr::new(peer.node_id).with_relay_url(self.inner.relay.clone())
             }
         };
-        let conn = match tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, alpn)).await {
+        let timeout = dial_timeout(mode);
+        let conn = match tokio::time::timeout(timeout, endpoint.connect(addr, alpn)).await {
             Ok(Ok(conn)) => conn,
             Ok(Err(e)) => return Err(connect_error(e)),
-            Err(_) => return Err(OpenError::Connect("no connection within 10 s".into())),
+            Err(_) => {
+                return Err(OpenError::Connect(format!(
+                    "no connection within {} s",
+                    timeout.as_secs()
+                )));
+            }
         };
-        // The hooks already guard RPC and every connection of a lan-only endpoint.
-        let hooked = alpn == ALPN_RPC || !internet;
-        if mode == Mode::Lan && !hooked && !guard_lan_paths(&conn) {
+        if dial_needs_path_guard(mode, internet) && !guard_lan_paths(&conn) {
             conn.close(CLOSE_LAN_ONLY.into(), LAN_ONLY.as_bytes());
             return Err(OpenError::Guard);
         }
         self.inner.conns().insert(key, conn.clone());
         Ok(conn)
+    }
+
+    /// Each open connection to `node` in `mode` that this machine dialled (any ALPN): its
+    /// `stable_id` and the remote address of each of its paths. Empty when there is none.
+    #[cfg(any(test, feature = "test-harness"))]
+    pub fn conn_paths(&self, node: EndpointId, mode: Mode) -> Vec<(usize, Vec<TransportAddr>)> {
+        self.inner
+            .conns()
+            .iter()
+            .filter(|((id, _, m), conn)| *id == node && *m == mode && conn.close_reason().is_none())
+            .map(|(_, conn)| {
+                let paths = conn
+                    .paths()
+                    .iter()
+                    .map(|path| path.remote_addr().clone())
+                    .collect();
+                (conn.stable_id(), paths)
+            })
+            .collect()
     }
 
     /// The cached connection, unless it has closed.
@@ -1079,22 +1183,29 @@ impl Transport {
         }
     }
 
-    /// A loopback port tunnelled to the worker `peer`: every accepted TCP connection gets a fresh
-    /// `ALPN_RPC` stream with `hello` (re-dialing when the connection dropped). The first stream opens
-    /// here, so a refusal surfaces as this call's error (an `OpenError`).
-    pub async fn rpc_tunnel(&self, peer: &PeerAddr, hello: Hello) -> anyhow::Result<LocalTunnel> {
-        let first = self.open(Mode::Lan, peer, ALPN_RPC, &hello).await?;
+    /// A loopback port tunnelled to the worker `peer` over a `mode` connection (a lan loom's, or a
+    /// split internet loom's): every accepted TCP connection gets a fresh `ALPN_RPC` stream with
+    /// `hello` (re-dialing when the connection dropped). The first stream opens here, so a refusal
+    /// surfaces as this call's error (an `OpenError`).
+    pub async fn rpc_tunnel(
+        &self,
+        mode: Mode,
+        peer: &PeerAddr,
+        hello: Hello,
+    ) -> anyhow::Result<LocalTunnel> {
+        let first = self.open(mode, peer, ALPN_RPC, &hello).await?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
-        let task = tokio::spawn(
-            self.clone()
-                .serve_tunnel(listener, peer.clone(), hello, first),
-        );
+        let serve = self
+            .clone()
+            .serve_tunnel(mode, listener, peer.clone(), hello, first);
+        let task = tokio::spawn(serve);
         Ok(LocalTunnel { port, task })
     }
 
     async fn serve_tunnel(
         self,
+        mode: Mode,
         listener: TcpListener,
         peer: PeerAddr,
         hello: Hello,
@@ -1113,7 +1224,7 @@ impl Transport {
             };
             let s = match first.take() {
                 Some(s) => s,
-                None => match self.open(Mode::Lan, &peer, ALPN_RPC, &hello).await {
+                None => match self.open(mode, &peer, ALPN_RPC, &hello).await {
                     Ok(s) => s,
                     Err(e) => {
                         log::warn!("rpc tunnel to {}: {e}", peer.node_id);
@@ -1210,7 +1321,7 @@ fn addr_json(mut addr: EndpointAddr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{HeadRef, ModelConfig, RunWhen};
+    use crate::runtime::{HeadRef, Layout, ModelConfig, RunWhen};
     use std::net::SocketAddr;
 
     fn ip(s: &str) -> IpAddr {
@@ -1315,36 +1426,74 @@ mod tests {
 
     #[tokio::test]
     async fn lan_guard_rejects_relay_and_public_addrs() {
-        let guard = LanGuard {
-            allow: SharedAllowlist::default(),
-            internet: true,
-        };
         let id = node();
         let via_relay = EndpointAddr::new(id).with_relay_url(relay());
         let public = EndpointAddr::new(id).with_ip_addr("8.8.8.8:1234".parse().unwrap());
         let private = EndpointAddr::new(id).with_ip_addr("192.168.1.5:1234".parse().unwrap());
-        assert!(matches!(
-            guard.before_connect(&via_relay, ALPN_RPC).await,
-            BeforeConnectOutcome::Reject
-        ));
-        assert!(matches!(
-            guard.before_connect(&public, ALPN_RPC).await,
-            BeforeConnectOutcome::Reject
-        ));
-        assert!(matches!(
-            guard.before_connect(&private, ALPN_RPC).await,
-            BeforeConnectOutcome::Accept
-        ));
-        // A dial by id alone (mDNS) has no address to check yet.
-        assert!(matches!(
-            guard.before_connect(&EndpointAddr::new(id), ALPN_RPC).await,
-            BeforeConnectOutcome::Accept
-        ));
-        // HTTP to a remote that isn't lan-only goes wherever the internet endpoint can reach it.
-        assert!(matches!(
-            guard.before_connect(&via_relay, ALPN_HTTP).await,
-            BeforeConnectOutcome::Accept
-        ));
+
+        // An internet-bound endpoint and a remote that isn't lan-only: RPC (a split internet loom's
+        // tunnels) and HTTP go wherever the endpoint can reach it.
+        let guard = LanGuard {
+            allow: SharedAllowlist::default(),
+            internet: true,
+        };
+        for alpn in [ALPN_RPC, ALPN_HTTP] {
+            assert!(matches!(
+                guard.before_connect(&via_relay, alpn).await,
+                BeforeConnectOutcome::Accept
+            ));
+        }
+
+        // A remote in lan looms only stays on LAN IPs.
+        let lan_only = LanGuard {
+            allow: Arc::new(RwLock::new(Allowlist::from_looms(
+                &[runtime_loom(
+                    "LM-LAN",
+                    NetworkMode::Lan,
+                    Layout::Split,
+                    &[("m-x", id)],
+                    None,
+                )],
+                "m-me",
+            ))),
+            internet: true,
+        };
+        // An endpoint with no internet loom has no relay: every dial stays on LAN IPs.
+        let lan_bound = LanGuard {
+            allow: SharedAllowlist::default(),
+            internet: false,
+        };
+        for guard in [&lan_only, &lan_bound] {
+            for alpn in [ALPN_RPC, ALPN_HTTP] {
+                assert!(matches!(
+                    guard.before_connect(&via_relay, alpn).await,
+                    BeforeConnectOutcome::Reject
+                ));
+                assert!(matches!(
+                    guard.before_connect(&public, alpn).await,
+                    BeforeConnectOutcome::Reject
+                ));
+                assert!(matches!(
+                    guard.before_connect(&private, alpn).await,
+                    BeforeConnectOutcome::Accept
+                ));
+                // A dial by id alone (mDNS) has no address to check yet.
+                assert!(matches!(
+                    guard.before_connect(&EndpointAddr::new(id), alpn).await,
+                    BeforeConnectOutcome::Accept
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn dial_needs_path_guard_only_for_lan_dials_on_an_internet_bound_endpoint() {
+        // The hooks skip a remote that is also in an internet loom, so the dial guards it.
+        assert!(dial_needs_path_guard(Mode::Lan, true));
+        // A lan-only endpoint's hook already guarded every connection.
+        assert!(!dial_needs_path_guard(Mode::Lan, false));
+        assert!(!dial_needs_path_guard(Mode::Internet, true));
+        assert!(!dial_needs_path_guard(Mode::Internet, false));
     }
 
     #[test]
@@ -1434,12 +1583,14 @@ mod tests {
     fn runtime_loom(
         loom_id: &str,
         network: NetworkMode,
+        layout: Layout,
         peers: &[(&str, EndpointId)],
         head: Option<&str>,
     ) -> RuntimeLoom {
         RuntimeLoom {
             loom_id: loom_id.into(),
             network,
+            layout,
             model_id: "placeholder-small".into(),
             config: ModelConfig {
                 memory_gb: 8.0,
@@ -1456,6 +1607,7 @@ mod tests {
                     node_addr: None,
                     given_memory_gb: Some(8.0),
                     online: true,
+                    ready: true,
                 })
                 .collect(),
             head: head.map(|machine_id| HeadRef {
@@ -1472,12 +1624,14 @@ mod tests {
                 runtime_loom(
                     "LM-LAN",
                     NetworkMode::Lan,
+                    Layout::Split,
                     &[("m-lan", lan_peer), ("m-head", head)],
                     Some("m-head"),
                 ),
                 runtime_loom(
                     "LM-NET",
                     NetworkMode::Internet,
+                    Layout::Copies,
                     &[("m-net", net_peer)],
                     None,
                 ),
@@ -1522,6 +1676,7 @@ mod tests {
             &[runtime_loom(
                 "LM-LAN",
                 NetworkMode::Lan,
+                Layout::Split,
                 &[("m-lan", lan_peer)],
                 Some("m-me"),
             )],
@@ -1535,11 +1690,53 @@ mod tests {
     }
 
     #[test]
+    fn allowlist_admits_rpc_for_split_internet_loom_from_head_only() {
+        let (a, head) = (node(), node());
+        let split = runtime_loom(
+            "LM-SPLIT",
+            NetworkMode::Internet,
+            Layout::Split,
+            &[("m-a", a), ("m-h", head)],
+            Some("m-h"),
+        );
+        let copies = runtime_loom(
+            "LM-COPY",
+            NetworkMode::Internet,
+            Layout::Copies,
+            &[("m-h", head)],
+            Some("m-h"),
+        );
+        let allow = Allowlist::from_looms(&[split, copies], "m-me");
+        assert_eq!(
+            allow.admits_stream(Mode::Internet, &head, ALPN_RPC, "LM-SPLIT"),
+            Ok(())
+        );
+        assert_eq!(
+            allow.admits_stream(Mode::Internet, &a, ALPN_RPC, "LM-SPLIT"),
+            Err(NOT_THE_HEAD)
+        );
+        assert_eq!(
+            allow.admits_stream(Mode::Internet, &head, ALPN_RPC, "LM-COPY"),
+            Err(RPC_SPLIT_ONLY)
+        );
+        assert_eq!(
+            allow.admits_stream(Mode::Lan, &head, ALPN_RPC, "LM-SPLIT"),
+            Err(WRONG_MODE)
+        );
+    }
+
+    #[test]
     fn peer_addr_from_peer_reads_presence_node_addr() {
         let id = node();
-        let mut peer = runtime_loom("LM-NET", NetworkMode::Internet, &[("m-1", id)], None)
-            .peers
-            .remove(0);
+        let mut peer = runtime_loom(
+            "LM-NET",
+            NetworkMode::Internet,
+            Layout::Copies,
+            &[("m-1", id)],
+            None,
+        )
+        .peers
+        .remove(0);
         assert_eq!(PeerAddr::from_peer(&peer).unwrap().addr, None);
 
         let published = EndpointAddr::new(id).with_relay_url(relay());

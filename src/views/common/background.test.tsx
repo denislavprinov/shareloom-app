@@ -10,7 +10,7 @@ import { writeUsage } from '../../data/usage'
 import { clearMocks, mockCommands, sampleIdentity, sampleProbe, sampleSpeed } from '../../ipc/mocks'
 import { useSession } from '../../shell/session'
 import { BackgroundSync, forgetLastRuntimeSync, resubscribing, stopRuntime } from './background'
-import { apple36, internetPublic, lanPublic, members, models, nvidia } from './fixtures'
+import { apple36, internetPublic, lanPublic, members, models, nvidia, splitPublic } from './fixtures'
 import { LoomsContext, type LoomsState, type MyLoom } from './LoomsContext'
 import { MachineContext, type MachineState } from './MachineContext'
 import { defaultConfig } from './runtimeLooms'
@@ -157,8 +157,8 @@ it('pushes runtime_sync once per distinct state', async () => {
   act(() => feed.members[lanPublic.id](members))
   await settle()
   expect(syncs()).toEqual([[{
-    loomId: internetPublic.id, network: 'internet', modelId: internetPublic.modelId, config,
-    peers: [{ uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: null, givenMemoryGB: null, online: false }],
+    loomId: internetPublic.id, network: 'internet', layout: 'copies', modelId: internetPublic.modelId, config,
+    peers: [{ uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: null, givenMemoryGB: null, online: false, ready: false }],
     head: null,
   }]])
 
@@ -271,7 +271,7 @@ it('writes a default config once for a membership without one', async () => {
   expect(saveConfig).toHaveBeenCalledTimes(1)
   expect(saveConfig).toHaveBeenCalledWith(
     mira.uid, sampleIdentity.machineId, lanPublic.id,
-    defaultConfig('lan', lanPublic.minimums, models[1], sampleProbe.usableModelMemoryGB),
+    defaultConfig(lanPublic, lanPublic.minimums, models[1], sampleProbe.usableModelMemoryGB),
   )
 
   rerender(tree({ mine: [my(lanPublic, null), my(internetPublic)] }))
@@ -400,6 +400,13 @@ it('re-subscribes presence the rules refused', async () => {
   expect(subscribePresence).toHaveBeenCalledTimes(2)
   expect(unsubs).toHaveLength(4)   // members, refused presence, presence, head
   for (const off of unsubs) expect(off).toHaveBeenCalledTimes(1)
+})
+
+it('subscribes /head for lan and split internet looms only', () => {
+  render(tree({ mine: [my(lanPublic), my(internetPublic), my(splitPublic)] }))
+  expect(vi.mocked(subscribePresence).mock.calls.map((c) => c[0])).toEqual([lanPublic.id, internetPublic.id, splitPublic.id])
+  expect(vi.mocked(subscribeHead).mock.calls.map((c) => c[0])).toEqual([lanPublic.id, splitPublic.id])
+  expect(subscribeHead).not.toHaveBeenCalledWith(internetPublic.id, expect.anything(), expect.anything())
 })
 
 it('resubscribing backs off to its last delay and stops when unsubscribed', async () => {

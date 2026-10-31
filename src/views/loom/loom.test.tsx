@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
+import { modelById } from '../../catalogue/catalogue'
 import { subscribeLoom } from '../../data/looms'
 import { leaveLoom, removeMember, subscribeMembers } from '../../data/members'
 import { subscribePresence } from '../../data/presence'
@@ -11,7 +12,7 @@ import { clearMocks, mockCommands, sampleEndpoint, sampleIdentity } from '../../
 import { go } from '../../shell/router'
 import { useSession } from '../../shell/session'
 import { announce } from '../common/announce'
-import { internetPublic, lanPublic, members, models } from '../common/fixtures'
+import { internetPublic, lanPublic, members, models, splitPublic } from '../common/fixtures'
 import { LoomsContext, type LoomsState, type MyLoom } from '../common/LoomsContext'
 import { renderView } from '../common/test-utils'
 import { LoomView } from './LoomView'
@@ -284,6 +285,24 @@ it('lan overview draws the split from presence with You and hatching', async () 
   pushPresence({})
   expect(screen.getByText('Starts at about 38 GB across the loom.')).toBeInTheDocument()
   expect(screen.getByText('64 layers · 0 machines')).toBeInTheDocument()
+})
+
+it('split internet overview draws the layer bar and Standing by rows', async () => {
+  const standby: Member = { ...members[0], uid: 'u-jonas', role: 'member', displayName: 'Jonas Berg', machineId: 'm-jonas', city: 'Hamburg' }
+  setup({
+    loom: splitPublic, members: [members[0], members[1], standby],
+    presence: { 'm-nvidia': presence(OWNER, 'serving', [0, 11]), [MY_MACHINE]: presence(ME, 'serving', [12, 23]),
+      'm-jonas': { ...presence('u-jonas', 'idle'), standby: true } },
+  })
+  expect(screen.getByText('Internet · Split')).toBeInTheDocument()                    // header tag
+  expect(screen.getByRole('columnheader', { name: 'Layers' })).toBeInTheDocument()
+  expect(screen.getByText(`${modelById(splitPublic.modelId)!.layers} layers · 2 machines`)).toBeInTheDocument()   // gpt-oss-20b-mxfp4: 24 (LoomView resolves the loom's own model, :111)
+  expect(rowOf(/^Jonas Berg/).cells[4]).toHaveTextContent('Standing by')
+  expect(within(rowOf(/^Jonas Berg/).cells[3]).getByText('none')).toHaveClass('muted')
+  expect(screen.queryByText('Request share')).not.toBeInTheDocument()
+  // The approved mock's hint; the lan one leaves out standbys (lan has none).
+  expect(screen.getByRole('button', { name: 'About the model split' }))
+    .toHaveAccessibleDescription('Each machine holds a range of layers. Hatched: not serving yet. Standbys keep copies.')
 })
 
 it('internet overview shows request shares from usage', () => {

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { modelById } from '../../catalogue/catalogue'
 import { normaliseLoomId } from '../../checks/loomId'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
+import { isSplit } from '../../data/layout'
 import { subscribeLoom } from '../../data/looms'
 import { leaveLoom, subscribeMembers } from '../../data/members'
 import { subscribePresence } from '../../data/presence'
@@ -151,7 +152,7 @@ function LoomFor({ id, raw, route }: { id: string | null; raw: string; route: Ro
           <>
             <span className="card__meta">
               {model && <><ModelChip model={model} /><span>{model.family} · {gbText(model.sizeGB)} GB</span></>}
-              <NetTag network={loom.network} />
+              <NetTag loom={loom} />
               <VisTag visibility={loom.visibility} />
               {loom.status === 'closed' && <span className="net-chip">Closed</span>}
             </span>
@@ -166,9 +167,9 @@ function LoomFor({ id, raw, route }: { id: string | null; raw: string; route: Ro
                   <dt>This machine</dt>
                   <dd>
                     <StatusBlock status={myStatus({
-                      network: loom.network, runtime: me.runtime, paused: me.config?.paused ?? false,
+                      loom, runtime: me.runtime, paused: me.config?.paused ?? false,
                       progress: looms.progress[loom.modelId] ?? null, sizeGB: model.sizeGB, layerCount: model.layers,
-                      memberCount: loom.memberCount, cap: loom.cap, sharePct: loom.network === 'internet' ? myShare() : null,
+                      memberCount: loom.memberCount, cap: loom.cap, sharePct: isSplit(loom) ? null : myShare(),
                     })} />
                   </dd>
                 </div>

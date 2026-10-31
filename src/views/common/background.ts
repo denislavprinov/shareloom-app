@@ -1,12 +1,13 @@
 // Work that runs while signed in, whatever the view: the LAN beacon for the lan looms this machine holds, the full
 // desired runtime state for the core, a default config for each new membership here, and stale member node IDs;
-// then the runtime's presence, lan head election, hourly usage and model cleanup (src/runtime/hooks.ts).
+// then the runtime's presence, split-loom head election, hourly usage and model cleanup (src/runtime/hooks.ts).
 import type { Unsubscribe } from 'firebase/firestore'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { saveConfig } from '../../data/configs'
+import { isSplit } from '../../data/layout'
 import { subscribeMembers, updateMyMember } from '../../data/members'
 import { subscribeHead, subscribePresence } from '../../data/presence'
-import type { Head, Member, NetworkMode, Presence, RuntimeLoom } from '../../data/types'
+import type { Head, Member, Presence, RuntimeLoom } from '../../data/types'
 import { lanAnnounce, runtimeSync, type AnnouncedLoom } from '../../ipc/commands'
 import { useHeadElection, useModelCleanup, usePresenceSync, useUsageWriter } from '../../runtime/hooks'
 import { useSession } from '../../shell/session'
@@ -63,7 +64,10 @@ export interface LoomFeeds {
   held: HeldHere
 }
 
-/** Listens to the members, presence and (lan) head of every open loom I'm in, and works out which this machine holds. */
+/**
+ * Listens to the members, presence and (split looms: lan and split internet) head of every open loom I'm in, and
+ * works out which this machine holds.
+ */
 function useLoomFeeds(): LoomFeeds {
   const { user, identity } = useSession()
   const { mine } = useLooms()
@@ -74,7 +78,8 @@ function useLoomFeeds(): LoomFeeds {
   const [head, setHead] = useState<Record<string, Head | null>>({})
   const listening = useRef<Map<string, Unsubscribe> | null>(null)
 
-  const open = mine.filter(({ loom }) => loom.status === 'open').map(({ loom }) => `${loom.id} ${loom.network}`).join('\n')
+  const open = mine.filter(({ loom }) => loom.status === 'open')
+    .map(({ loom }) => `${loom.id} ${isSplit(loom) ? 'head' : 'nohead'}`).join('\n')
 
   // One set of listeners per mount; the effect below adds and drops looms in it.
   useEffect(() => {
@@ -89,7 +94,7 @@ function useLoomFeeds(): LoomFeeds {
   useEffect(() => {
     const subs = listening.current
     if (!subs) return
-    const wanted = new Map(open ? open.split('\n').map((line) => line.split(' ') as [string, NetworkMode]) : [])
+    const wanted = new Map(open ? open.split('\n').map((line) => line.split(' ') as [string, 'head' | 'nohead']) : [])
     const dropped = [...subs.keys()].filter((loomId) => !wanted.has(loomId))
     for (const loomId of dropped) {
       subs.get(loomId)?.()
@@ -101,14 +106,14 @@ function useLoomFeeds(): LoomFeeds {
       setPresence(prune)
       setHead(prune)
     }
-    for (const [loomId, network] of wanted) {
+    for (const [loomId, withHead] of wanted) {
       if (subs.has(loomId)) continue
       const put = <T>(set: Dispatch<SetStateAction<Record<string, T>>>) => (value: T) => set((cur) => ({ ...cur, [loomId]: value }))
       const offs = [
         resubscribing((onError) => subscribeMembers(loomId, put(setMembers), { onError })),
         resubscribing((onError) => subscribePresence(loomId, put(setPresence), { onError })),
       ]
-      if (network === 'lan') offs.push(resubscribing((onError) => subscribeHead(loomId, put(setHead), { onError })))
+      if (withHead === 'head') offs.push(resubscribing((onError) => subscribeHead(loomId, put(setHead), { onError })))
       subs.set(loomId, () => {
         for (const off of offs) off()
       })
@@ -252,7 +257,7 @@ export function useDefaultConfigs(held: HeldHere): void {
     if (!configsReady || machineId === null || usableGB === null) return
     for (const { loom, model, config } of mine) {
       if (config !== null || model === undefined || !held.looms.has(loom.id) || written.current.has(loom.id)) continue
-      const c = defaultConfig(loom.network, loom.minimums, model, usableGB)
+      const c = defaultConfig(loom, loom.minimums, model, usableGB)
       if (c.memoryGB <= 0) continue   // saveConfig would throw
       written.current.add(loom.id)
       saveConfig(uid, machineId, loom.id, c).catch((e: unknown) => {

@@ -1,7 +1,8 @@
-// A loom's Overview tab: who holds the model (lan: the layer split; internet: today's request shares), today's
+// A loom's Overview tab: who holds the model (split looms: the layer split; copies: today's request shares), today's
 // numbers and the members table.
 import { useRef, useState, type CSSProperties } from 'react'
 import type { CatalogueModel } from '../../catalogue/catalogue'
+import { isSplit } from '../../data/layout'
 import { removeMember } from '../../data/members'
 import type { Loom, Member, Presence, UsageDoc } from '../../data/types'
 import { useSession } from '../../shell/session'
@@ -35,12 +36,12 @@ export function Overview({ loom, model, members, presence, usage, role }: {
   const { user, identity } = useSession()
   const [removing, setRemoving] = useState<string | null>(null)
   const inFlight = useRef(false)
-  const internet = loom.network === 'internet'
+  const split = isSplit(loom)
   const owner = role === 'owner'
   const { served, total } = servedToday(usage)
   const pct = (uid: string) => (total > 0 ? Math.round((served(uid) * 100) / total) : 0)
   const layersOf = (m: Member) => presence[m.machineId]?.layers ?? null
-  const sorted = members.slice().sort(internet
+  const sorted = members.slice().sort(!split
     ? (a, b) => served(b.uid) - served(a.uid)
     : (a, b) => (layersOf(a) ? 0 : 1) - (layersOf(b) ? 0 : 1) || (layersOf(a)?.[0] ?? 0) - (layersOf(b)?.[0] ?? 0))
 
@@ -62,7 +63,7 @@ export function Overview({ loom, model, members, presence, usage, role }: {
   }
 
   const share = (m: Member) => {
-    if (internet) {
+    if (!split) {
       return presence[m.machineId]?.state === 'serving' || served(m.uid) > 0
         ? <>Full copy<small>{pct(m.uid)}%</small></>
         : <span className="muted">Full copy</span>
@@ -73,12 +74,17 @@ export function Overview({ loom, model, members, presence, usage, role }: {
 
   return (
     <div className="panel-gap">
-      {internet
+      {!split
         ? <RequestShare model={model} members={members} you={user.uid} served={served} pct={pct} />
-        : <ModelSplit model={model} members={members} presence={presence} myMachineId={identity?.machineId ?? null} />}
+        : (
+          <ModelSplit
+            model={model} members={members} presence={presence} myMachineId={identity?.machineId ?? null}
+            standbys={loom.network === 'internet'}
+          />
+        )}
       <dl className="stats">
         <div className="kv"><dt>Requests today</dt><dd>{fmt(total)}</dd></div>
-        <div className="kv"><dt>{internet ? 'Per machine' : 'Model'}</dt><dd>{gbText(model.sizeGB)} <small>GB</small></dd></div>
+        <div className="kv"><dt>{!split ? 'Per machine' : 'Model'}</dt><dd>{gbText(model.sizeGB)} <small>GB</small></dd></div>
       </dl>
       <section>
         <div className="section-head"><h2>Members</h2><span className="hint num">{loom.memberCount} of {loom.cap}</span></div>
@@ -89,7 +95,7 @@ export function Overview({ loom, model, members, presence, usage, role }: {
                 <th scope="col">Member</th>
                 <th scope="col" className="col-city">City</th>
                 <th scope="col">Machine</th>
-                <th scope="col">{internet ? 'Requests' : 'Layers'}</th>
+                <th scope="col">{!split ? 'Requests' : 'Layers'}</th>
                 <th scope="col">Status</th>
                 {owner && <th scope="col"><span className="sr">Actions</span></th>}
               </tr>
@@ -98,8 +104,8 @@ export function Overview({ loom, model, members, presence, usage, role }: {
               {sorted.map((m) => {
                 const me = m.uid === user.uid
                 const status = memberStatus({
-                  network: loom.network, presence: presence[m.machineId], layerCount: model.layers,
-                  sharePct: internet && total > 0 ? pct(m.uid) : null,
+                  loom, presence: presence[m.machineId], layerCount: model.layers,
+                  sharePct: !split && total > 0 ? pct(m.uid) : null,
                 })
                 return (
                   <tr key={m.uid} className={me ? 'is-you' : undefined}>
@@ -134,9 +140,12 @@ export function Overview({ loom, model, members, presence, usage, role }: {
   )
 }
 
-/** Lan looms: which machine holds which layers, from presence. Hatched while a holder isn't serving yet. */
-function ModelSplit({ model, members, presence, myMachineId }: {
-  model: CatalogueModel; members: Member[]; presence: Record<string, Presence>; myMachineId: string | null
+/**
+ * Split looms (lan and split internet): which machine holds which layers, from presence. Hatched while a holder isn't
+ * serving yet. Only a split internet loom has standbys.
+ */
+function ModelSplit({ model, members, presence, myMachineId, standbys }: {
+  model: CatalogueModel; members: Member[]; presence: Record<string, Presence>; myMachineId: string | null; standbys: boolean
 }) {
   const byUid = new Map(members.map((m) => [m.uid, m]))
   const holders = Object.entries(presence).flatMap(([machineId, p]) => {
@@ -150,7 +159,7 @@ function ModelSplit({ model, members, presence, myMachineId }: {
       <div className="section-head">
         <div className="label-row">
           <h2>Model split</h2>
-          <Hint about="the model split">Each machine holds a range of layers. Hatched: not serving yet.</Hint>
+          <Hint about="the model split">{`Each machine holds a range of layers. Hatched: not serving yet.${standbys ? ' Standbys keep copies.' : ''}`}</Hint>
         </div>
         <span className="hint num">{model.layers} layers · {machines(holders.length)}</span>
       </div>
@@ -178,7 +187,7 @@ function ModelSplit({ model, members, presence, myMachineId }: {
   )
 }
 
-/** Internet looms: every machine holds the whole model, so the bar is each one's share of today's requests. */
+/** Copies looms: every machine holds the whole model, so the bar is each one's share of today's requests. */
 function RequestShare({ model, members, you, served, pct }: {
   model: CatalogueModel; members: Member[]; you: string; served: (uid: string) => number; pct: (uid: string) => number
 }) {

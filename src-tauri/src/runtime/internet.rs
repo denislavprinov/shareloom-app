@@ -541,7 +541,7 @@ mod tests {
     use crate::runtime::catalogue;
     use crate::runtime::engine::ENGINE_BUILD;
     use crate::runtime::sidecar::{BackoffPolicy, Health, ProcSpec, inherited_env};
-    use crate::runtime::types::{ModelConfig, NetworkMode, RunWhen};
+    use crate::runtime::types::{Layout, ModelConfig, NetworkMode, RunWhen};
 
     const LOOM: &str = "LM-7K2Q-9XWD";
     /// 13.6 GB.
@@ -582,6 +582,7 @@ mod tests {
         RuntimeLoom {
             loom_id: LOOM.into(),
             network: NetworkMode::Internet,
+            layout: Layout::Copies,
             model_id: MODEL.into(),
             config: ModelConfig {
                 memory_gb,

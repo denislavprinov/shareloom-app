@@ -37,7 +37,8 @@ const emil: JoinRequest = {
   ...requests[0], uid: 'u-emil', loomId: lanPublic.id, ownerUid: lanPublic.ownerUid, displayName: 'Emil Roth',
   machine: { ...cpu16, speed: null },
   checks: evaluateChecks({
-    network: 'lan', minimums: lanPublic.minimums, model: models[1], machine: { ...cpu16, speed: null }, modelOnDiskGB: 0, sameNetwork: true,
+    network: 'lan', layout: 'split', minimums: lanPublic.minimums, model: models[1], machine: { ...cpu16, speed: null }, modelOnDiskGB: 0,
+    sameNetwork: true,
   }).checks,
   createdAt: minutesAgo(125),
 }

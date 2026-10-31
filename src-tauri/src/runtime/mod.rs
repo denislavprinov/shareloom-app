@@ -9,6 +9,7 @@ pub mod internet;
 pub mod lan;
 pub mod models;
 pub mod proxy;
+pub mod rpc_cache;
 pub mod sidecar;
 pub mod supervisor;
 pub mod transport;

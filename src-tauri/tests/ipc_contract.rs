@@ -88,6 +88,7 @@ fn paused_loom() -> serde_json::Value {
     serde_json::json!({
         "loomId": "LM-7K2Q-9XWD",
         "network": "lan",
+        "layout": "split",
         "modelId": "qwen3-8b-q4km",
         "config": { "memoryGB": 12, "gpuCapPct": 80, "runWhen": "always", "paused": true },
         "peers": [],
@@ -110,6 +111,45 @@ fn runtime_status_is_camel_case() {
     assert_eq!(first["state"], "paused");
     assert!(first["error"].is_null(), "a manual pause has no reason");
     assert_eq!(first["usage"]["requestsMade"], 0);
+}
+
+/// A running split internet loom with no head yet and one peer that isn't ready.
+fn split_loom() -> serde_json::Value {
+    serde_json::json!({
+        "loomId": "LM-7K2Q-9XWD",
+        "network": "internet",
+        "layout": "split",
+        "modelId": "qwen3-8b-q4km",
+        "config": { "memoryGB": 12, "gpuCapPct": 80, "runWhen": "always", "paused": false },
+        "peers": [{
+            "uid": "uid-2",
+            "machineId": "machine-2",
+            "nodeId": SecretKey::generate().public().to_string(),
+            "nodeAddr": null,
+            "givenMemoryGB": 16,
+            "online": true,
+            "ready": false
+        }],
+        "head": null
+    })
+}
+
+#[test]
+fn split_loom_status_is_idle_waiting_for_head() {
+    let dir = tempfile::tempdir().unwrap();
+    // `is_ready` checks only that the file is there; without it the sync starts a real download.
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("qwen3-8b-q4km.gguf"), b"x").unwrap();
+    let app = mock_app(dir.path().to_path_buf());
+    let looms = serde_json::json!({ "looms": [split_loom()] });
+    invoke(&app, "runtime_sync", looms).unwrap();
+    let status = invoke(&app, "runtime_status", serde_json::json!({})).unwrap();
+    let first = &status["looms"][0];
+    assert_eq!(first["state"], "idle");
+    assert_eq!(first["error"], "Waiting for a head");
+    assert_eq!(first["isHead"], false);
+    assert!(first["layers"].is_null());
 }
 
 #[test]

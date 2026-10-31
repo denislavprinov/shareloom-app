@@ -74,7 +74,8 @@ function entriesFor(looms: Loom[] | null, a: {
     if (!model) return []
     const onDisk = a.diskUsage.find((f) => f.modelId === model.id)?.bytes ?? 0
     const evaluation = a.snapshot && evaluateChecks({
-      network: loom.network, minimums: loom.minimums, model, machine: a.snapshot, modelOnDiskGB: onDisk / GIB, sameNetwork: true,
+      network: loom.network, layout: loom.layout, minimums: loom.minimums, model, machine: a.snapshot, modelOnDiskGB: onDisk / GIB,
+      sameNetwork: true,
     })
     const request = a.pending.find((p) => p.loom.id === loom.id)?.request ?? null
     const state = cardState({ evaluation, role: a.roleIn(loom.id), request, memberCount: loom.memberCount, cap: loom.cap })

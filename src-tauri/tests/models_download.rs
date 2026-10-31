@@ -389,6 +389,12 @@ fn delete_removes_file_part_meta_and_rpc_cache() {
     let rpc_cache = d.models.parent().unwrap().join("rpc-cache");
     std::fs::create_dir_all(rpc_cache.join("nested")).unwrap();
     std::fs::write(rpc_cache.join("nested").join("tensors"), [0; 7]).unwrap();
+    // An engine-written upload (unindexed, removed) and a pre-seeded file (indexed, kept).
+    let rpc = rpc_cache.join("rpc");
+    std::fs::create_dir_all(&rpc).unwrap();
+    std::fs::write(rpc.join("0123456789abcdef"), [0; 5]).unwrap();
+    std::fs::write(rpc.join("fedcba9876543210"), [0; 11]).unwrap();
+    std::fs::write(rpc.join("seeded.json"), r#"["fedcba9876543210"]"#).unwrap();
     std::fs::create_dir_all(&d.downloads).unwrap();
     std::fs::write(d.gguf(), [0; 100]).unwrap();
     std::fs::write(d.part(), [0; 20]).unwrap();
@@ -396,11 +402,14 @@ fn delete_removes_file_part_meta_and_rpc_cache() {
     let other = d.models.join("other.gguf");
     std::fs::write(&other, [0; 5]).unwrap();
     let store = d.store(plenty);
-    assert_eq!(store.delete("test-model").unwrap(), 130);
+    assert_eq!(store.delete("test-model").unwrap(), 135);
     assert!(!d.gguf().exists());
     assert!(!d.part().exists());
     assert!(!d.meta().exists());
-    assert!(!rpc_cache.exists());
+    assert!(!rpc_cache.join("nested").exists());
+    assert!(!rpc.join("0123456789abcdef").exists());
+    assert!(rpc.join("fedcba9876543210").exists());
+    assert!(rpc.join("seeded.json").exists());
     assert!(other.exists());
     // Missing files are not errors.
     assert_eq!(store.delete("test-model").unwrap(), 0);

@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -20,21 +21,27 @@ use serde_json::json;
 use shareloom_app_lib::machine::identity;
 use shareloom_app_lib::runtime::catalogue::CatalogueModel;
 use shareloom_app_lib::runtime::engine::ENGINE_BUILD;
+use shareloom_app_lib::runtime::reasons::WAITING_FOR_HEAD;
 use shareloom_app_lib::runtime::supervisor::{Runtime, TestDirs};
 use shareloom_app_lib::runtime::transport::{
     ALPN_HTTP, Hello, Mode, OpenError, PeerAddr, Transport, is_lan_path_ip,
 };
 use shareloom_app_lib::runtime::{
-    HeadRef, LoomState, LoomStatus, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom,
+    HeadRef, Layout, LoomState, LoomStatus, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom,
 };
 use shareloom_relay::iroh::{IrohSettings, spawn_relay_http};
 use tempfile::TempDir;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 const LAN_LOOM: &str = "LM-7K2Q-9XWD";
 const NET_LOOM: &str = "LM-3MPA-4RTV";
 const MARKER: &str = "SL-MARKER-7f3a";
 /// The engine loads in a few seconds on a GPU; a CPU-only CI runner is slower.
 const SERVING_WITHIN: Duration = Duration::from_secs(120);
+/// A lan worker its head let go reports "Waiting for a head" 45 s after its last assignment pipe
+/// closed; the head's probes (30 s, then 60 s, 120 s apart) may take it back for a moment first.
+const LET_GO_WITHIN: Duration = Duration::from_secs(240);
 
 /// One test at a time: each runs up to three engine processes per machine.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -135,7 +142,36 @@ impl Machine {
             node_addr,
             given_memory_gb: Some(1.0),
             online: true,
+            ready: true,
         }
+    }
+
+    /// This machine as a split internet loom's member sees it: `nodeAddr` is its internet address
+    /// (`None` until a sync binds the internet endpoint).
+    fn internet_peer(&self) -> Peer {
+        Peer {
+            node_addr: self.transport().internet_addr(),
+            ..self.peer()
+        }
+    }
+
+    /// Waits for the home relay, then checks that the internet address carries the relay URL.
+    async fn online_with_relay(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.endpoint().online())
+            .await
+            .unwrap_or_else(|_| panic!("{} has no home relay within 10 s", self.name));
+        let json = self
+            .transport()
+            .internet_addr()
+            .unwrap_or_else(|| panic!("{} has no internet address", self.name));
+        let addr: EndpointAddr = serde_json::from_str(&json).expect("an EndpointAddr in JSON");
+        assert!(
+            addr.addrs
+                .iter()
+                .any(|t| matches!(t, TransportAddr::Relay(_))),
+            "{}'s internet address has no relay URL: {json}",
+            self.name
+        );
     }
 
     fn peer_addr(&self) -> PeerAddr {
@@ -218,6 +254,7 @@ fn lan_loom(head: &Machine, peers: Vec<Peer>) -> RuntimeLoom {
     RuntimeLoom {
         loom_id: LAN_LOOM.into(),
         network: NetworkMode::Lan,
+        layout: Layout::Split,
         model_id: fixture().id,
         config: config(),
         peers,
@@ -231,10 +268,33 @@ fn internet_loom() -> RuntimeLoom {
     RuntimeLoom {
         loom_id: NET_LOOM.into(),
         network: NetworkMode::Internet,
+        layout: Layout::Copies,
         model_id: fixture().id,
         config: config(),
         peers: Vec::new(),
         head: None,
+    }
+}
+
+/// `internet_loom()` with the split layout and `head` as its head, as a member whose peers are
+/// `peers` syncs it.
+fn split_loom(head: &Machine, peers: Vec<Peer>) -> RuntimeLoom {
+    RuntimeLoom {
+        layout: Layout::Split,
+        peers,
+        head: Some(HeadRef {
+            machine_id: head.machine_id.clone(),
+        }),
+        ..internet_loom()
+    }
+}
+
+fn local_relay() -> IrohSettings {
+    IrohSettings {
+        http_bind: "127.0.0.1:0".parse().unwrap(),
+        quic_bind: "127.0.0.1:0".parse().unwrap(),
+        cert: None,
+        client_rx_bytes_per_second: 2_097_152,
     }
 }
 
@@ -244,6 +304,8 @@ fn hello(loom_id: &str) -> Hello {
         loom_id: loom_id.into(),
         engine: ENGINE_BUILD.into(),
         layers: None,
+        output: false,
+        standby: false,
     }
 }
 
@@ -375,14 +437,9 @@ fn tcp_listeners(children: &[u32]) -> Vec<(u32, SocketAddr)> {
 #[ignore = "runs the fetched engine; downloads the fixture model once"]
 async fn engine_no_sidecar_listens_on_non_loopback() {
     let _one = SERIAL.lock().await;
-    let relay = spawn_relay_http(&IrohSettings {
-        http_bind: "127.0.0.1:0".parse().unwrap(),
-        quic_bind: "127.0.0.1:0".parse().unwrap(),
-        cert: None,
-        client_rx_bytes_per_second: 2_097_152,
-    })
-    .await
-    .expect("a local iroh relay");
+    let relay = spawn_relay_http(&local_relay())
+        .await
+        .expect("a local iroh relay");
     let relay_url: RelayUrl = format!("http://{}", relay.http_addr().expect("the relay address"))
         .parse()
         .unwrap();
@@ -435,7 +492,7 @@ async fn engine_non_member_node_is_refused_end_to_end() {
     );
     let rpc = a
         .transport()
-        .rpc_tunnel(&b.peer_addr(), hello(LAN_LOOM))
+        .rpc_tunnel(Mode::Lan, &b.peer_addr(), hello(LAN_LOOM))
         .await
         .expect_err("an RPC tunnel to a machine that left A out");
     assert!(
@@ -634,4 +691,192 @@ async fn engine_empty_sync_releases_sidecars_within_10s() {
             fs::rename(&to, &from).expect("rename it back");
         }
     }
+}
+
+/// One sample of a side's lan connections: each one's `stable_id` and its paths.
+type Sample = Vec<(usize, Vec<TransportAddr>)>;
+
+/// Samples every 200 ms the lan connections `a` holds to `b` and `b` holds to `a` (the ones each
+/// dialled), until `stop`.
+struct Sampler {
+    stop: CancellationToken,
+    task: JoinHandle<(Vec<Sample>, Vec<Sample>)>,
+}
+
+impl Sampler {
+    fn start(a: &Machine, b: &Machine) -> Sampler {
+        let stop = CancellationToken::new();
+        let (a_transport, b_transport) = (a.transport().clone(), b.transport().clone());
+        let (a_id, b_id) = (a.node_id, b.node_id);
+        let task = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                let (mut a_samples, mut b_samples) = (Vec::new(), Vec::new());
+                loop {
+                    a_samples.push(a_transport.conn_paths(b_id, Mode::Lan));
+                    b_samples.push(b_transport.conn_paths(a_id, Mode::Lan));
+                    tokio::select! {
+                        _ = stop.cancelled() => return (a_samples, b_samples),
+                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                    }
+                }
+            }
+        });
+        Sampler { stop, task }
+    }
+
+    /// `(a's samples, b's samples)`.
+    async fn stop(self) -> (Vec<Sample>, Vec<Sample>) {
+        self.stop.cancel();
+        self.task.await.expect("the sampler")
+    }
+}
+
+/// A streamed chat on `loom_id` through `from`'s endpoint: its status, then every chunk.
+async fn streamed_chat(from: &Machine, loom_id: &str) -> Result<usize, String> {
+    let resp = from
+        .chat(loom_id, "Once upon a time", true)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(resp.status().to_string());
+    }
+    let mut body = resp.bytes_stream();
+    let mut bytes = 0;
+    while let Some(chunk) = body.next().await {
+        bytes += chunk.map_err(|e| e.to_string())?.len();
+    }
+    Ok(bytes)
+}
+
+/// Review Focus 5: the same two machines share a lan loom and a split internet loom (B the head of
+/// both). The split loom serves over the relay-capable internet connection, and no lan connection
+/// keeps a relay or non-LAN path: the guard closes one that gains it (451) instead. It can't prove
+/// that such a path never appeared for an instant: the guard is reactive by design.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the fetched engine; downloads the fixture model once"]
+async fn engine_lan_rule_holds_beside_a_split_internet_loom() {
+    let _one = SERIAL.lock().await;
+    let relay = spawn_relay_http(&local_relay())
+        .await
+        .expect("a local iroh relay");
+    let relay_url: RelayUrl = format!("http://{}", relay.http_addr().expect("the relay address"))
+        .parse()
+        .unwrap();
+    let a = Machine::start("a", Some(relay_url.clone())).await;
+    let b = Machine::start("b", Some(relay_url)).await;
+    // Every sync carries both looms. The split loom's peers carry each machine's internet address,
+    // with its relay URL (`peer()` is IP-only, which would leave no relay path to test).
+    let looms_of_a = |b: &Machine| {
+        vec![
+            lan_loom(b, vec![b.peer()]),
+            split_loom(b, vec![b.internet_peer()]),
+        ]
+    };
+    let looms_of_b = |a: &Machine, b: &Machine| {
+        vec![
+            lan_loom(b, vec![a.peer()]),
+            split_loom(b, vec![a.internet_peer()]),
+        ]
+    };
+
+    // As `lan_pair`: A binds first (and here waits for its relay), so B's sync carries A's
+    // addresses; then A learns B's. B's heads open their tunnels with the workers they saw when
+    // armed, so A's workers must be up by then.
+    a.runtime.sync(looms_of_a(&b)).await;
+    a.online_with_relay().await;
+    let worker = a.settled(LAN_LOOM).await;
+    assert_eq!(
+        (worker.state, worker.error.as_deref()),
+        (LoomState::Idle, None),
+        "A's lan worker waits for its head: {worker:?}"
+    );
+    let sampler = Sampler::start(&a, &b);
+    b.runtime.sync(looms_of_b(&a, &b)).await;
+    b.online_with_relay().await;
+    a.runtime.sync(looms_of_a(&b)).await;
+
+    let head = b.serving(NET_LOOM).await;
+    assert!(head.is_head, "{head:?}");
+    let worker = a.serving(NET_LOOM).await;
+    assert!(!worker.is_head, "{worker:?}");
+    let answer = a
+        .chat(NET_LOOM, "Once upon a time", false)
+        .send()
+        .await
+        .expect("the split loom's chat");
+    assert!(answer.status().is_success(), "{}", answer.status());
+    let answer: serde_json::Value = answer.json().await.expect("the answer");
+    let content = answer["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!content.trim().is_empty(), "{answer}");
+
+    // A's lan chats go to B over `ALPN_HTTP`, so A holds a lan connection of its own to sample.
+    let lan_head = b.serving(LAN_LOOM).await;
+    assert!(lan_head.is_head, "{lan_head:?}");
+    let first_lan_chat = streamed_chat(&a, LAN_LOOM).await;
+
+    // The Known limit may drop A from the lan split (451): B's lan head then serves alone, and A's
+    // worker says it waits for a head once its assignment's pipes stayed closed past a head's reload
+    // (45 s; B's probes of A take it back for a moment and drop it again, 30 s then 60 s apart). A
+    // lan loom that still serves on A then must stream a lan chat.
+    let deadline = tokio::time::Instant::now() + LET_GO_WITHIN;
+    let end = loop {
+        let end = a.loom(LAN_LOOM);
+        let waiting =
+            (end.state, end.error.as_deref()) == (LoomState::Idle, Some(WAITING_FOR_HEAD));
+        if waiting || tokio::time::Instant::now() >= deadline {
+            break end;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let lan_serving_on_a_at_end = end.state == LoomState::Serving;
+    if lan_serving_on_a_at_end {
+        let streamed = streamed_chat(&a, LAN_LOOM).await;
+        assert!(
+            matches!(streamed, Ok(bytes) if bytes > 0),
+            "A's lan loom serves, so a lan chat streams: {streamed:?} (the first: {first_lan_chat:?})"
+        );
+    } else {
+        // Never serving over a relay or public path.
+        assert_eq!(
+            (end.state, end.error.as_deref()),
+            (LoomState::Idle, Some(WAITING_FOR_HEAD)),
+            "{end:?}"
+        );
+    }
+    // Two more seconds of samples while the connections stay open.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (a_samples, b_samples) = sampler.stop().await;
+
+    // The samples are real: while the lan loom serves on A, B holds the lan RPC connection, so B
+    // has at least 10 non-empty samples (else the check below holds vacuously). When the Known limit
+    // dropped A (451), B's connection may live too briefly to sample, and the end state is checked.
+    if lan_serving_on_a_at_end {
+        assert!(
+            b_samples.iter().filter(|s| !s.is_empty()).count() >= 10,
+            "B's lan connections: {b_samples:?}"
+        );
+    }
+    // A non-LAN path never persists on a lan connection: the guard closes the connection with 451
+    // when it gains one, so a sampler may catch it once, but never in two samples of the same
+    // connection 200 ms apart.
+    let bad = |s: &[(usize, Vec<TransportAddr>)]| {
+        s.iter()
+            .filter(|(_, p)| {
+                p.iter()
+                    .any(|a| !matches!(a, TransportAddr::Ip(x) if is_lan_path_ip(x.ip())))
+            })
+            .map(|(id, _)| *id)
+            .collect::<HashSet<_>>()
+    };
+    for (name, side) in [("A", &a_samples), ("B", &b_samples)] {
+        assert!(
+            side.windows(2).all(|w| bad(&w[0]).is_disjoint(&bad(&w[1]))),
+            "{name} kept a non-LAN path on a lan connection: {side:?}"
+        );
+    }
+    relay.shutdown().await.expect("stop the relay");
 }

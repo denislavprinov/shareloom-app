@@ -310,8 +310,8 @@ impl HttpBody for Relay {
 /// How `serve_peer_http_opts` treats a chat request while a request is already in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerHttpOpts {
-    /// Answer 503 `busy` (internet: the requester moves on); otherwise `llama-server` queues it
-    /// (a lan head serves every member).
+    /// Answer 503 `busy` (an internet copy: the requester moves on to another copy); otherwise
+    /// `llama-server` queues it (a split loom's head, lan or internet, serves every member).
     pub refuse_when_busy: bool,
 }
 

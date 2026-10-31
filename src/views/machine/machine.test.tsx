@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
+import { minimumUsableGB } from '../../checks/memory'
 import { saveConfig } from '../../data/configs'
 import { getMachine, saveMachine } from '../../data/machines'
 import type { Loom, MachineDoc, ModelConfig } from '../../data/types'
@@ -9,7 +10,7 @@ import type { SpeedResult } from '../../ipc/commands'
 import { clearMocks, mockCommands, sampleIdentity, sampleProbe } from '../../ipc/mocks'
 import { useSession } from '../../shell/session'
 import { announce } from '../common/announce'
-import { apple36, cpu16, internetPublic, lanPublic, models, nvidia, privateLoom } from '../common/fixtures'
+import { apple36, cpu16, internetPublic, lanPublic, models, nvidia, privateLoom, splitPublic } from '../common/fixtures'
 import { whenLabel } from '../common/format'
 import type { MyLoom } from '../common/LoomsContext'
 import { MachineProvider } from '../common/MachineContext'
@@ -238,6 +239,15 @@ it('memory slider is bounded by memoryBounds and saves debounced', async () => {
   expect(saveConfig).toHaveBeenLastCalledWith(UID, sampleIdentity.machineId, lanPublic.id, {
     memoryGB: 20.3, gpuCapPct: 55, runWhen: 'always', paused: false,
   })
+})
+
+it('a split internet loom’s memory slider follows the lan rule', () => {
+  renderView(<MachineView />, { looms: { mine: [my(splitPublic)] } })
+  const c = card('Night Owls Inference')
+  expect(within(c).getByRole('slider', { name: 'Memory to give' })).toHaveAttribute('min', String(minimumUsableGB(splitPublic.minimums)))
+  expect(within(c.querySelector('.card__meta') as HTMLElement).getByText('Internet · Split')).toBeInTheDocument()
+  expect(within(c).queryByText(/Full copy/)).not.toBeInTheDocument()
+  expect(within(c).getByText('Layers follow the memory you give.')).toHaveClass('hint')
 })
 
 it('a rejected save shows Couldn’t save and keeps the value', async () => {

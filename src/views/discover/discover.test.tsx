@@ -4,7 +4,7 @@ import { getLoom, subscribePublicLooms } from '../../data/looms'
 import type { JoinRequest, Loom } from '../../data/types'
 import type { LanBeacon } from '../../ipc/commands'
 import { clearMocks, mockCommands } from '../../ipc/mocks'
-import { apple36, fullLoom, internetPublic, lanPublic, models, privateLoom, requests } from '../common/fixtures'
+import { apple36, fullLoom, internetPublic, lanPublic, models, privateLoom, requests, splitPublic } from '../common/fixtures'
 import type { MyLoom } from '../common/LoomsContext'
 import { renderView } from '../common/test-utils'
 import { Discover } from './Discover'
@@ -87,6 +87,13 @@ describe('Discover', () => {
     expect(location.hash).toBe('#join-check/LM-RQ5T-7NVD')
     await user.click(screen.getByRole('button', { name: 'Open Climbing Wall' }))
     expect(location.hash).toBe('#loom/LM-MBR2-9KHW')
+  })
+
+  it('shows Internet · Split on split cards', () => {
+    publish([internetPublic, splitPublic])
+    renderView(<Discover />)
+    expect(within(card('Night Owls Inference')).getByText('Internet · Split')).toBeInTheDocument()
+    expect(within(card('Translators’ Guild')).getByText('Internet', { selector: '.net-chip' })).toBeInTheDocument()
   })
 
   it('search filters and updates the count "1 of 3 looms"', async () => {

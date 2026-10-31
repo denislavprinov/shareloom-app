@@ -18,7 +18,7 @@ The app's relay is `SHARELOOM_RELAY_URL`, else the placeholder `https://relay.sh
 | `IROH_RELAY_BIND` | `127.0.0.1:3340` | the iroh relay's HTTP listener |
 | `IROH_QUIC_BIND` | `[::]:7842` | QAD (UDP) |
 | `IROH_QUIC_CERT`, `IROH_QUIC_KEY` | unset | QAD runs only when both are set |
-| `IROH_CLIENT_RX_BPS` | `2097152` | per-client receive limit in bytes per second; `0` means no limit |
+| `IROH_CLIENT_RX_BPS` | `2097152` | per-client receive limit in bytes per second; `0` means no limit. Over a relay path it also bounds split looms' first loads and long prompts |
 
 `compose.yaml` sets the first two and both certificate paths. On the first boot Caddy has no certificate
 yet: the relay checks every 30 s and logs `QAD waiting for <cert> and <key>: <reason>` until it can open both files.

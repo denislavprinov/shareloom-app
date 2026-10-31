@@ -34,9 +34,11 @@ const lanMin: Minimums = { ...internetMin, downMbps: null, upMbps: null, latency
 const model = { memoryGB: 27, sizeGB: 20 }
 
 const internet = (machine: Machine, over: Partial<CheckInput> = {}) =>
-  evaluateChecks({ network: 'internet', minimums: internetMin, model, machine, modelOnDiskGB: 0, sameNetwork: null, ...over })
+  evaluateChecks({ network: 'internet', layout: 'copies', minimums: internetMin, model, machine, modelOnDiskGB: 0, sameNetwork: null, ...over })
 const lan = (machine: Machine, sameNetwork: boolean | null, over: Partial<CheckInput> = {}) =>
-  evaluateChecks({ network: 'lan', minimums: lanMin, model, machine, modelOnDiskGB: 0, sameNetwork, ...over })
+  evaluateChecks({ network: 'lan', layout: 'split', minimums: lanMin, model, machine, modelOnDiskGB: 0, sameNetwork, ...over })
+const split = (machine: Machine, over: Partial<CheckInput> = {}) =>
+  evaluateChecks({ network: 'internet', layout: 'split', minimums: internetMin, model, machine, modelOnDiskGB: 0, sameNetwork: null, ...over })
 const mins = (patch: Partial<Minimums>) => ({ ...internetMin, ...patch })
 const ids = (e: Evaluation) => e.rows.map((r) => r.id)
 const row = (e: Evaluation, id: CheckId) => {
@@ -49,6 +51,8 @@ const speed = (s: Partial<NonNullable<Machine['speed']>>) => ({ ...apple36, spee
 describe('rows', () => {
   it('orders internet rows', () => expect(ids(internet(apple36))).toEqual(['cpu', 'gpu', 'ram', 'whole-model', 'os', 'disk', 'down', 'up', 'latency']))
   it('orders lan rows and has no speed rows', () => expect(ids(lan(apple36, true))).toEqual(['same-network', 'cpu', 'gpu', 'ram', 'os', 'disk']))
+  it('orders split internet rows: no whole-model, no same-network', () =>
+    expect(ids(split(nvidia))).toEqual(['cpu', 'gpu', 'ram', 'os', 'disk', 'down', 'up', 'latency']))
   it('omits a speed row whose minimum is null', () => {
     expect(ids(internet(apple36, { minimums: mins({ latencyMs: null }) }))).toEqual(['cpu', 'gpu', 'ram', 'whole-model', 'os', 'disk', 'down', 'up'])
     expect(ids(internet(apple36, { minimums: mins({ downMbps: null }) }))).not.toContain('down')
@@ -167,6 +171,12 @@ describe('disk', () => {
   it('fails 10 free vs 50: "40 GB short"', () => {
     const e = internet({ ...apple36, freeDiskGB: 10 }, { model: { memoryGB: 27, sizeGB: 50 } })
     expect(row(e, 'disk')).toMatchObject({ status: 'fail', gap: '40 GB short' })
+  })
+  it('split disk needs sizeGB + min(sizeGB, usable)', () => {
+    expect(row(split(cpu16), 'disk')).toMatchObject({ minimum: '29.6 GB', status: 'pass' })      // 20 + min(20, 9.6)
+    expect(row(split(apple36), 'disk')).toMatchObject({ minimum: '40 GB', status: 'pass' })       // 20 + min(20, 27)
+    expect(row(split({ ...apple36, freeDiskGB: 35 }), 'disk')).toMatchObject({ status: 'fail', gap: '5 GB short' })
+    expect(row(internet({ ...apple36, freeDiskGB: 35 }), 'disk').status).toBe('pass')             // copies keep sizeGB
   })
 })
 
@@ -292,6 +302,11 @@ it('qualifies needs an evaluation with no failed and no unknown rows', () => {
   expect(qualifies(null)).toBe(false)
   expect(qualifies(internet(cpu16))).toBe(false)
   expect(qualifies(internet({ ...apple36, speed: null }))).toBe(false)
+})
+
+it('a machine below the model memory qualifies for split, not for copies', () => {
+  expect(qualifies(internet(nvidia))).toBe(false)   // usable 24 < 27: whole-model fails
+  expect(qualifies(split(nvidia))).toBe(true)
 })
 
 it('gbText, osName and orList', () => {

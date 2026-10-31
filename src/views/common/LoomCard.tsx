@@ -6,7 +6,7 @@ import { MembersMeter, ModelChip, NetChip, ReqList, StateBadge, VisTag } from '.
 import { threadVar } from './threads'
 
 /** What a card shows: a loom, or the Create view's draft (no ID yet). */
-export type CardLoom = Pick<LoomDoc, 'name' | 'description' | 'network' | 'visibility' | 'cap' | 'memberCount' | 'minimums' | 'ownerName'>
+export type CardLoom = Pick<LoomDoc, 'name' | 'description' | 'network' | 'layout' | 'visibility' | 'cap' | 'memberCount' | 'minimums' | 'ownerName'>
 
 const PREVIEW_STATE: CardState = { kind: 'qualify', text: 'You qualify', shortGroups: [] }
 
@@ -33,7 +33,7 @@ export function LoomCard({ loom, model, state, onAction, preview = false }: {
       <div>
         <div className="card__head">
           <h3 className="card__name">{loom.name || <span className="placeholder">Name your loom</span>}</h3>
-          <span className="card__tags"><NetChip network={loom.network} />{loom.visibility === 'private' && <VisTag visibility="private" />}</span>
+          <span className="card__tags"><NetChip loom={loom} />{loom.visibility === 'private' && <VisTag visibility="private" />}</span>
         </div>
         <p className="card__desc">{loom.description || <span className="placeholder">One line on what it’s for</span>}</p>
       </div>

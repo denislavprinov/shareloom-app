@@ -1,16 +1,17 @@
 // What this machine gives each loom, and the full desired runtime state `runtime_sync` pushes to the core.
 import type { CatalogueModel } from '../../catalogue/catalogue'
 import { gte, minimumUsableGB, tenths } from '../../checks/memory'
-import type { Head, Loom, Member, Minimums, ModelConfig, NetworkMode, Presence, RuntimeLoom } from '../../data/types'
+import { isSplit } from '../../data/layout'
+import type { Head, Loom, LoomDoc, Member, Minimums, ModelConfig, Presence, RuntimeLoom } from '../../data/types'
 
 /**
- * The memory slider's range, in tenths of a GB: an internet loom needs the whole model, a lan loom what its minimums
- * guarantee (at least 1 GB). `ok` is false when this machine can't give that much.
+ * The memory slider's range, in tenths of a GB: a copies loom needs the whole model, a split one (lan or internet) what
+ * its minimums guarantee (at least 1 GB). `ok` is false when this machine can't give that much.
  */
 export function memoryBounds(
-  network: NetworkMode, minimums: Minimums, model: Pick<CatalogueModel, 'memoryGB'>, usableGB: number,
+  loom: Pick<LoomDoc, 'network' | 'layout'>, minimums: Minimums, model: Pick<CatalogueModel, 'memoryGB'>, usableGB: number,
 ): { min: number; max: number; ok: boolean } {
-  const need = network === 'internet' ? model.memoryGB : Math.max(1, minimumUsableGB(minimums))
+  const need = isSplit(loom) ? Math.max(1, minimumUsableGB(minimums)) : model.memoryGB
   const min = tenths(need)
   const max = tenths(usableGB)
   return { min, max, ok: gte(max, min) }
@@ -18,15 +19,15 @@ export function memoryBounds(
 
 /** A new membership's config: the least the loom needs (or all this machine has), 80% GPU, always on. */
 export function defaultConfig(
-  network: NetworkMode, minimums: Minimums, model: Pick<CatalogueModel, 'memoryGB'>, usableGB: number,
+  loom: Pick<LoomDoc, 'network' | 'layout'>, minimums: Minimums, model: Pick<CatalogueModel, 'memoryGB'>, usableGB: number,
 ): Omit<ModelConfig, 'updatedAt'> {
-  const { min, max, ok } = memoryBounds(network, minimums, model, usableGB)
+  const { min, max, ok } = memoryBounds(loom, minimums, model, usableGB)
   return { memoryGB: ok ? min : max, gpuCapPct: 80, runWhen: 'always', paused: false }
 }
 
 /**
- * Open looms with a config, each with its peers (the other members' machines, online when they have presence) and,
- * for lan looms, the current head.
+ * Open looms with a config, each with its peers (the other members' machines, online when they have presence, ready
+ * when that presence isn't downloading or paused) and, for split looms (lan and split internet), the current head.
  */
 export function buildRuntimeLooms(a: {
   machineId: string
@@ -41,11 +42,12 @@ export function buildRuntimeLooms(a: {
       return {
         uid: m.uid, machineId: m.machineId, nodeId: m.nodeId,
         nodeAddr: p?.nodeAddr ?? null, givenMemoryGB: p?.givenMemoryGB ?? null, online: p !== undefined,
+        ready: p !== undefined && p.state !== 'downloading' && p.state !== 'paused',
       }
     })
-    const head = loom.network === 'lan' ? a.head[loom.id] ?? null : null
+    const head = isSplit(loom) ? a.head[loom.id] ?? null : null
     return [{
-      loomId: loom.id, network: loom.network, modelId: loom.modelId, config, peers,
+      loomId: loom.id, network: loom.network, layout: loom.layout, modelId: loom.modelId, config, peers,
       head: head === null ? null : { machineId: head.machineId },
     }]
   })

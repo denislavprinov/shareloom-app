@@ -174,12 +174,12 @@ function WithRun({ loom, model, children }: { loom: Loom; model: CatalogueModel;
 function Summary({ loom, model }: { loom: Loom; model: CatalogueModel }) {
   return (
     <div className="summary-row">
-      <span className="card__meta"><ModelChip model={model} /><NetTag network={loom.network} /><VisTag visibility={loom.visibility} /></span>
+      <span className="card__meta"><ModelChip model={model} /><NetTag loom={loom} /><VisTag visibility={loom.visibility} /></span>
       <dl className="facts">
         <div className="kv"><dt>Owner</dt><dd>{loom.ownerName}</dd></div>
         <div className="kv"><dt>Members</dt><dd><MembersMeter count={loom.memberCount} cap={loom.cap} /></dd></div>
         <div className="kv">
-          <dt>Download <Hint about="the download">{`A full copy of ${model.name}. Every member holds the whole model.`}</Hint></dt>
+          <dt>Download <Hint about="the download">{`A full copy of ${model.name}. Every member downloads the whole model.`}</Hint></dt>
           <dd className="num">{`about ${gbText(model.sizeGB)} GB`}</dd>
         </div>
       </dl>

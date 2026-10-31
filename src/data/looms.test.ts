@@ -56,8 +56,9 @@ it('subscribeMyLooms keeps emitting when one loom listener fails', () => {
   fake.loomListeners.get('looms/LM-BBBB-2222')?.error(denied)
 
   expect(onError).toHaveBeenCalledWith(denied)
-  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio', id: 'LM-AAAA-1111' }, role: 'owner' }])
+  // A doc without `layout` (or `network`) reads as copies.
+  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio', layout: 'copies', id: 'LM-AAAA-1111' }, role: 'owner' }])
 
   fake.loomListeners.get('looms/LM-AAAA-1111')?.next({ ...loomA, data: () => ({ name: 'Studio 2' }) })
-  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio 2', id: 'LM-AAAA-1111' }, role: 'owner' }])
+  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio 2', layout: 'copies', id: 'LM-AAAA-1111' }, role: 'owner' }])
 })

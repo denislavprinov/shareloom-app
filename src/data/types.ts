@@ -4,6 +4,7 @@ import type { Timestamp } from 'firebase/firestore'
 
 export type OsFamily = 'macos' | 'windows' | 'linux';
 export type NetworkMode = 'lan' | 'internet';
+export type Layout = 'copies' | 'split';
 
 export interface Minimums {
   cpuCores: number;                         // physical cores
@@ -49,6 +50,7 @@ export interface LoomDoc {
   name: string; description: string;
   modelId: string;                          // catalogue id; immutable
   network: NetworkMode;                     // immutable
+  layout: Layout;                           // immutable; lan is always 'split'
   visibility: 'public' | 'private';
   cap: number;                              // 2..64, >= memberCount
   memberCount: number;                      // changed only in membership batches
@@ -85,10 +87,11 @@ export type CheckId = 'cpu' | 'gpu' | 'ram' | 'os' | 'down' | 'up' | 'latency' |
 export interface UsageDoc { uid: string; day: string; requestsServed: number; tokensServed: number; requestsMade: number; updatedAt: Timestamp; }
 
 export interface RuntimeLoom {
-  loomId: string; network: NetworkMode; modelId: string;
+  loomId: string; network: NetworkMode; layout: Layout; modelId: string;
   config: ModelConfig;
-  peers: { uid: string; machineId: string; nodeId: string; nodeAddr: string | null; givenMemoryGB: number | null; online: boolean }[];  // from members + presence
-  head: { machineId: string } | null;       // lan: current /head/{loomId}
+  peers: { uid: string; machineId: string; nodeId: string; nodeAddr: string | null; givenMemoryGB: number | null; online: boolean;
+           ready: boolean }[];              // from members + presence; ready: online, not downloading or paused
+  head: { machineId: string } | null;       // lan and split internet: current /head/{loomId}
 }
 export interface RuntimeStatus {
   nodeAddr: string | null;                  // this machine's internet iroh address, published in presence
@@ -109,5 +112,6 @@ export type PresenceState = 'serving' | 'loading' | 'downloading' | 'paused' | '
 export type Presence = {
   uid: string; state: PresenceState; load: number; givenMemoryGB: number
   layers: [number, number] | null; nodeAddr: string | null; lastSeen: number
+  standby?: boolean                         // set by the core's "Standing by"
 }
 export type Head = { machineId: string; uid: string; since: number }

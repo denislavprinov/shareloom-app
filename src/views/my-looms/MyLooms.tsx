@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { modelById } from '../../catalogue/catalogue'
 import { Icon } from '../../components/Icon'
+import { isSplit } from '../../data/layout'
 import { withdrawJoinRequest } from '../../data/requests'
 import type { Loom } from '../../data/types'
 import { subscribeUsageForDay, usageDay } from '../../data/usage'
@@ -64,9 +65,9 @@ function LoomRow({ m, requests, served, progress }: {
   const owner = m.role === 'owner'
   const chip = model ?? { id: loom.modelId, name: loom.modelId }
   const status = myStatus({
-    network: loom.network, runtime: m.runtime, paused: m.config?.paused ?? false, progress: progress[loom.modelId] ?? null,
+    loom, runtime: m.runtime, paused: m.config?.paused ?? false, progress: progress[loom.modelId] ?? null,
     sizeGB: model?.sizeGB ?? 0, layerCount: model?.layers ?? 0, memberCount: loom.memberCount, cap: loom.cap,
-    sharePct: served && served.total > 0 ? Math.round((served.mine * 100) / served.total) : null,
+    sharePct: isSplit(loom) ? null : served && served.total > 0 ? Math.round((served.mine * 100) / served.total) : null,
   })
   return (
     <article className="row" style={{ '--c': threadVar(loom.modelId) } as CSSProperties}>
@@ -75,7 +76,7 @@ function LoomRow({ m, requests, served, progress }: {
         <h3>{loom.name}</h3>
         <div className="card__meta">
           <ModelChip model={chip} />
-          <NetChip network={loom.network} />
+          <NetChip loom={loom} />
           <span className={owner ? 'tag tag--owner' : 'tag'}>{owner ? 'Owner' : 'Member'}</span>
           {loom.status === 'closed' && <span className="net-chip">Closed</span>}
           {owner && requests > 0 && (
@@ -111,7 +112,7 @@ function WaitingRow({ loom, busy, onWithdraw }: { loom: Loom; busy: boolean; onW
       <span className="thread" aria-hidden="true" />
       <div className="row__name">
         <h3>{loom.name}</h3>
-        <div className="card__meta"><ModelChip model={chip} /><NetChip network={loom.network} /><span className="tag">Requested</span></div>
+        <div className="card__meta"><ModelChip model={chip} /><NetChip loom={loom} /><span className="tag">Requested</span></div>
       </div>
       <div className="row__cells">
         <div className="kv"><span>Members</span><MembersMeter count={loom.memberCount} cap={loom.cap} /></div>

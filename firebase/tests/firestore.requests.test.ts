@@ -93,6 +93,13 @@ it('every present check must pass', async () => {
     'same-network': { value: 'Other network', minimum: 'Same network', pass: false } } }))
 })
 
+// The split join check has no whole-model row: checksPass allows the key but never requires it.
+it('a split loom request needs no whole-model check', async () => {
+  await seed(env, { [loomPath]: fx.loom({ layout: 'split' }) })
+  const { 'whole-model': _w, ...checks } = fx.request('carol').checks
+  await assertSucceeds(requestAs('carol', { checks }))
+})
+
 it('unknown check keys are rejected', async () => {
   const { checks } = fx.request('carol')
   await assertFails(requestAs('carol', { checks: { ...checks, gpuVendor: { value: 'Apple', minimum: 'Any', pass: true } } }))

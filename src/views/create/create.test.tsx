@@ -3,7 +3,7 @@ import { act, cleanup, screen, within } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
 import { createLoom, type NewLoom } from '../../data/looms'
-import type { Minimums } from '../../data/types'
+import type { Layout, Minimums } from '../../data/types'
 import type { SpeedResult } from '../../ipc/commands'
 import { clearMocks, mockCommands, sampleIdentity, sampleSpeed } from '../../ipc/mocks'
 import { useSession } from '../../shell/session'
@@ -26,7 +26,8 @@ const DEFAULT_MINIMUMS: Minimums = {
   cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ['macos', 'windows', 'linux'], downMbps: 50, upMbps: 10, latencyMs: 150,
 }
 
-const draft = (network: NewLoom['network'], minimums: Partial<Minimums>, cap = 8) => ({ network, cap, minimums: { ...DEFAULT_MINIMUMS, ...minimums } })
+const draft = (network: NewLoom['network'], minimums: Partial<Minimums>, cap = 8, layout: Layout = 'copies') =>
+  ({ network, layout, cap, minimums: { ...DEFAULT_MINIMUMS, ...minimums } })
 const model = (memoryGB: number) => ({ name: 'Test model', memoryGB })
 
 const nameInput = () => screen.getByRole('textbox', { name: 'Name' })
@@ -66,10 +67,10 @@ describe('capacity', () => {
     expect([short.ok, short.fix]).toEqual([false, 27])
   })
 
-  it('capacity internet: a 700 GB model says "Use Local network"', () => {
+  it('capacity internet: a 700 GB model says "Use Split"', () => {
     for (const min of [{ ramGB: 1024 }, { gpu: 'vram' as const, vramGB: 192 }]) {
       const c = capacity(draft('internet', min), model(700))
-      expect([c.ok, c.fix, c.hint]).toEqual([false, null, 'Needs more than one machine. Use Local network.'])
+      expect([c.ok, c.fix, c.hint]).toEqual([false, null, 'Needs more than one machine. Use Split.'])
     }
     // The largest fixable RAM floor: 614 GB needs 1024.
     expect(capacity(draft('internet', { ramGB: 16 }), model(614)).fix).toBe(1024)
@@ -85,6 +86,14 @@ describe('capacity', () => {
     expect([short.ok, short.title, short.legend[1], short.hint]).toEqual([false, 'Can’t hold Test model', '2 × 9.6 = 19.2 GB', 'Raise the cap to 3 or the minimums'])
     expect(capacity(draft('lan', { ramGB: 2 }, 64), model(700)).hint).toBe('Raise the memory minimums')
     expect(capacity(draft('lan', { gpu: 'vram', vramGB: 24 }, 2), model(9)).hint).toBe('Starts at 1 member')
+  })
+
+  it('capacity split: the lan rule, starting at 2 members at least', () => {
+    expect(capacity(draft('internet', {}, 10, 'split'), model(27))).toEqual({
+      ok: true, per: 9.6, title: 'Holds Test model', legend: ['Needs ~27 GB', '10 × 9.6 = 96 GB'], fix: null, hint: 'Starts at 3 members',
+    })
+    expect(capacity(draft('internet', {}, 10, 'split'), model(7.3)).hint).toBe('Starts at 2 members')
+    expect(capacity(draft('lan', {}, 10, 'split'), model(7.3)).hint).toBe('Starts at 1 member')   // lan unchanged
   })
 })
 
@@ -160,6 +169,32 @@ it('validates name, OS and the internet floor before anything else', async () =>
 
   expect(runSpeedTest).not.toHaveBeenCalled()
   expect(createLoom).not.toHaveBeenCalled()
+})
+
+it('Split is offered under Internet only, skips the floor and is sent', async () => {
+  const { user } = renderView(<Create />, { machine: { runSpeedTest: vi.fn(async () => sampleSpeed) } })
+  expect(screen.getByRole('group', { name: 'Layout' })).toBeInTheDocument()
+  expect(screen.getByText('A full copy on every machine.')).toBeInTheDocument()   // LAYOUT_HINT.copies
+  expect(screen.getByRole('button', { name: 'About models' }))
+    .toHaveAccessibleDescription('Memory the model needs. Copies: on each member. Split and Local: across the loom.')
+  expect(screen.getByRole('button', { name: 'About Internet mode' }))
+    .toHaveAccessibleDescription('Machines join from anywhere. Layout sets how they hold the model.')
+  await user.type(nameInput(), 'Night Owls')
+  await user.click(pick('Layout', 'Split'))
+  expect(screen.getByText('Split across machines. Slower: every token crosses the internet.')).toBeInTheDocument()   // LAYOUT_HINT.split (the approved mock's text)
+  await user.click(screen.getByRole('radio', { name: /Qwen3 32B/ }))        // 38 GB: above any 16 GB RAM floor
+  // The preview counts the split like lan: 8 × 9.6 GB hold 38 GB, from 4 members.
+  expect(within(preview()).getByText('Holds Qwen3 32B')).toBeInTheDocument()
+  expect(within(preview()).getByText('Starts at 4 members')).toBeInTheDocument()
+  await user.click(createButton())
+  // The submit went through (a floor stop would keep the form and its alert): the created panel replaces the form.
+  expect(await screen.findByRole('heading', { level: 2, name: 'Night Owls is ready' })).toBeInTheDocument()
+  expect(createLoom).toHaveBeenCalledOnce()
+  expect(lastCreate()[0]).toMatchObject({ network: 'internet', layout: 'split' })
+  expect(screen.getByText('Qwen3 32B starts at about 38 GB across members.')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Create another' }))
+  await user.click(pick('Network', 'Local network'))
+  expect(screen.queryByRole('group', { name: 'Layout' })).toBeNull()
 })
 
 it('blocks create when this machine is below the minimums', async () => {
@@ -238,8 +273,8 @@ it('creates once on a double click and shows the ID with Copy', async () => {
   expect(createLoom).toHaveBeenCalledTimes(1)
   expect(createLoom).toHaveBeenCalledWith(
     {
-      name: 'Night Owls', description: 'Late drafts.', modelId: 'qwen3-8b-q4km', network: 'internet', visibility: 'public', cap: 8,
-      minimums: DEFAULT_MINIMUMS,
+      name: 'Night Owls', description: 'Late drafts.', modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies',
+      visibility: 'public', cap: 8, minimums: DEFAULT_MINIMUMS,
     },
     { uid: UID, displayName: 'Mira Lindqvist', machine: apple36, nodeId: sampleIdentity.nodeId, city: null },
   )

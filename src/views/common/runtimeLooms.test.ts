@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { Timestamp } from 'firebase/firestore'
+import { minimumUsableGB } from '../../checks/memory'
 import type { Head, Loom, ModelConfig, Presence } from '../../data/types'
-import { apple36, cpu16, internetPublic, lanPublic, members, models, nvidia, privateLoom } from './fixtures'
+import { apple36, cpu16, internetPublic, lanPublic, members, models, nvidia, privateLoom, splitPublic } from './fixtures'
 import { buildRuntimeLooms, defaultConfig, memoryBounds } from './runtimeLooms'
 
 const config: ModelConfig = {
@@ -16,30 +17,32 @@ const closed: Loom = { ...privateLoom, status: 'closed' }
 
 describe('memoryBounds', () => {
   it('memoryBounds internet: min memoryGB, max usable', () => {
-    expect(memoryBounds('internet', internetPublic.minimums, { memoryGB: 27 }, 27)).toEqual({ min: 27, max: 27, ok: true })
+    expect(memoryBounds(internetPublic, internetPublic.minimums, { memoryGB: 27 }, 27)).toEqual({ min: 27, max: 27, ok: true })
   })
 
   it('memoryBounds lan: min from minimums', () => {
-    expect(memoryBounds('lan', lanPublic.minimums, models[1], 27)).toEqual({ min: 9.6, max: 27, ok: true })
+    expect(memoryBounds(lanPublic, lanPublic.minimums, models[1], 27)).toEqual({ min: 9.6, max: 27, ok: true })
     // Never below 1 GB, however small the minimums.
-    expect(memoryBounds('lan', { ...lanPublic.minimums, ramGB: 1 }, models[1], 27)).toEqual({ min: 1, max: 27, ok: true })
+    expect(memoryBounds(lanPublic, { ...lanPublic.minimums, ramGB: 1 }, models[1], 27)).toEqual({ min: 1, max: 27, ok: true })
   })
 
   it('memoryBounds: a machine with exactly the lan minimums is ok', () => {
-    expect(memoryBounds('lan', lanPublic.minimums, models[1], cpu16.usableModelMemoryGB)).toEqual({ min: 9.6, max: 9.6, ok: true })
+    expect(memoryBounds(lanPublic, lanPublic.minimums, models[1], cpu16.usableModelMemoryGB)).toEqual({ min: 9.6, max: 9.6, ok: true })
   })
 
+  it('memoryBounds split internet: min from minimums', () => expect(memoryBounds(splitPublic, splitPublic.minimums, models[0], 27)).toMatchObject({ min: minimumUsableGB(splitPublic.minimums) }))
+
   it('memoryBounds not ok when the machine is below', () => {
-    expect(memoryBounds('internet', internetPublic.minimums, { memoryGB: 27 }, 9.6)).toEqual({ min: 27, max: 9.6, ok: false })
+    expect(memoryBounds(internetPublic, internetPublic.minimums, { memoryGB: 27 }, 9.6)).toEqual({ min: 27, max: 9.6, ok: false })
   })
 })
 
 describe('defaultConfig', () => {
   it('defaultConfig is min, 80%, always, not paused', () => {
-    expect(defaultConfig('lan', lanPublic.minimums, models[1], apple36.usableModelMemoryGB))
+    expect(defaultConfig(lanPublic, lanPublic.minimums, models[1], apple36.usableModelMemoryGB))
       .toEqual({ memoryGB: 9.6, gpuCapPct: 80, runWhen: 'always', paused: false })
     // A machine below the need offers all it has.
-    expect(defaultConfig('internet', internetPublic.minimums, { memoryGB: 27 }, 9.6))
+    expect(defaultConfig(internetPublic, internetPublic.minimums, { memoryGB: 27 }, 9.6))
       .toEqual({ memoryGB: 9.6, gpuCapPct: 80, runWhen: 'always', paused: false })
   })
 })
@@ -72,25 +75,52 @@ describe('buildRuntimeLooms', () => {
       presence: { [internetPublic.id]: { [nvidia.machineId]: presence(), [apple36.machineId]: presence({ uid: 'u-mira' }) } },
     })
     expect(online[0].peers).toEqual([
-      { uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: 'addr-sofia', givenMemoryGB: 24, online: true },
+      { uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: 'addr-sofia', givenMemoryGB: 24, online: true, ready: true },
     ])
 
     const offline = buildRuntimeLooms({ ...base, mine: [{ loom: internetPublic, config }], members: { [internetPublic.id]: members } })
     expect(offline[0].peers).toEqual([
-      { uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: null, givenMemoryGB: null, online: false },
+      { uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: null, givenMemoryGB: null, online: false, ready: false },
     ])
+
+    // Online but still fetching the model, or paused: not ready to take layers.
+    const downloading = buildRuntimeLooms({
+      ...base,
+      mine: [{ loom: internetPublic, config }],
+      members: { [internetPublic.id]: members },
+      presence: { [internetPublic.id]: { [nvidia.machineId]: presence({ state: 'downloading' }) } },
+    })
+    expect(downloading[0].peers).toEqual([
+      { uid: sofia.uid, machineId: nvidia.machineId, nodeId: sofia.nodeId, nodeAddr: 'addr-sofia', givenMemoryGB: 24, online: true, ready: false },
+    ])
+    const paused = buildRuntimeLooms({
+      ...base,
+      mine: [{ loom: internetPublic, config }],
+      members: { [internetPublic.id]: members },
+      presence: { [internetPublic.id]: { [nvidia.machineId]: presence({ state: 'paused' }) } },
+    })
+    expect(paused[0].peers[0]).toMatchObject({ online: true, ready: false })
 
     // No members snapshot yet: no peers.
     expect(buildRuntimeLooms({ ...base, mine: [{ loom: internetPublic, config }] })[0].peers).toEqual([])
   })
 
-  it('lan head from /head; internet head null', () => {
+  it('head for lan and split internet looms; null for copies', () => {
     const head = (machineId: string): Head => ({ machineId, uid: 'u-x', since: 1 })
     const looms = buildRuntimeLooms({
       ...base,
-      mine: [{ loom: lanPublic, config }, { loom: internetPublic, config }, { loom: { ...lanPublic, id: 'LM-7K3Q-92XD' }, config }],
-      head: { [lanPublic.id]: head(nvidia.machineId), [internetPublic.id]: head(nvidia.machineId), 'LM-7K3Q-92XD': null },
+      mine: [
+        { loom: lanPublic, config },
+        { loom: internetPublic, config },
+        { loom: splitPublic, config },
+        { loom: { ...lanPublic, id: 'LM-7K3Q-92XD' }, config },
+      ],
+      head: {
+        [lanPublic.id]: head(nvidia.machineId), [internetPublic.id]: head(nvidia.machineId),
+        [splitPublic.id]: head(nvidia.machineId), 'LM-7K3Q-92XD': null,
+      },
     })
-    expect(looms.map((l) => l.head)).toEqual([{ machineId: nvidia.machineId }, null, null])
+    expect(looms.map((l) => l.head)).toEqual([{ machineId: nvidia.machineId }, null, { machineId: nvidia.machineId }, null])
+    expect(looms.map((l) => l.layout)).toEqual(['split', 'copies', 'split', 'split'])
   })
 })

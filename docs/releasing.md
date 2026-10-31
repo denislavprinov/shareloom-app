@@ -36,9 +36,11 @@ commits its `latest.json`, which the updater and the website's `/download` page 
 5. Wait for `release.yml`. The draft should hold 4 installers (`.dmg`, `-setup.exe`, `.AppImage`,
    `.deb`), `.app.tar.gz`, 4 `.sig` files and 3 `build-info-*.json` files. Check the signed flags
    (`"signed"` in `build-info-macos.json` and `build-info-windows.json`).
-6. Install the draft builds on two machines and run Plan 3's two-machine test script for local
-   network (`docs/testing/two-machine-lan.md`) and for internet
-   (`docs/testing/two-machine-internet.md`). Record the result in the release body.
+6. Install the draft builds on two machines and run the two-machine test scripts for local
+   network (`docs/testing/two-machine-lan.md`), for internet copies
+   (`docs/testing/two-machine-internet.md`) and for internet split
+   (`docs/testing/two-machine-internet-split.md`, with a third machine as the standby). Record the
+   result in the release body.
 7. Run `gh workflow run publish.yml -f tag=vX.Y.Z`.
 8. Within 5 minutes (raw.githubusercontent.com caches for `max-age=300`),
    `https://shareloom-d0d23.web.app/download` shows X.Y.Z.

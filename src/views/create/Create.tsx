@@ -6,8 +6,9 @@ import { evaluateChecks, type CardState } from '../../checks/evaluate'
 import { meetsMemoryFloor, memoryFloor } from '../../checks/memory'
 import { Icon } from '../../components/Icon'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
+import { isSplit } from '../../data/layout'
 import { createLoom, type NewLoom } from '../../data/looms'
-import type { LoomDoc, Minimums, NetworkMode } from '../../data/types'
+import type { Layout, LoomDoc, Minimums, NetworkMode } from '../../data/types'
 import type { SpeedResult } from '../../ipc/commands'
 import { useSession } from '../../shell/session'
 import { announce } from '../common/announce'
@@ -24,21 +25,26 @@ import { Capacity } from './Capacity'
 
 type Speeds = Pick<Minimums, 'downMbps' | 'upMbps' | 'latencyMs'>
 type Visibility = LoomDoc['visibility']
-interface Created { id: string; name: string; network: NetworkMode; visibility: Visibility; model: CatalogueModel }
+interface Created { id: string; name: string; network: NetworkMode; layout: Layout; visibility: Visibility; model: CatalogueModel }
 
 const DEFAULT_SPEEDS: Speeds = { downMbps: 50, upMbps: 10, latencyMs: 150 }
 const NO_SPEEDS: Speeds = { downMbps: null, upMbps: null, latencyMs: null }
 const newDraft = (): NewLoom => ({
-  name: '', description: '', modelId: catalogue[0].id, network: 'internet', visibility: 'public', cap: 8,
+  name: '', description: '', modelId: catalogue[0].id, network: 'internet', layout: 'copies', visibility: 'public', cap: 8,
   minimums: { cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ['macos', 'windows', 'linux'], ...DEFAULT_SPEEDS },
 })
 
 const NET_OPTIONS: SegmentedOption<NetworkMode>[] = [{ value: 'lan', label: 'Local network' }, { value: 'internet', label: 'Internet' }]
+const LAYOUT_OPTIONS: SegmentedOption<Layout>[] = [{ value: 'copies', label: 'Copies' }, { value: 'split', label: 'Split' }]
 const VIS_OPTIONS: SegmentedOption<Visibility>[] = [{ value: 'public', label: 'Public' }, { value: 'private', label: 'Private' }]
 const NET_HINT: Record<NetworkMode, string> = { lan: 'Same network only.', internet: 'Join from anywhere.' }
+const LAYOUT_HINT: Record<Layout, string> = {
+  copies: 'A full copy on every machine.',
+  split: 'Split across machines. Slower: every token crosses the internet.',
+}
 const NET_TIP: Record<NetworkMode, string> = {
   lan: 'Only machines on the same local network can join. The model is split across machines, so it can be bigger than any one of them. Never leaves the network.',
-  internet: 'Machines join from anywhere. Each holds the whole model and the loom shares requests between them, so every member needs memory for all of it.',
+  internet: 'Machines join from anywhere. Layout sets how they hold the model.',
 }
 const VIS_HINT: Record<Visibility, string> = { public: 'Listed in Discover.', private: 'Joined by ID only.' }
 const PREVIEW_STATE: CardState = { kind: 'qualify', text: 'You qualify', shortGroups: [] }
@@ -102,8 +108,9 @@ export function Create() {
     const name = draft.name.trim()
     const cap = clampInt(draft.cap, 2, 64)
     const minimums = clampMinimums(draft.minimums, draft.network)
-    const { network, visibility } = draft
+    const { network, layout, visibility } = draft
     const internet = network === 'internet'
+    const copies = internet && layout === 'copies'
     setDraft({ ...draft, cap, minimums })
     const stop = (text: string, focusId: string | null) => {
       setMsg(text)
@@ -114,7 +121,7 @@ export function Create() {
       return stop(name ? 'Use 3 to 40 characters.' : 'Name the loom.', 'create-name')
     }
     if (minimums.os.length === 0) return stop('Pick at least one operating system.', 'create-os-macos')
-    if (internet && !meetsMemoryFloor(minimums, model.memoryGB)) {
+    if (copies && !meetsMemoryFloor(minimums, model.memoryGB)) {
       const floor = memoryFloor(minimums.gpu, model.memoryGB)
       return stop(`Set the minimum memory to ${floor.gb} GB or more.`, FIELD_ID[floor.field])
     }
@@ -131,18 +138,20 @@ export function Create() {
       }
       const machine = result ? { ...snapshot, speed: { ...result, at: Timestamp.now() } } : snapshot
       const onDiskGB = (diskUsage.find((f) => f.modelId === model.id)?.bytes ?? 0) / GIB
-      const check = evaluateChecks({ network, minimums, model, machine, modelOnDiskGB: onDiskGB, sameNetwork: true })
+      const check = evaluateChecks({
+        network, layout: network === 'lan' ? 'split' : layout, minimums, model, machine, modelOnDiskGB: onDiskGB, sameNetwork: true,
+      })
       if (!check.allPass) {
         const shorts = check.failed.map((r) => r.short).join(', ')
         return stop(shorts ? `This machine is below these minimums: ${shorts}.` : SPEED_ERROR, null)
       }
       setBusy('creating')
       const id = await createLoom(
-        { name, description: draft.description.trim(), modelId: model.id, network, visibility, cap, minimums },
+        { name, description: draft.description.trim(), modelId: model.id, network, layout, visibility, cap, minimums },
         { uid: user.uid, displayName: clip(displayName, 80), machine, nodeId: identity.nodeId, city: null },
       )
       focusNext.current = 'created-title'
-      setCreated({ id, name, network, visibility, model })
+      setCreated({ id, name, network, layout: network === 'lan' ? 'split' : layout, visibility, model })
       announce('Loom created')
     } catch (err) {
       console.warn('Creating the loom failed', err)
@@ -156,7 +165,8 @@ export function Create() {
   const ready = snapshot !== null && identity !== null
   const submitLabel = !ready ? 'Checking this machine…' : busy === 'testing' ? 'Testing this machine…' : 'Create loom'
   const card = {
-    name: draft.name.trim(), description: draft.description.trim(), network: draft.network, visibility: draft.visibility,
+    name: draft.name.trim(), description: draft.description.trim(), network: draft.network,
+    layout: draft.network === 'lan' ? 'split' as const : draft.layout, visibility: draft.visibility,
     cap: clampInt(draft.cap, 2, 64), memberCount: 1, minimums: clampMinimums(draft.minimums, draft.network), ownerName: displayName,
   }
 
@@ -193,7 +203,7 @@ export function Create() {
               <section>
                 <div className="label-row">
                   <h2 className="h2">Model</h2>
-                  <Hint about="models">Memory the model needs. Local: across the loom. Internet: on each member.</Hint>
+                  <Hint about="models">Memory the model needs. Copies: on each member. Split and Local: across the loom.</Hint>
                 </div>
                 <fieldset className="model-list">
                   <legend className="sr">Model</legend>
@@ -222,6 +232,18 @@ export function Create() {
                       <Hint about={draft.network === 'lan' ? 'Local network mode' : 'Internet mode'}>{NET_TIP[draft.network]}</Hint>
                     </div>
                   </div>
+                  {draft.network === 'internet' && (
+                    <div className="field">
+                      <span className="label">Layout</span>
+                      <div className="inline-row">
+                        <Segmented
+                          label="Layout" value={draft.layout} options={LAYOUT_OPTIONS} className="seg--inset"
+                          onChange={(layout) => patch({ layout })}
+                        />
+                        <span className="hint">{LAYOUT_HINT[draft.layout]}</span>
+                      </div>
+                    </div>
+                  )}
                   <div className="field">
                     <span className="label">Visibility</span>
                     <div className="inline-row">
@@ -276,7 +298,7 @@ function CreatedPanel({ created: c, onAnother }: { created: Created; onAnother: 
         <div className="id-box"><span className="mono id-box__id">{c.id}</span><CopyButton text={c.id} what="loom ID" /></div>
       </div>
       <p className="hint">
-        {c.network === 'internet' ? `Each member needs about ${need} GB.` : `${c.model.name} starts at about ${need} GB across members.`}
+        {!isSplit(c) ? `Each member needs about ${need} GB.` : `${c.model.name} starts at about ${need} GB across members.`}
       </p>
       <div className="form-actions">
         <a className="btn btn--dark btn--sm" href={href.loom(c.id)}>Open loom</a>

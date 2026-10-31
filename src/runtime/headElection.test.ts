@@ -11,7 +11,7 @@ const headOf = (machineId: string): Head => ({ machineId, uid: 'u-x', since: 1 }
 
 type Input = Parameters<typeof decideHead>[0]
 const input = (over: Partial<Input> = {}): Input => ({
-  network: 'lan', machineId: ME, myState: 'serving', myGivenGB: 20, head: null,
+  loom: { network: 'lan', layout: 'split' }, machineId: ME, myState: 'serving', myGivenGB: 20, head: null,
   presence: { [ME]: p(20), 'm-small': p(10) },
   ...over,
 })
@@ -72,8 +72,10 @@ it('not a candidate when downloading, paused or error', () => {
   expect(decideHead(input({ myGivenGB: 0 }))).toEqual({ kind: 'none' })
 })
 
-it('internet looms never elect', () => {
-  expect(decideHead(input({ network: 'internet' }))).toEqual({ kind: 'none' })
-  expect(decideHead(input({ network: 'internet', head: headOf('m-gone') }))).toEqual({ kind: 'none' })
-  expect(decideHead(input({ network: 'internet', myState: 'paused', head: headOf(ME) }))).toEqual({ kind: 'none' })
+it('copies internet looms never elect; split internet looms do', () => {
+  const copies = { network: 'internet', layout: 'copies' } as const
+  expect(decideHead(input({ loom: copies }))).toEqual({ kind: 'none' })
+  expect(decideHead(input({ loom: copies, head: headOf('m-gone') }))).toEqual({ kind: 'none' })
+  expect(decideHead(input({ loom: copies, myState: 'paused', head: headOf(ME) }))).toEqual({ kind: 'none' })   // today's third row: a copies holder never releases
+  expect(decideHead(input({ loom: { network: 'internet', layout: 'split' } }))).toEqual({ kind: 'claim' })
 })
