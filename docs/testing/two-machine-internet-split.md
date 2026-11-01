@@ -75,6 +75,35 @@ owning task's code before the release.
     (Windows: `netstat -ano`, for the PIDs of the Shareloom processes).
     - Expected: every listening socket is on `127.0.0.1`: the app's endpoint (4141) and the engine's
       ports. Nothing on `*`, `0.0.0.0` or a LAN or public address.
+11. **Direct path from the worker's hold.** B stays on the phone hotspot. On A's router, delete stale
+    UPnP/NAT-PMP entries for A (Deco app → Advanced → UPnP; the table holds 64 entries) and keep UPnP
+    on. Start the loom with A as head and watch both app logs
+    (`~/Library/Logs/app.shareloom.desktop/Shareloom.log`).
+    - Expected on A within ~30 s of binding: `iroh address: +Ip <public ip>:<port>` (a public address:
+      the port-mapped or QAD one; QAD alone gives one with no mapping at all) and a
+      `portmapper::current_mapping` `new port mapping Some(…)` line (`new port mapping None` is a
+      mapping going away); `iroh net report: udp_v4 true, global_v4 Some(…)` (both come from QAD:
+      `false` and `None` mean the relay's QAD is off, `relay/DEPLOY.md`, not the NAT). On B:
+      `loom <id>: holding a connection to head <short>`.
+    - Expected within ~60 s of both serving, on A:
+      `iroh rpc to <B>: selected direct <B's public ip>:<port> rtt <15–40> ms` (the RPC connection,
+      not only the hold), and on B: `iroh http to <A>: selected direct …`. Each connection logs a
+      `selected` line when it opens and one per change, so A's line comes at its dial if the hold went
+      direct first. Record the path type and RTT from those lines and ms/token (a 200-token answer
+      from B's Use tab) under the Runs table, with that run's time to headers and tokens/s in its row
+      "Split (direct, worker hold)"; compare with the "Split (relay)" row.
+    - If A never logs `new port mapping Some(…)` (a public `+Ip` alone is the QAD address;
+      `failed to get a port mapping` says why): the router (full table, UPnP off, double NAT), not
+      this feature; fix the router and rerun. A's mapping is what makes a direct path possible when
+      B's carrier NAT varies its port per destination: iroh's NAT matrix (`tests/patchbay/nat.rs`)
+      expects direct with an open head and has that pair against a typical home router ignored, with
+      the hold or without it. If A has that mapping but both sides stay `selected relay`: B's carrier
+      NAT drops inbound even to a mapped port, or A's router filters by port; file it with both logs'
+      `iroh net report` and `selected` lines. `mapping varies by dest` compares answers from several
+      relays, so with the one relay it reads `None` or `false` and says nothing about B's NAT. If
+      `selected direct` appears on B's hold but A's RPC connection stays on the relay, iroh didn't
+      propagate the path: file it with both logs (iroh's `apply_selected_path` in `remote_state.rs` is
+      expected to open the selected path on the head's RPC connection).
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).
@@ -83,7 +112,7 @@ The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS
 
 Record each run: the date, the three machines (model, OS, memory given), the networks, the build,
 each step's result (match, or the bug filed), and one table with the copies numbers from
-`two-machine-internet.md` beside the split numbers from steps 3–5:
+`two-machine-internet.md` beside the split numbers from steps 3–5 and 11:
 
 | Mode | Time to headers | Tokens/s | First-load time |
 |---|---|---|---|
@@ -91,5 +120,7 @@ each step's result (match, or the bug filed), and one table with the copies numb
 | Copies (relay) | | | |
 | Split (direct) | | | |
 | Split (relay) | | | |
+| Split (direct, worker hold) | | | |
 
-- _Not run on real machines yet._ (owner step: the internet split plan, Task 13).
+- Step 11: the path type, the RTT and ms/token.
+- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6).

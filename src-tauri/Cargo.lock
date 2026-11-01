@@ -5682,6 +5682,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower-http 0.7.1",
+ "tracing",
  "url",
  "user-idle",
  "uuid",

@@ -55,8 +55,8 @@ use super::sidecar::{
     self, BackoffPolicy, Health, LlamaServerArgs, ProcEvent, ProcSpec, RpcServerArgs, Supervised,
 };
 use super::transport::{
-    ALPN_HTTP, Allowlist, BiStream, Hello, Inbound, LocalTunnel, Mode, OpenError, PeerAddr,
-    SharedAllowlist, Transport, iroh_relay_url,
+    ALPN_HTTP, Allowlist, BiStream, HeadHold, Hello, Inbound, LocalTunnel, Mode, OpenError,
+    PeerAddr, SharedAllowlist, Transport, iroh_relay_url,
 };
 use super::types::{
     Layout, LoomState, LoomStatus, NetworkMode, RuntimeLoom, RuntimeStatus,
@@ -1331,6 +1331,8 @@ struct AppLanEnv {
     on_event: OnEvent,
     /// `Lan` for a lan loom, `Internet` for a split internet loom.
     mode: Mode,
+    /// The connection this machine holds to the loom's head. It dies with the runner.
+    hold: Mutex<Option<HeadHold>>,
 }
 
 impl AppLanEnv {
@@ -1395,6 +1397,20 @@ impl LanEnv for AppLanEnv {
 
     fn model_path(&self, model: &CatalogueModel) -> PathBuf {
         self.ctx.model_dir.join(format!("{}.gguf", model.id))
+    }
+
+    fn hold_head(&self, head: &PeerAddr) {
+        debug_assert_eq!(self.mode, Mode::Internet);
+        match self.ctx.transport() {
+            Ok(transport) => {
+                *lock(&self.hold) = Some(transport.hold(head.clone(), self.loom_id.clone()));
+            }
+            Err(e) => log::warn!("loom {}: can't hold the head: {e}", self.loom_id),
+        }
+    }
+
+    fn release_head(&self) {
+        lock(&self.hold).take();
     }
 
     /// Seeds, records the loom's hashes (while it still has a runner) and prunes, all under
@@ -1479,6 +1495,7 @@ impl Deps for AppDeps {
                     ctx: self.ctx.clone(),
                     on_event,
                     mode: loom.network.into(),
+                    hold: Mutex::new(None),
                 };
                 return Box::new(LanLoom::new(loom_id, env)) as Box<dyn LoomRunner>;
             }

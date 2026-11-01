@@ -505,6 +505,12 @@ pub trait LanEnv: Send + Sync {
         model: &CatalogueModel,
         set: LayerSet,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Holds a client connection to `head`, replacing any previous hold: a split internet loom's
+    /// worker or standby, so iroh hole-punches from this side too and applies the path to the head's
+    /// RPC connection.
+    fn hold_head(&self, head: &PeerAddr);
+    /// Drops the hold `hold_head` started.
+    fn release_head(&self);
 }
 
 /// Each port's RPC device name: the first device named `RPC<i>` whose description is
@@ -761,6 +767,8 @@ pub struct LanRunner<E: LanEnv> {
     /// The fingerprint of the head reload armed last; cleared by `stop`, a pause and a role change.
     armed: Option<u64>,
     reload: Option<AbortOnDrop>,
+    /// The head this machine holds a connection to (`LanEnv::hold_head`); it follows the role.
+    held: Option<EndpointId>,
 }
 
 impl<E: LanEnv + 'static> LanRunner<E> {
@@ -792,6 +800,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             })),
             armed: None,
             reload: None,
+            held: None,
         }
     }
 
@@ -849,8 +858,17 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             LanRole::Worker { head } => {
                 self.leave_head().await;
                 self.run_worker(head.node_id).await;
+                if split_internet {
+                    if self.held != Some(head.node_id) {
+                        self.env.hold_head(&head);
+                        self.held = Some(head.node_id);
+                    }
+                } else {
+                    self.release_hold();
+                }
             }
             LanRole::Head { workers, standby } => {
+                self.release_hold();
                 let worker = lock(&self.state).worker.take();
                 stop_worker(worker).await;
                 if self.armed != Some(print) {
@@ -1027,8 +1045,16 @@ impl<E: LanEnv + 'static> LanRunner<E> {
         }
     }
 
+    /// Drops the hold on the head, if there is one.
+    fn release_hold(&mut self) {
+        if self.held.take().is_some() {
+            self.env.release_head();
+        }
+    }
+
     /// Aborts a pending reload and stops both processes (the head's tunnels go with it).
     async fn halt(&mut self, current: Current) {
+        self.release_hold();
         self.reload = None;
         self.armed = None;
         let (head, worker) = {
@@ -1987,6 +2013,9 @@ mod tests {
         workers: Vec<RpcServerArgs>,
         /// Every pre-seed, as `(model id, layer set, when)`.
         preseeded: Vec<(String, LayerSet, Instant)>,
+        /// Every head held, in order.
+        holds: Vec<EndpointId>,
+        releases: usize,
     }
 
     type SharedCalls = Arc<Mutex<Calls>>;
@@ -2108,6 +2137,14 @@ mod tests {
                 .preseeded
                 .push((model.id.clone(), set, Instant::now()));
             Ok(())
+        }
+
+        fn hold_head(&self, head: &PeerAddr) {
+            calls(&self.calls).holds.push(head.node_id);
+        }
+
+        fn release_head(&self) {
+            calls(&self.calls).releases += 1;
         }
     }
 
@@ -3397,6 +3434,188 @@ mod tests {
             (LoomState::Serving, Some([3, 5]), false, None)
         );
         runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn split_worker_holds_a_connection_to_its_head_once() {
+        let (mut runner, log) = split_worker().await;
+        assert_eq!(calls(&log).holds, [node("machine-head")]);
+        runner
+            .apply(
+                &split_loom(
+                    Some("machine-head"),
+                    vec![peer("machine-head", Some(16.0), true)],
+                ),
+                &model(36, 20.0),
+                &Gate::Run,
+                false,
+            )
+            .await;
+        assert_eq!(
+            calls(&log).holds.len(),
+            1,
+            "a repeated apply doesn't re-hold"
+        );
+        assert_eq!(calls(&log).releases, 0);
+        runner.stop().await;
+        assert_eq!(calls(&log).releases, 1);
+    }
+
+    #[tokio::test]
+    async fn split_worker_moves_its_hold_on_head_change() {
+        let (mut runner, log) = split_worker().await;
+        let peers = vec![
+            peer("machine-head", Some(16.0), true),
+            peer("machine-c", Some(32.0), true),
+        ];
+        runner
+            .apply(
+                &split_loom(Some("machine-c"), peers),
+                &model(36, 20.0),
+                &Gate::Run,
+                false,
+            )
+            .await;
+        assert_eq!(calls(&log).holds, [node("machine-head"), node("machine-c")]);
+        assert_eq!(
+            calls(&log).releases,
+            0,
+            "a move replaces, it doesn't release"
+        );
+        runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn split_worker_releases_its_hold_when_it_becomes_head() {
+        let (mut runner, log) = split_worker().await;
+        runner
+            .apply(
+                &split_loom(Some(ME), vec![peer("machine-head", Some(16.0), true)]),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert_eq!(calls(&log).releases, 1);
+        assert_eq!(calls(&log).holds.len(), 1);
+        runner.stop().await;
+        assert_eq!(calls(&log).releases, 1, "nothing left to release");
+    }
+
+    #[tokio::test]
+    async fn split_worker_releases_its_hold_on_pause_and_holds_again_on_run() {
+        let (mut runner, log) = split_worker().await;
+        let loom = split_loom(
+            Some("machine-head"),
+            vec![peer("machine-head", Some(16.0), true)],
+        );
+        runner
+            .apply(
+                &loom,
+                &model(36, 20.0),
+                &Gate::Pause { reason: None },
+                false,
+            )
+            .await; // as head_restarts_after_pause_with_same_members
+        assert_eq!(calls(&log).releases, 1);
+        runner
+            .apply(&loom, &model(36, 20.0), &Gate::Run, false)
+            .await;
+        assert_eq!(
+            calls(&log).holds,
+            [node("machine-head"), node("machine-head")]
+        );
+        runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn split_standby_keeps_its_hold() {
+        // as worker_reports_standing_by_from_hello
+        let (mut runner, log) = split_worker().await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link
+            .stream_with(Hello {
+                layers: None,
+                standby: true,
+                ..test_hello()
+            })
+            .await;
+        let _served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        // The notice can't touch the hold (`on_rpc_stream` takes `&self`); the next reconcile could.
+        runner
+            .apply(
+                &split_loom(
+                    Some("machine-head"),
+                    vec![peer("machine-head", Some(16.0), true)],
+                ),
+                &model(36, 20.0),
+                &Gate::Run,
+                false,
+            )
+            .await;
+        assert_eq!(
+            runner.status(),
+            (LoomState::Idle, None, false, Some("Standing by".into()))
+        );
+        assert_eq!(calls(&log).holds.len(), 1);
+        assert_eq!(calls(&log).releases, 0);
+        runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn split_worker_releases_its_hold_while_its_head_is_offline() {
+        let (mut runner, log) = split_worker().await;
+        let with_head = |online| {
+            split_loom(
+                Some("machine-head"),
+                vec![peer("machine-head", Some(16.0), online)],
+            )
+        };
+        runner
+            .apply(&with_head(false), &model(36, 20.0), &Gate::Run, false)
+            .await;
+        assert_eq!(calls(&log).releases, 1);
+        assert_eq!(
+            runner.status(),
+            (
+                LoomState::Idle,
+                None,
+                false,
+                Some(reasons::WAITING_FOR_HEAD.into())
+            )
+        );
+        runner
+            .apply(&with_head(true), &model(36, 20.0), &Gate::Run, false)
+            .await;
+        assert_eq!(
+            calls(&log).holds,
+            [node("machine-head"), node("machine-head")]
+        );
+        assert_eq!(calls(&log).releases, 1);
+        runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn lan_worker_never_holds() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        runner
+            .apply(
+                &lan_loom(Some("machine-b"), vec![peer("machine-b", Some(16.0), true)]),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(
+            eventually(|| runner.status() == (LoomState::Idle, None, false, None)).await,
+            "a lan worker waiting for its head"
+        );
+        assert!(calls(&log).holds.is_empty());
+        runner.stop().await;
+        assert_eq!(calls(&log).releases, 0);
     }
 
     #[tokio::test]

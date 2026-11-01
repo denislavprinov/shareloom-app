@@ -21,7 +21,8 @@ use shareloom_app_lib::runtime::sidecar::{
     spawn_env,
 };
 use shareloom_app_lib::runtime::transport::{
-    Allowlist, BiStream, Hello, Inbound, LocalTunnel, Mode, PeerAddr, SharedAllowlist, Transport,
+    Allowlist, BiStream, HeadHold, Hello, Inbound, LocalTunnel, Mode, PeerAddr, SharedAllowlist,
+    Transport,
 };
 use shareloom_app_lib::runtime::{LoomState, Peer, RuntimeLoom};
 use tokio::sync::mpsc;
@@ -39,6 +40,8 @@ pub struct Env {
     pub tunnels: Mutex<HashMap<u16, LocalTunnel>>,
     /// Each head launch's `--api-key`, by port.
     pub keys: Arc<Mutex<HashMap<u16, String>>>,
+    /// The head this worker or standby holds a connection to.
+    pub hold: Mutex<Option<HeadHold>>,
 }
 
 impl Env {
@@ -133,6 +136,14 @@ impl LanEnv for Env {
             .await
             .context("the pre-seed task")??;
         Ok(())
+    }
+
+    fn hold_head(&self, head: &PeerAddr) {
+        *self.hold.lock().unwrap() = Some(self.transport.hold(head.clone(), "split test".into()));
+    }
+
+    fn release_head(&self) {
+        self.hold.lock().unwrap().take();
     }
 }
 
@@ -286,6 +297,7 @@ impl Node {
             mode: self.mode,
             tunnels: Mutex::default(),
             keys: Arc::default(),
+            hold: Mutex::default(),
         }
     }
 
