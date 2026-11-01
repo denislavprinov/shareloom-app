@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { ChatError, parseSseLines, streamChat } from './chat'
+import { ChatError, parseSseLines, streamChat, type ChatStatus } from './chat'
 
 const URL = 'http://127.0.0.1:4141/v1'
 const KEY = 'sl-4Qm9Tz2Vx8Kc1Rw7Hn3fAb12Cd34Ef56Gh78Ij90Klm'
@@ -9,6 +9,11 @@ const delta = (content: string) => `data: ${JSON.stringify({ choices: [{ index: 
 const reasoning = (text: string) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: text } }] })}\n\n`
 const finish = (reason: string) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reason }] })}\n\n`
 const DONE = 'data: [DONE]\n\n'
+/** llama-server's `return_progress` event, shaped as `server-task.cpp` writes it for a chat stream. */
+const progress = (processed: number, total: number) => `data: ${JSON.stringify({
+  choices: [{ finish_reason: null, index: 0, delta: { role: 'assistant', content: null } }],
+  prompt_progress: { total, cache: 0, processed, time_ms: 5 },
+})}\n\n`
 
 /** An SSE body the test feeds by hand; `cancelled` turns true when the reader cancels it. */
 function sse() {
@@ -87,7 +92,43 @@ it('sends the loom ID as model', async () => {
   expect(init?.method).toBe('POST')
   expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${KEY}`)
   expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
-  expect(JSON.parse(String(init?.body))).toEqual({ model: LOOM, messages, stream: true })
+  expect(JSON.parse(String(init?.body))).toEqual({ model: LOOM, messages, stream: true, return_progress: true })
+})
+
+it('reports prompt progress, then thinking once, and never as text', async () => {
+  const s = sse()
+  answer(() => new Response(s.body, { status: 200 }))
+  const got: string[] = []
+  const status: ChatStatus[] = []
+  const done = streamChat({
+    url: URL, apiKey: KEY, loomId: LOOM, messages: [{ role: 'user', content: 'Hi' }], onDelta: (t) => got.push(t), onStatus: (x) => status.push(x),
+  })
+  s.push(progress(0, 62) + progress(58, 62))
+  s.push(reasoning('Let') + reasoning(' me.'))
+  s.push(delta('Hi') + DONE)
+  s.close()
+  await done
+
+  expect(status).toEqual([
+    { kind: 'prompt', processed: 0, total: 62 },
+    { kind: 'prompt', processed: 58, total: 62 },
+    { kind: 'thinking' },
+  ])
+  expect(got).toEqual(['Hi'])
+})
+
+it('ignores a progress event with nothing to measure', async () => {
+  const s = sse()
+  answer(() => new Response(s.body, { status: 200 }))
+  const status: ChatStatus[] = []
+  const done = streamChat({
+    url: URL, apiKey: KEY, loomId: LOOM, messages: [{ role: 'user', content: 'Hi' }], onDelta: () => {}, onStatus: (x) => status.push(x),
+  })
+  s.push(progress(0, 0) + `data: ${JSON.stringify({ choices: [], prompt_progress: { total: '62', processed: 1 } })}\n\n` + DONE)
+  s.close()
+  await done
+
+  expect(status).toEqual([])
 })
 
 it('throws the endpoint error code on an error event', async () => {

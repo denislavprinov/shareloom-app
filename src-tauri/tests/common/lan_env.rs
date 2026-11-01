@@ -3,6 +3,7 @@
 //! carry an explicit `nodeAddr`, so nothing depends on mDNS.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -13,9 +14,11 @@ use futures_util::future::BoxFuture;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 use shareloom_app_lib::runtime::catalogue::CatalogueModel;
 use shareloom_app_lib::runtime::engine::{Engine, EngineDevice};
-use shareloom_app_lib::runtime::lan::{LanEnv, LanRunner, list_rpc_devices, rpc_list_timeout};
+use shareloom_app_lib::runtime::lan::{
+    LanEnv, LanRunner, list_rpc_devices, output_on_worker_override, rpc_list_timeout,
+};
 use shareloom_app_lib::runtime::reasons::NOT_SERVING;
-use shareloom_app_lib::runtime::rpc_cache::{self, LayerSet, cache_dir};
+use shareloom_app_lib::runtime::rpc_cache::{self, LayerSet, OutputTensor, cache_dir};
 use shareloom_app_lib::runtime::sidecar::{
     BackoffPolicy, Health, LlamaServerArgs, ProcEvent, ProcSpec, RpcServerArgs, Supervised,
     spawn_env,
@@ -42,6 +45,10 @@ pub struct Env {
     pub keys: Arc<Mutex<HashMap<u16, String>>>,
     /// The head this worker or standby holds a connection to.
     pub hold: Mutex<Option<HeadHold>>,
+    /// Places the output as an older head does: on the last worker.
+    pub output_on_worker: bool,
+    /// More `llama-server` flags for the head.
+    pub head_extra: Vec<String>,
 }
 
 impl Env {
@@ -92,6 +99,7 @@ impl LanEnv for Env {
         // stories15M has no chat template of its own; `-lv 4` logs where each buffer loads.
         args.extra
             .extend(["--chat-template", "chatml", "-lv", "4"].map(str::to_owned));
+        args.extra.extend(self.head_extra.iter().cloned());
         self.keys
             .lock()
             .unwrap()
@@ -136,6 +144,18 @@ impl LanEnv for Env {
             .await
             .context("the pre-seed task")??;
         Ok(())
+    }
+
+    /// As the app does, on this env's model file. `output_on_worker` stands in for the dev override's
+    /// variable: the tests of a binary share one environment, and CI runs them in parallel.
+    async fn output_tensor(&self, _model: &CatalogueModel) -> Option<OutputTensor> {
+        if output_on_worker_override(self.output_on_worker.then_some(OsStr::new("1"))) {
+            return None;
+        }
+        let model = self.model.clone();
+        tokio::task::spawn_blocking(move || rpc_cache::head_output_tensor(&model))
+            .await
+            .expect("the tensor table task")
     }
 
     fn hold_head(&self, head: &PeerAddr) {
@@ -298,6 +318,8 @@ impl Node {
             tunnels: Mutex::default(),
             keys: Arc::default(),
             hold: Mutex::default(),
+            output_on_worker: false,
+            head_extra: Vec::new(),
         }
     }
 

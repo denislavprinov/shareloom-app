@@ -1,32 +1,38 @@
 //! A split internet loom on loopback: a head and a worker, each with its own `Transport` and
-//! `LanRunner`, over a local iroh relay, serve the F32 stories15M fixture. The worker pre-seeds its
-//! tensor cache with its one hashed tensor (`output.weight`), so the head never uploads it. Ignored:
-//! it needs `npm run sidecars -- --target <host triple>` and downloads the fixture models once.
+//! `LanRunner`, over a local iroh relay, serve the F32 stories15M fixture. The head keeps the worker's
+//! one tensor over the hash threshold (`output.weight`), so nothing is pre-seeded and only the hidden
+//! state crosses per token. Placed as an older head does, on the last worker, the worker pre-seeds that
+//! tensor, so the head never uploads it, and the logits cross. Ignored: it needs
+//! `npm run sidecars -- --target <host triple>` and downloads the fixture models once.
 
 mod common;
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use futures_util::StreamExt as _;
+use futures_util::future::BoxFuture;
+use futures_util::{FutureExt as _, StreamExt as _};
 use iroh::endpoint::TransportAddrUsage;
 use iroh::{RelayUrl, TransportAddr};
 use serde_json::json;
 use shareloom_app_lib::runtime::catalogue::CatalogueModel;
 use shareloom_app_lib::runtime::gate::Gate;
 use shareloom_app_lib::runtime::lan::LanRunner;
-use shareloom_app_lib::runtime::rpc_cache::{Fnv1a64, cache_dir, hash_name, read_tensor_table};
+use shareloom_app_lib::runtime::rpc_cache::{
+    Fnv1a64, cache_dir, gguf_without_tensor, hash_name, read_tensor_table,
+};
 use shareloom_app_lib::runtime::{
     HeadRef, Layout, LoomState, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom,
 };
 use shareloom_relay::iroh::{IrohSettings, spawn_relay_http};
 
-use common::lan_env::{Node, Runner, engine_log, logs, wait_for};
+use common::lan_env::{Env, Node, Runner, engine_log, logs, wait_for};
 
 const LOOM: &str = "LM-3MPA-4RTV";
 
@@ -140,12 +146,27 @@ enum Route {
     RelayOnly,
 }
 
+/// Where the split's output tensor sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// On the head (`-ot`), as this app's head places it: its `Hello`s say `output: false`.
+    OnHead,
+    /// On the last worker, as an older head places it: its `Hello` says `output: true`.
+    OnWorker,
+}
+
 /// A chat request to the head's `llama-server`, as one JSON answer or an event stream.
-async fn chat(port: u16, key: &str, stream: bool) -> anyhow::Result<reqwest::Response> {
+async fn chat(
+    port: u16,
+    key: &str,
+    user: &str,
+    max_tokens: u32,
+    stream: bool,
+) -> anyhow::Result<reqwest::Response> {
     let body = json!({
         "model": LOOM,
-        "messages": [{ "role": "user", "content": "Once upon a time" }],
-        "max_tokens": 16,
+        "messages": [{ "role": "user", "content": user }],
+        "max_tokens": max_tokens,
         "temperature": 0,
         "stream": stream,
     });
@@ -175,14 +196,96 @@ fn stream_content(events: &str) -> String {
         .collect()
 }
 
-async fn serve_split(route: Route) -> anyhow::Result<()> {
-    let model_path = common::fixture_model_f32();
+/// The size of the worker's model buffer, as the head's `-lv 4` log says it.
+fn rpc_model_mib(head_log: &str) -> f64 {
+    head_log
+        .lines()
+        .find(|l| l.contains("RPC0[127.0.0.1:") && l.contains("model buffer size"))
+        .and_then(|l| {
+            l.split("= ")
+                .nth(1)?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("no RPC0 model buffer line:\n{head_log}"))
+}
+
+/// The prompt of `serve_split`'s chat and of `engine_tied_embeddings_stay_on_the_head`.
+const PROMPT: &str = "Once upon a time";
+const ANSWER_TOKENS: u32 = 16;
+/// A chat's reply can overtake the worker's log lines, which reach the file through a pipe reader.
+const LOG_SETTLES: Duration = Duration::from_millis(500);
+
+/// A split serving on a tempdir, a relay and nodes of its own, so engine tests can run side by side.
+struct Started {
+    dir: tempfile::TempDir,
+    head: Node,
+    worker: Node,
+    head_runner: LanRunner<Env>,
+    worker_runner: Runner,
+    keys: Arc<Mutex<HashMap<u16, String>>>,
+    rpc_dir: PathBuf,
+    /// Keeps the relay alive until it is awaited: the relay's type can't be named here.
+    stop_relay: BoxFuture<'static, anyhow::Result<()>>,
+}
+
+impl Started {
+    fn head_log(&self) -> String {
+        engine_log(self.dir.path(), "head", "llama-server")
+    }
+
+    fn worker_log(&self) -> String {
+        engine_log(self.dir.path(), "worker", "rpc-server")
+    }
+
+    fn logs(&self) -> String {
+        logs(self.dir.path())
+    }
+
+    /// The head's `llama-server` port and this launch's key.
+    fn head_api(&self) -> (u16, String) {
+        let port = self.head_runner.head_port().expect("the head's port");
+        let key = self.keys.lock().unwrap()[&port].clone();
+        (port, key)
+    }
+
+    /// One chat, answered as one JSON document.
+    async fn answer(&self, user: &str, max_tokens: u32) -> anyhow::Result<String> {
+        let (port, key) = self.head_api();
+        let answer: serde_json::Value = chat(port, &key, user, max_tokens, false)
+            .await?
+            .json()
+            .await?;
+        Ok(answer["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    async fn stop(mut self) -> anyhow::Result<()> {
+        self.head_runner.stop().await;
+        self.worker_runner.lock().await.stop().await;
+        self.stop_relay.await
+    }
+}
+
+/// A head and a worker on `model_path`, up to the head serving with the output tensor at `placement`.
+async fn start_split(
+    route: Route,
+    placement: Placement,
+    model_path: &Path,
+    head_extra: Vec<String>,
+) -> anyhow::Result<Started> {
     let dir = tempfile::tempdir()?;
     let engine = common::fixture_engine(&dir.path().join("engine"));
     let model = fixture_f32();
     let relay = spawn_relay_http(&local_relay()).await?;
     let url: RelayUrl =
         format!("http://{}", relay.http_addr().context("the relay address")?).parse()?;
+    let stop_relay: BoxFuture<'static, anyhow::Result<()>> =
+        async move { Ok(relay.shutdown().await?) }.boxed();
 
     let head = Node::internet("machine-head", url.clone()).await?;
     let worker = match route {
@@ -203,7 +306,7 @@ async fn serve_split(route: Route) -> anyhow::Result<()> {
     head.sync(&head_loom);
     worker.sync(&worker_loom);
 
-    let worker_env = worker.env(&engine, &model_path, dir.path());
+    let worker_env = worker.env(&engine, model_path, dir.path());
     let rpc_dir = cache_dir(&worker_env.data_dir);
     let worker_runner: Runner = Arc::new(tokio::sync::Mutex::new(LanRunner::new(
         LOOM.into(),
@@ -230,7 +333,9 @@ async fn serve_split(route: Route) -> anyhow::Result<()> {
     // `rpc-server -c` made the cache dir at startup; nothing is cached before the head's Hello.
     assert_eq!(files(&rpc_dir), Vec::<String>::new());
 
-    let head_env = head.env(&engine, &model_path, dir.path());
+    let mut head_env = head.env(&engine, model_path, dir.path());
+    head_env.output_on_worker = placement == Placement::OnWorker;
+    head_env.head_extra = head_extra;
     let keys = head_env.keys.clone();
     let mut head_runner = LanRunner::new(LOOM.into(), head_env);
     head_runner
@@ -242,110 +347,239 @@ async fn serve_split(route: Route) -> anyhow::Result<()> {
         |s| s.0 != LoomState::Loading,
     )
     .await;
-    assert_eq!(
-        head_status,
-        (LoomState::Serving, Some([0, 3]), true, None),
-        "{}",
+    anyhow::ensure!(
+        head_status.0 == LoomState::Serving,
+        "{head_status:?}\n{}",
         logs(dir.path())
     );
-    let worker_status = worker_runner.lock().await.status();
+    Ok(Started {
+        dir,
+        head,
+        worker,
+        head_runner,
+        worker_runner,
+        keys,
+        rpc_dir,
+        stop_relay,
+    })
+}
+
+/// Serves one chat over `route` with the output tensor at `placement`; returns the answer.
+async fn serve_split(route: Route, placement: Placement) -> anyhow::Result<String> {
+    let model_path = common::fixture_model_f32();
+    let started = start_split(route, placement, &model_path, Vec::new()).await?;
+    let rpc_dir = started.rpc_dir.clone();
+    assert_eq!(
+        started.head_runner.status(),
+        (LoomState::Serving, Some([0, 2]), true, None),
+        "{}",
+        started.logs()
+    );
+    let worker_status = started.worker_runner.lock().await.status();
     assert_eq!(
         worker_status,
-        (LoomState::Serving, Some([4, 5]), false, None),
-        "the worker holds the last layers and the output"
+        (LoomState::Serving, Some([3, 5]), false, None),
+        "the worker holds the last layers"
     );
 
-    // The worker's one hashed tensor, pre-seeded from its own copy before it answered the Hello.
+    // Placed on the worker, its one hashed tensor, pre-seeded from its own copy before it answered
+    // the Hello.
     let expected = hash_name(fnv_of_tensor(&model_path, "output.weight")?);
-    assert_eq!(
-        files(&rpc_dir),
-        slice::from_ref(&expected),
-        "{}",
-        logs(dir.path())
-    );
-    assert_eq!(len(&rpc_dir.join(&expected)), 36_864_000);
-    assert_eq!(seeded_json(&rpc_dir), slice::from_ref(&expected));
+    if placement == Placement::OnWorker {
+        assert_eq!(
+            files(&rpc_dir),
+            slice::from_ref(&expected),
+            "{}",
+            started.logs()
+        );
+        assert_eq!(len(&rpc_dir.join(&expected)), 36_864_000);
+        assert_eq!(seeded_json(&rpc_dir), slice::from_ref(&expected));
+    }
 
-    let port = head_runner.head_port().expect("the head's port");
-    let key = keys.lock().unwrap()[&port].clone();
-    let content = match route {
-        Route::Direct => {
-            let answer: serde_json::Value = chat(port, &key, false).await?.json().await?;
-            answer["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
-        }
-        Route::RelayOnly => {
-            let mut body = chat(port, &key, true).await?.bytes_stream();
-            let mut events = Vec::new();
-            let first = body.next().await.context("a first chunk")??;
-            events.extend_from_slice(&first);
-            // While the answer streams, the head reaches the worker through the relay.
-            let info = head
-                .endpoint()
-                .remote_info(worker.id)
-                .await
-                .context("the head knows the worker")?;
-            let paths: Vec<_> = info
-                .addrs()
-                .map(|a| {
-                    (
-                        a.addr().clone(),
-                        matches!(a.usage(), TransportAddrUsage::Active),
-                    )
-                })
-                .collect();
-            assert!(
-                paths.iter().any(|(addr, active)| *active
-                    && matches!(addr, TransportAddr::Relay(u) if *u == url)),
-                "no active relay path to the worker: {paths:?}"
-            );
-            while let Some(chunk) = body.next().await {
-                events.extend_from_slice(&chunk?);
+    let content =
+        match route {
+            Route::Direct => started.answer(PROMPT, ANSWER_TOKENS).await?,
+            Route::RelayOnly => {
+                let (port, key) = started.head_api();
+                let mut body = chat(port, &key, PROMPT, ANSWER_TOKENS, true)
+                    .await?
+                    .bytes_stream();
+                let mut events = Vec::new();
+                let first = body.next().await.context("a first chunk")??;
+                events.extend_from_slice(&first);
+                // While the answer streams, the head reaches the worker through the relay.
+                let info = started
+                    .head
+                    .endpoint()
+                    .remote_info(started.worker.id)
+                    .await
+                    .context("the head knows the worker")?;
+                let paths: Vec<_> = info
+                    .addrs()
+                    .map(|a| {
+                        (
+                            a.addr().clone(),
+                            matches!(a.usage(), TransportAddrUsage::Active),
+                        )
+                    })
+                    .collect();
+                let url = started.head.relay.as_ref().context("the head's relay")?;
+                assert!(
+                    paths.iter().any(|(addr, active)| *active
+                        && matches!(addr, TransportAddr::Relay(u) if u == url)),
+                    "no active relay path to the worker: {paths:?}"
+                );
+                while let Some(chunk) = body.next().await {
+                    events.extend_from_slice(&chunk?);
+                }
+                stream_content(&String::from_utf8_lossy(&events))
             }
-            stream_content(&String::from_utf8_lossy(&events))
+        };
+    assert!(!content.trim().is_empty(), "{}", started.logs());
+    tokio::time::sleep(LOG_SETTLES).await;
+
+    let worker_rpc_log = started.worker_log();
+    let head_log = started.head_log();
+    // `GGML_RPC_DEBUG=2` (`common::lan_env`) logs each read and the server's side of each hashed
+    // tensor.
+    let reads: Vec<&str> = worker_rpc_log
+        .lines()
+        .filter(|l| l.contains("[get_tensor]"))
+        .collect();
+    match placement {
+        Placement::OnHead => {
+            assert_eq!(
+                files(&rpc_dir),
+                Vec::<String>::new(),
+                "nothing above the threshold is left to seed"
+            );
+            assert!(!worker_rpc_log.contains("saved to") && !worker_rpc_log.contains("cache hit"));
+            assert!(
+                !reads.iter().any(|l| l.contains("size: 125.00 KiB")),
+                "logits crossed"
+            );
+            assert!(
+                reads.iter().any(|l| l.contains("size: 1.1")),
+                "the hidden state crossed"
+            );
+            assert!(
+                rpc_model_mib(&head_log) < 35.0,
+                "output.weight is 35.16 MiB"
+            );
         }
-    };
-    assert!(!content.trim().is_empty(), "{}", logs(dir.path()));
+        Placement::OnWorker => {
+            // Still that one file, and no cache miss: a miss rewrites the same name and logs
+            // `saved to`.
+            assert_eq!(files(&rpc_dir), [expected]);
+            assert!(
+                !worker_rpc_log.contains("saved to"),
+                "the head uploaded a hashed tensor:\n{worker_rpc_log}"
+            );
+            assert!(
+                worker_rpc_log.contains("cache hit") && !worker_rpc_log.contains("cache miss"),
+                "{worker_rpc_log}"
+            );
+            assert!(
+                reads.iter().any(|l| l.contains("size: 125.00 KiB")),
+                "the logits come from the worker"
+            );
+            assert!(
+                rpc_model_mib(&head_log) >= 35.0,
+                "output.weight is 35.16 MiB"
+            );
+        }
+    }
+    started.stop().await?;
+    Ok(content)
+}
 
-    // Still that one file, and no cache miss: a miss rewrites the same name and logs `saved to`.
-    assert_eq!(files(&rpc_dir), [expected]);
-    let worker_rpc_log = engine_log(dir.path(), "worker", "rpc-server");
+/// The `[get_tensor]` lines a prompt of several ubatches adds to the worker's log, for
+/// `engine_output_on_head_adds_no_read_per_prompt_ubatch`.
+async fn reads_of_a_long_prompt(placement: Placement, size: &str) -> anyhow::Result<usize> {
+    let model_path = common::fixture_model_f32();
+    let head_extra = ["-b", "16", "-ub", "16"].map(str::to_owned).to_vec();
+    let started = start_split(Route::Direct, placement, &model_path, head_extra).await?;
+    // Two startup reads (the warmup and the probe) can land late.
+    tokio::time::sleep(LOG_SETTLES).await;
+    let before = started.worker_log();
+    // The fixture's context caps at 128 tokens and a prompt reaching it is refused: this leaves room
+    // for the chat template, and it is several ubatches.
+    started.answer(&"once upon a time ".repeat(16), 1).await?;
+    tokio::time::sleep(LOG_SETTLES).await;
+    let after = started.worker_log();
+    let new = after.strip_prefix(&before).context("the log only grows")?;
+    let graphs = new.lines().filter(|l| l.contains("GRAPH_")).count();
+    assert!(graphs >= 3, "{placement:?}: {graphs} graphs:\n{new}");
+    let reads: Vec<&str> = new.lines().filter(|l| l.contains("[get_tensor]")).collect();
     assert!(
-        !worker_rpc_log.contains("saved to"),
-        "the head uploaded a hashed tensor:\n{worker_rpc_log}"
+        reads.iter().any(|l| l.contains(size)),
+        "{placement:?}: no read of {size}:\n{new}"
     );
-    // `GGML_RPC_DEBUG=2` (`common::lan_env`) logs the server's side of each hashed tensor.
-    assert!(
-        worker_rpc_log.contains("cache hit") && !worker_rpc_log.contains("cache miss"),
-        "{worker_rpc_log}"
-    );
-    let head_log = engine_log(dir.path(), "head", "llama-server");
-    // `load_tensors: RPC0[127.0.0.1:<tunnel port>] model buffer size = … MiB`
-    assert!(
-        head_log
-            .lines()
-            .any(|l| l.contains("RPC0[127.0.0.1:") && l.contains("model buffer size")),
-        "the worker's layers load over the tunnel:\n{}",
-        logs(dir.path())
-    );
-
-    head_runner.stop().await;
-    worker_runner.lock().await.stop().await;
-    relay.shutdown().await?;
-    Ok(())
+    started.stop().await?;
+    Ok(reads.len())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs the fetched engine; downloads the fixture models once"]
 async fn engine_split_internet_loom_serves_through_relay() -> anyhow::Result<()> {
-    serve_split(Route::Direct).await
+    let on_head = serve_split(Route::Direct, Placement::OnHead).await?;
+    let on_worker = serve_split(Route::Direct, Placement::OnWorker).await?;
+    assert_eq!(
+        on_head, on_worker,
+        "the same answer wherever the tensor sits"
+    );
+    Ok(())
 }
 
 /// Review Focus 1: with hole punching impossible, the split still loads and answers over the relay.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs the fetched engine; downloads the fixture models once"]
 async fn engine_split_internet_loom_relay_only_path() -> anyhow::Result<()> {
-    serve_split(Route::RelayOnly).await
+    serve_split(Route::RelayOnly, Placement::OnHead).await?;
+    Ok(())
+}
+
+/// A zero-output prompt ubatch has an empty hidden tensor, so keeping the output on the head adds no
+/// read per ubatch of a long prompt.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the fetched engine; downloads the fixture models once"]
+async fn engine_output_on_head_adds_no_read_per_prompt_ubatch() -> anyhow::Result<()> {
+    let on_head = reads_of_a_long_prompt(Placement::OnHead, "size: 1.1").await?;
+    let on_worker = reads_of_a_long_prompt(Placement::OnWorker, "size: 125.00 KiB").await?;
+    println!("reads of the prompt: {on_head} on the head, {on_worker} on the worker");
+    assert_eq!(on_head, on_worker);
+    Ok(())
+}
+
+/// A tied model has no `output.weight`: `^token_embd\.weight$` catches both uses of the embedding.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the fetched engine; downloads the fixture models once"]
+async fn engine_tied_embeddings_stay_on_the_head() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let tied = tmp.path().join("tied.gguf");
+    gguf_without_tensor(&common::fixture_model_f32(), &tied, "output.weight")?;
+
+    let started = start_split(Route::Direct, Placement::OnHead, &tied, Vec::new()).await?;
+    let on_head = started.answer(PROMPT, ANSWER_TOKENS).await?;
+    tokio::time::sleep(LOG_SETTLES).await;
+    assert!(!on_head.trim().is_empty(), "{}", started.logs());
+    assert!(
+        !started.worker_log().contains("size: 125.00 KiB"),
+        "logits crossed:\n{}",
+        started.logs()
+    );
+    assert!(
+        rpc_model_mib(&started.head_log()) < 35.0,
+        "the embedding is 35.16 MiB"
+    );
+    started.stop().await?;
+
+    let started = start_split(Route::Direct, Placement::OnWorker, &tied, Vec::new()).await?;
+    let on_worker = started.answer(PROMPT, ANSWER_TOKENS).await?;
+    started.stop().await?;
+    assert_eq!(
+        on_head, on_worker,
+        "the same answer wherever the tensor sits"
+    );
+    Ok(())
 }

@@ -137,6 +137,7 @@ function chatStream() {
 }
 const sseDelta = (content: string) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`
 const sseThought = (text: string) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: text } }] })}\n\n`
+const sseProgress = (processed: number, total: number) => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant', content: null } }], prompt_progress: { total, cache: 0, processed, time_ms: 5 } })}\n\n`
 const SSE_DONE = 'data: [DONE]\n\n'
 const errorAnswer = (status: number, code: string) => () =>
   new Response(JSON.stringify({ error: { message: 'From the endpoint', type: 'server_error', code } }), {
@@ -481,15 +482,15 @@ it('sends a message and renders the streamed reply', async () => {
   const [url, init] = fetch.mock.calls[0]
   expect(url).toBe(`${sampleEndpoint.url}/chat/completions`)
   expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${sampleEndpoint.apiKey}`)
-  expect(JSON.parse(String(init?.body))).toEqual({ model: ID, messages: [{ role: 'user', content: 'Hello' }], stream: true })
+  expect(JSON.parse(String(init?.body))).toEqual({ model: ID, messages: [{ role: 'user', content: 'Hello' }], stream: true, return_progress: true })
   expect(chatInput()).toHaveValue('')
 
-  // While the reply streams, Send is Stop; the model's thought shows nothing but an empty reply.
+  // While the reply streams, Send is Stop; the model's thought shows as a status, never as text.
   expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
   expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
   expect(screen.queryByText('No messages yet.')).not.toBeInTheDocument()
   await first.push(sseThought('The user greets me.'))
-  expect(chatItems()).toEqual(['YouHello', SMALL])
+  await waitFor(() => expect(chatItems()).toEqual(['YouHello', `${SMALL}Thinking`]))
   const [mine, reply] = within(chatLog()).getAllByRole('listitem')
   expect(mine).toHaveClass('msg', 'msg--you')
   expect(reply).toHaveClass('msg', 'msg--model')
@@ -513,6 +514,53 @@ it('sends a message and renders the streamed reply', async () => {
   await screen.findByRole('button', { name: 'Send' })
   expect(chatItems()).toEqual(['YouHello', `${SMALL}Hi there.`, 'YouCount to 3', `${SMALL}1, 2, 3`])
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('shows the wait for the first word, then the reply alone', async () => {
+  const stream = chatStream()
+  stubFetch(stream.response)
+  const { user } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await user.type(chatInput(), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+
+  // Nothing heard yet: the dots alone.
+  expect(chatItems()).toEqual(['YouHello', SMALL])
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+  await stream.push(sseProgress(31, 62))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Reading the chat, 50%'))
+  await stream.push(sseThought('Let me see.'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Thinking'))
+
+  await stream.push(sseDelta('Hi'))
+  await waitFor(() => expect(chatItems()).toEqual(['YouHello', `${SMALL}Hi`]))
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  await stream.push(SSE_DONE)
+  await stream.close()
+  await screen.findByRole('button', { name: 'Send' })
+})
+
+it('a new message starts its wait from the dots', async () => {
+  const first = chatStream()
+  const second = chatStream()
+  stubFetch(first.response, second.response)
+  const { user } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await user.type(chatInput(), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  await first.push(sseThought('Hm.'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Thinking'))
+  await first.push(sseDelta('Hi') + SSE_DONE)
+  await first.close()
+  await screen.findByRole('button', { name: 'Send' })
+
+  await user.type(chatInput(), 'Again')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  await second.push(sseDelta('Yes') + SSE_DONE)
+  await second.close()
+  await screen.findByRole('button', { name: 'Send' })
 })
 
 it('shows the no-machine-serving message', async () => {

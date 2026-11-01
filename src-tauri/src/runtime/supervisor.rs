@@ -45,12 +45,14 @@ use super::internet::{
     InternetRunner, LoadMeter, OwnServing, PeerLoads, PeerStatus, STATUS_POLL, SpawnServer, Target,
     rank_targets,
 };
-use super::lan::{LanEnv, LanRunner, list_rpc_devices, rpc_list_timeout};
+use super::lan::{
+    LanEnv, LanRunner, list_rpc_devices, output_on_worker_override, rpc_list_timeout,
+};
 use super::models::{DownloadError, ModelStore};
 use super::proxy::{
     self, AsyncReadWrite, LOAD_HEADER, PeerHttpOpts, STATUS_PATH, serve_peer_http_opts,
 };
-use super::rpc_cache::{self, LayerSet};
+use super::rpc_cache::{self, LayerSet, OutputTensor};
 use super::sidecar::{
     self, BackoffPolicy, Health, LlamaServerArgs, ProcEvent, ProcSpec, RpcServerArgs, Supervised,
 };
@@ -1442,6 +1444,26 @@ impl LanEnv for AppLanEnv {
             .await
             .context("the cache prune task")?;
         Ok(())
+    }
+
+    /// From the model's tensor table. The dev override `SHARELOOM_SPLIT_OUTPUT_ON_WORKER` and a table
+    /// that can't be read leave the tensor on the last worker.
+    async fn output_tensor(&self, model: &CatalogueModel) -> Option<OutputTensor> {
+        let value = std::env::var_os("SHARELOOM_SPLIT_OUTPUT_ON_WORKER");
+        if output_on_worker_override(value.as_deref()) {
+            log::info!(
+                "lan loom {}: SHARELOOM_SPLIT_OUTPUT_ON_WORKER leaves the output on the last worker",
+                self.loom_id
+            );
+            return None;
+        }
+        let path = self.model_path(model);
+        tokio::task::spawn_blocking(move || rpc_cache::head_output_tensor(&path))
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("lan loom {}: the tensor table task: {e}", self.loom_id);
+                None
+            })
     }
 }
 

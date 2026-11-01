@@ -150,12 +150,13 @@ and networks and see which works better.
   hash of the raw bytes; on a hit the worker loads `<cache dir>/<%016llx>` from disk, on a miss the
   head sends the bytes. So before a split internet worker serves a layer range, the app writes those
   cache files from its own GGUF for every tensor of that range above the threshold (and the other
-  tensors the range carries, e.g. the output tensors with the last layer); tensors below the
-  threshold still come from the head. The hash, threshold, cache path and which tensors a range
-  carries are read from the pinned source, and a test proves the first load over the tunnel hits the
-  cache. Cache files of a range the worker no longer holds, or of a loom it left, are deleted
-  **[call]**. If the pinned engine can't support this as described, the builder stops and reports
-  before building the rest of the runtime part.
+  tensors the range carries, e.g. the output tensors with the last layer, only when the head leaves
+  them there: a head now keeps them, see AGENTS.md); tensors below the threshold still come from the
+  head. The hash, threshold, cache path and which tensors a range carries are read from the pinned
+  source, and a test proves the first load over the tunnel hits the cache. Cache files of a range
+  the worker no longer holds, or of a loom it left, are deleted **[call]**. If the pinned engine
+  can't support this as described, the builder stops and reports before building the rest of the
+  runtime part.
 - **Requests**: every member's request goes to the head over iroh's `shareloom/http/1`, on whatever
   path iroh has (direct or relay) **[call]**. A busy head queues a request in `llama-server`, as a
   lan head does, instead of refusing it as internet copies do **[call]**. The local endpoint's retry

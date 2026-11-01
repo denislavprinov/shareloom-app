@@ -610,7 +610,9 @@ tbody th { font-weight: 500; }
 .msg--you .bubble { background: var(--ink); color: #f4f8f8; border-bottom-right-radius: 6px; }
 .msg--model .bubble { background: rgba(14, 28, 33, 0.045); border-bottom-left-radius: 6px; }
 .bubble code { font-family: var(--font-mono); font-size: 12.5px; padding: 1px 5px; border-radius: 6px; background: rgba(14, 28, 33, 0.07); }
-.typing { display: inline-flex; gap: 4px; padding: 13px 14px; }
+.typing { display: inline-flex; align-items: center; gap: 8px; padding: 13px 14px; }
+.typing__dots { display: inline-flex; gap: 4px; }
+.typing__label { font-size: 12.5px; line-height: 1; color: var(--ink-2); }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: blink 1s infinite; }
 .typing i:nth-child(2) { animation-delay: 0.15s; }
 .typing i:nth-child(3) { animation-delay: 0.3s; }
@@ -1854,8 +1856,12 @@ const TABS = {
         if (!text) return;
         input.value = '';
         log.insertAdjacentHTML('beforeend', chatMsg({ from: 'you', text }, m));
-        log.insertAdjacentHTML('beforeend', `<li class="msg msg--model" id="typing" style="--c: var(--${m.thread})"><span class="msg__who"><i class="dot"></i>${esc(m.name)}</span><span class="bubble typing" aria-label="Writing"><i></i><i></i><i></i></span></li>`);
+        log.insertAdjacentHTML('beforeend', `<li class="msg msg--model" id="typing" style="--c: var(--${m.thread})"><span class="msg__who"><i class="dot"></i>${esc(m.name)}</span><span class="bubble typing"><span class="typing__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing__label" role="status">Reading the chat, 40%</span></span></li>`);
         log.scrollTop = log.scrollHeight;
+        later(() => {
+          const status = $('#typing .typing__label', log);
+          if (status) status.textContent = 'Thinking';
+        }, reducedMotion.matches ? 0 : 450);
         later(() => {
           $('#typing', log)?.remove();
           log.insertAdjacentHTML('beforeend', chatMsg({ from: 'model', text: 'Mockup: no model runs here. In the app, the loom answers.' }, m));
