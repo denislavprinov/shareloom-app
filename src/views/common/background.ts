@@ -1,6 +1,6 @@
 // Work that runs while signed in, whatever the view: the LAN beacon for the lan looms this machine holds, the full
 // desired runtime state for the core, a default config for each new membership here, and stale member node IDs;
-// then the runtime's presence, split-loom head election, hourly usage and model cleanup (src/runtime/hooks.ts).
+// then the runtime's presence, split-loom head election and hourly usage (src/runtime/hooks.ts).
 import type { Unsubscribe } from 'firebase/firestore'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { saveConfig } from '../../data/configs'
@@ -9,7 +9,7 @@ import { subscribeMembers, updateMyMember } from '../../data/members'
 import { subscribeHead, subscribePresence } from '../../data/presence'
 import type { Head, Member, Presence, RuntimeLoom } from '../../data/types'
 import { lanAnnounce, runtimeSync, type AnnouncedLoom } from '../../ipc/commands'
-import { useHeadElection, useModelCleanup, usePresenceSync, useUsageWriter } from '../../runtime/hooks'
+import { useHeadElection, usePresenceSync, useUsageWriter } from '../../runtime/hooks'
 import { useSession } from '../../shell/session'
 import { isUpdating, onUpdatingChange } from '../../update/updater'
 import { useLooms } from './LoomsContext'
@@ -277,6 +277,5 @@ export function BackgroundSync(): null {
   usePresenceSync(feeds)
   useHeadElection(feeds)
   useUsageWriter()
-  useModelCleanup()
   return null
 }

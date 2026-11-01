@@ -56,6 +56,7 @@ const usage = (uid: string, requestsServed: number): UsageDoc => ({
 const loomsState = (mine: MyLoom[], ready: boolean): LoomsState => ({
   ready, configsReady: true, mine, pending: [], requestsByLoom: {}, pendingTotal: 0, runtimeStatus: null, progress: {}, diskUsage: [],
   roleIn: (loomId) => mine.find((m) => m.loom.id === loomId)?.role ?? null,
+  refreshDisk: () => {}, deleteModel: async () => {},
 })
 
 let pushPresence: (p: Record<string, Presence>) => void = () => {}
@@ -369,7 +370,7 @@ it('member leaves after confirming', async () => {
 
   await user.click(open)
   expect(open).toHaveAttribute('aria-expanded', 'true')
-  const confirm = screen.getByText('Your machine stops serving Translators’ Guild.').closest('.confirm') as HTMLElement
+  const confirm = screen.getByText('Your machine stops serving Translators’ Guild. Its model stays on this machine.').closest('.confirm') as HTMLElement
   await user.click(within(confirm).getByRole('button', { name: 'Stay' }))
   expect(confirm).not.toBeVisible()
   expect(open).toHaveFocus()
@@ -394,7 +395,7 @@ it('member leaves after confirming', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   const again = setup()
   await again.user.click(screen.getByRole('button', { name: 'Leave loom' }))
-  const confirm2 = screen.getByText('Your machine stops serving Translators’ Guild.').closest('.confirm') as HTMLElement
+  const confirm2 = screen.getByText('Your machine stops serving Translators’ Guild. Its model stays on this machine.').closest('.confirm') as HTMLElement
   await again.user.click(within(confirm2).getByRole('button', { name: 'Leave loom' }))
   again.update([])
   await act(async () => failing.reject(new Error('offline')))

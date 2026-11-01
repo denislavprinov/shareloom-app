@@ -27,6 +27,7 @@ vi.mock('../../data/requests', async (importOriginal) => ({
 const UID = 'u-mira'
 const INTERNET_ROWS = ['CPU', 'GPU', 'RAM', 'Holds whole model', 'Operating system', 'Disk', 'Download', 'Upload', 'Latency']
 const SPLIT_ROWS = ['CPU', 'GPU', 'RAM', 'Operating system', 'Disk', 'Download', 'Upload', 'Latency']
+const HERE = { modelId: 'qwen3-8b-q4km', bytes: 5_027_783_488, complete: true }   // 4.68 in GiB
 
 /** Pushes a new value through the latest subscribeLoom / subscribeMyRequest callback. */
 let pushRequest: (r: JoinRequest | null) => void = () => {}
@@ -174,6 +175,29 @@ it('internet: all pass → Request to join sends the snapshot and checks once on
   expect(await heading('Request sent')).toHaveFocus()
   expect(announce).toHaveBeenCalledWith('Request sent')
   expect(screen.queryByRole('button', { name: 'Request to join' })).toBeNull()
+})
+
+it('a model already here: no download promised, Disk passes', async () => {
+  mockCommands({ model_disk_usage: () => [HERE] })
+  setup({ machine: { reprobe: vi.fn(async () => ({ ...sampleProbe, freeDiskGB: 0.1 })) }, looms: { diskUsage: [HERE] } })
+  expect(await heading('All 9 checks passed')).toBeInTheDocument()
+  expect(screen.getByText('Uses the copy already on this machine.')).toBeInTheDocument()
+  expect(screen.queryByText(/Downloads about/)).toBeNull()
+  expect(screen.getByText('Already here')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'About the download' })).toHaveAccessibleDescription(
+    'Qwen3 8B is already on this machine, so joining doesn’t download it again.',
+  )
+  expect(yours('Disk')).toHaveTextContent('5 GB already here')
+})
+
+it('a partial download is not Already here', async () => {
+  const PART = { ...HERE, bytes: 2e9, complete: false }
+  mockCommands({ model_disk_usage: () => [PART] })
+  setup({ looms: { diskUsage: [PART] } })
+  expect(await heading('All 9 checks passed')).toBeInTheDocument()
+  expect(screen.queryByText('Already here')).toBeNull()
+  expect(screen.getByText('Downloads about 5 GB once approved.')).toBeInTheDocument()
+  expect(yours('Disk')).toHaveTextContent('2 GB already here')
 })
 
 it('a failed request shows Try again and keeps Request to join', async () => {

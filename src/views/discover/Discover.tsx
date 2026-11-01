@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { modelById, type CatalogueModel } from '../../catalogue/catalogue'
+import { modelOnDiskGB } from '../../checks/disk'
 import { cardState, evaluateChecks, qualifies, type CardState, type Evaluation } from '../../checks/evaluate'
 import { publicLoomIdsSeen } from '../../checks/lan'
 import { Icon } from '../../components/Icon'
@@ -16,7 +17,6 @@ import { JoinById } from './JoinById'
 
 const SCAN_MS = 2000
 const RESCAN_MS = 30_000
-const GIB = 2 ** 30   // freeDiskGB is GiB too
 
 const TICK = (
   <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -72,10 +72,9 @@ function entriesFor(looms: Loom[] | null, a: {
   return looms.flatMap((loom) => {
     const model = modelById(loom.modelId)
     if (!model) return []
-    const onDisk = a.diskUsage.find((f) => f.modelId === model.id)?.bytes ?? 0
     const evaluation = a.snapshot && evaluateChecks({
-      network: loom.network, layout: loom.layout, minimums: loom.minimums, model, machine: a.snapshot, modelOnDiskGB: onDisk / GIB,
-      sameNetwork: true,
+      network: loom.network, layout: loom.layout, minimums: loom.minimums, model, machine: a.snapshot,
+      modelOnDiskGB: modelOnDiskGB(a.diskUsage, model), sameNetwork: true,
     })
     const request = a.pending.find((p) => p.loom.id === loom.id)?.request ?? null
     const state = cardState({ evaluation, role: a.roleIn(loom.id), request, memberCount: loom.memberCount, cap: loom.cap })

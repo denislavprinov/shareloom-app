@@ -157,6 +157,7 @@ it('owners of open looms get Requests with its count and Settings, until the rol
   const state = (role: MyLoom['role']): LoomsState => ({
     ready: true, configsReady: true, pending: [], requestsByLoom: { [ID]: [clara] }, pendingTotal: 1,
     runtimeStatus: null, progress: {}, diskUsage: [], roleIn: () => role,
+    refreshDisk: () => {}, deleteModel: async () => {},
     mine: [{ loom: internetPublic, role, model: models[0], config: null, runtime: null }],
   })
   const ui = (role: MyLoom['role']) => <LoomsContext value={state(role)}><LoomView /></LoomsContext>

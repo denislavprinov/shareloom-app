@@ -4,6 +4,7 @@
 import { Timestamp } from 'firebase/firestore'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CatalogueModel } from '../../catalogue/catalogue'
+import { modelOnDiskGB } from '../../checks/disk'
 import { evaluateChecks, type CheckRow, type Evaluation } from '../../checks/evaluate'
 import { beaconsFor } from '../../checks/lan'
 import { loomKey } from '../../checks/loomId'
@@ -54,7 +55,6 @@ const each = <T>(v: T) => Object.fromEntries(CHECK_IDS.map((id) => [id, v])) as 
 const ALL_WAITING = each<RowPhase>('waiting')
 const NO_DELAY = each(0)
 const IDLE = { phases: ALL_WAITING, next: null }
-const GIB = 2 ** 30                  // the probe's GB (freeDiskGB) are GiB
 const SCAN_MS = 3000
 
 /** Stands in for the machine until the probe settles: rows not done show only their label and minimum. */
@@ -96,7 +96,6 @@ export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel
   const [run, setRun] = useState<Run | null>(null)
   const internet = loom.network === 'internet'
   const loomId = loom.id
-  const modelId = model.id
 
   useEffect(() => {
     const key = ++runs.current
@@ -126,12 +125,12 @@ export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel
         () => settle({ sameNetwork: null }),
       )
     }
-    modelDiskUsage().then((files) => files.find((f) => f.modelId === modelId)?.bytes ?? 0, () => 0)
-      .then((bytes) => settle({ onDiskGB: bytes / GIB }))
+    modelDiskUsage().then((files) => modelOnDiskGB(files, model), () => 0)
+      .then((onDiskGB) => settle({ onDiskGB }))
     return () => {
       live = false
     }
-  }, [loomId, internet, modelId, round])
+  }, [loomId, internet, model, round])
 
   const inputs = run?.inputs
   const soFar = useMemo(() => evaluateChecks({

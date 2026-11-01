@@ -2,6 +2,7 @@
 import { Timestamp } from 'firebase/firestore'
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { catalogue, modelById, type CatalogueModel } from '../../catalogue/catalogue'
+import { modelIsHere, modelOnDiskGB } from '../../checks/disk'
 import { evaluateChecks, type CardState } from '../../checks/evaluate'
 import { meetsMemoryFloor, memoryFloor } from '../../checks/memory'
 import { Icon } from '../../components/Icon'
@@ -49,7 +50,6 @@ const NET_TIP: Record<NetworkMode, string> = {
 const VIS_HINT: Record<Visibility, string> = { public: 'Listed in Discover.', private: 'Joined by ID only.' }
 const PREVIEW_STATE: CardState = { kind: 'qualify', text: 'You qualify', shortGroups: [] }
 const SPEED_ERROR = 'Couldn’t reach the Shareloom server.'
-const GIB = 2 ** 30                  // the probe's GB (freeDiskGB) are GiB
 const FIELD_ID = { vramGB: 'create-vram', ramGB: 'create-ram' } as const
 
 const previewLabel = (d: NewLoom) =>
@@ -137,9 +137,8 @@ export function Create() {
         if (!result) return stop(SPEED_ERROR, null)
       }
       const machine = result ? { ...snapshot, speed: { ...result, at: Timestamp.now() } } : snapshot
-      const onDiskGB = (diskUsage.find((f) => f.modelId === model.id)?.bytes ?? 0) / GIB
       const check = evaluateChecks({
-        network, layout: network === 'lan' ? 'split' : layout, minimums, model, machine, modelOnDiskGB: onDiskGB, sameNetwork: true,
+        network, layout: network === 'lan' ? 'split' : layout, minimums, model, machine, modelOnDiskGB: modelOnDiskGB(diskUsage, model), sameNetwork: true,
       })
       if (!check.allPass) {
         const shorts = check.failed.map((r) => r.short).join(', ')
@@ -215,7 +214,7 @@ export function Create() {
                       />
                       <i className="dot" />
                       <span className="model-opt__name">{m.name}</span>
-                      <span className="model-opt__meta">{`${m.family} · ${gbText(m.sizeGB)} GB`}</span>
+                      <span className="model-opt__meta">{`${m.family} · ${gbText(m.sizeGB)} GB${modelIsHere(diskUsage, m.id) ? ' · On this machine' : ''}`}</span>
                       <span className="model-opt__need">{`~${gbText(m.memoryGB)} GB`}</span>
                     </label>
                   ))}

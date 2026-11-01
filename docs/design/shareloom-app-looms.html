@@ -708,6 +708,12 @@ tbody th { font-weight: 500; }
 .config__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 36px; }
 .disk td.size { text-align: right; white-space: nowrap; }
 .disk tfoot td { padding-top: 12px; border-top: 1px solid var(--line); font-weight: 600; }
+.disk th small { display: block; font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+.disk td.disk__action { text-align: right; white-space: nowrap; }
+.disk__action .hint { margin-right: 10px; }
+.disk__confirm > td { border-top: 0; padding-top: 0; }
+.section-head h2:focus { outline: none; }
+.disk td a { color: inherit; }
 
 /* Layouts that follow the width of the main area, not the window. */
 @container (max-width: 900px) {
@@ -830,6 +836,12 @@ const DATA = {
     network: 'Home-5G',
     os: 'macOS', osVersion: 'macOS 15.4',
     diskFreeGB: 412, diskTotal: '1 TB',
+    // Model files on this machine that no loom of yours uses. `model` is in the catalogue; `id` no longer is.
+    modelFiles: [
+      { model: 'qwen-3-14b', gb: 9 },                       // whole, no loom of yours uses it
+      { model: 'llama-4-scout', gb: 41.2, partial: true },  // left mid-download
+      { id: 'qwen-2.5-7b', gb: 4.4 },                       // no longer in the catalogue
+    ],
     net: { down: 480, up: 42, latency: 18, tested: 'Today, 09:12' },
     nextTest: { down: 466, up: 44, latency: 17 }, // what "Run again" finds
   },
@@ -1044,6 +1056,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const fmt = (n) => Math.round(n).toLocaleString('en-US');
 const one = (n) => (Math.round(n * 10) / 10).toFixed(1);
+const gbText = (n) => String(Math.round(n * 10) / 10);
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const clampInt = (v, lo, hi, fallback) => { const n = Math.round(Number(v)); return Number.isFinite(n) && String(v).trim() !== '' ? clamp(n, lo, hi) : fallback; };
@@ -1064,6 +1077,7 @@ const modelOf = (loom) => DATA.models[loom.model];
 const memberCount = (loom) => (loom.members ? loom.members.length : loom.memberCount);
 const myLooms = () => DATA.looms.filter((l) => l.you).sort((a, b) => (b.you.role === 'owner') - (a.you.role === 'owner'));
 const yourMember = (loom) => loom.members?.find((m) => m.you);
+const modelHere = (id) => DATA.machine.modelFiles.some((f) => f.model === id && !f.partial) || myLooms().some((l) => l.model === id);
 const nameOf = (m) => (m.you ? DATA.you.name : m.name);
 const span = (r) => (r ? r[1] - r[0] + 1 : 0);
 const rangeText = (r) => `${r[0]}–${r[1]}`;
@@ -1455,9 +1469,11 @@ const JoinCheck = {
     const share = loom.joinShare;
     const rows = (keys) => keys.map((k) => checksFor(loom).find((c) => c.key === k)).map((c) => `
       <tr data-check="${c.key}"><th scope="row">${c.label}</th><td></td><td><b>${esc(c.need(loom.min, loom))}</b></td><td class="res-cell"></td></tr>`).join('');
+    const here = modelHere(m.id);
+    const hereTip = `${m.name} is already on this machine, so joining doesn’t download it again.`;
     const download = isInternet(loom)
-      ? `<div class="kv"><dt>Download ${tip(`A full copy of ${m.name}. Every member downloads the whole model.`, 'the download')}</dt><dd class="num">about ${m.downloadGB} GB</dd></div>`
-      : share ? `<div class="kv"><dt>Download ${tip(`${share.standby ? 'A standby copy of' : 'Your share:'} layers ${rangeText(share.layers)} of ${m.name}. Standbys step in when a member goes offline.`, 'the download')}</dt><dd class="num">about ${Math.round(shareGB(m, share.layers))} GB</dd></div>` : '';
+      ? `<div class="kv"><dt>Download ${tip(here ? hereTip : `A full copy of ${m.name}. Every member downloads the whole model.`, 'the download')}</dt><dd class="num">${here ? 'Already here' : `about ${m.downloadGB} GB`}</dd></div>`
+      : share ? `<div class="kv"><dt>Download ${tip(here ? hereTip : `${share.standby ? 'A standby copy of' : 'Your share:'} layers ${rangeText(share.layers)} of ${m.name}. Standbys step in when a member goes offline.`, 'the download')}</dt><dd class="num">${here ? 'Already here' : `about ${Math.round(shareGB(m, share.layers))} GB`}</dd></div>` : '';
     return `
     <header class="view-head">
       <div>
@@ -1576,7 +1592,7 @@ function finishChecks(root, loom, v) {
     <div class="result result--pass">
       <div>
         <h2>${icon('check', 20)}All ${checks.length} checks passed</h2>
-        ${gb ? `<p class="hint">Downloads about ${gb} GB once approved.</p>` : ''}
+        ${modelHere(m.id) ? '<p class="hint">Uses the copy already on this machine.</p>' : gb ? `<p class="hint">Downloads about ${gb} GB once approved.</p>` : ''}
       </div>
       <div class="result__actions">${rerun}<button type="button" class="btn btn--primary" id="request-join"><span>Request to join</span>${arrow}</button></div>
     </div>`;
@@ -2184,7 +2200,7 @@ function createForm(d) {
           <input type="radio" name="create-model" id="create-model-${m.id}" value="${m.id}"${m.id === d.model ? ' checked' : ''}>
           <i class="dot"></i>
           <span class="model-opt__name">${esc(m.name)}</span>
-          <span class="model-opt__meta">${m.params} · ${m.quant} · ${m.downloadGB} GB</span>
+          <span class="model-opt__meta">${m.params} · ${m.quant} · ${m.downloadGB} GB${modelHere(m.id) ? ' · On this machine' : ''}</span>
           <span class="model-opt__need">~${m.needGB} GB</span>
         </label>`).join('')}
       </fieldset>
@@ -2362,14 +2378,15 @@ const Machine = {
       <div class="section-head"><h2>Model configuration</h2><span class="hint">per loom</span></div>
       <div>${myLooms().map(configCard).join('')}</div>
     </section>
-    <section class="section">
-      <div class="section-head"><h2>Model shares on disk</h2><span class="hint num" id="disk-total"></span></div>
-      <div class="table-wrap">${diskHtml()}</div>
+    <section class="section" id="model-files">
+      <div class="section-head"><h2 tabindex="-1">Downloaded models</h2><span class="hint">They stay on this machine until you delete them.</span></div>
+      <div class="table-wrap">${modelFilesHtml()}</div>
     </section>`;
   },
   mount(root) {
     root.addEventListener('click', (e) => { if (e.target.closest('#run-speed')) runSpeedTest(root); });
     for (const loom of myLooms()) bindConfig(root, loom);
+    bindModelFiles($('#model-files', root));
   },
 };
 
@@ -2491,21 +2508,85 @@ function bindConfig(root, loom) {
   });
 }
 
-function diskHtml() {
-  let total = 0;
-  const rows = myLooms().map((l) => {
-    const m = modelOf(l), me = yourMember(l), r = me.layers || me.copyOf;
-    if (!r && !isInternet(l)) return `<tr><th scope="row">${esc(l.name)}</th><td class="muted">no share yet</td><td class="size num">0 GB</td></tr>`;
-    const size = isInternet(l) ? m.downloadGB : shareGB(m, r);
-    const have = me.status === 'downloading' ? (size * me.progress) / 100 : size;
-    total += have;
-    return `<tr><th scope="row">${esc(l.name)}</th><td class="num">${esc(m.name)}, ${isInternet(l) ? 'full copy' : `layers ${rangeText(r)}`}</td><td class="size num">${me.status === 'downloading' ? `${one(have)} of ${one(size)} GB` : `${one(size)} GB`}</td></tr>`;
-  }).join('');
+/* Downloaded models. One row per model of your looms, whole or being downloaded, then the files no loom of
+   yours uses. States the example data doesn't reach, in the app: a note of `Download paused` while the loom
+   that needs the file is paused; ` (not on this machine)` or ` (closed)` after a loom's name under Used by;
+   when the core refuses a delete, `Still in use by a loom. Try again in a moment.`; when a delete fails,
+   `Couldn’t delete <name>. Try again.` */
+function modelFileRows() {
+  const looms = myLooms();
+  const inUse = [...new Set(looms.map((l) => l.model))].map((id) => {
+    const m = DATA.models[id], users = looms.filter((l) => l.model === id);
+    const fetching = users.map(yourMember).find((me) => me.status === 'downloading');
+    return {
+      id, name: m.name, users, sizeGB: m.downloadGB,
+      gb: fetching ? (m.downloadGB * fetching.progress) / 100 : m.downloadGB,
+      unfinished: !!fetching, note: fetching ? 'Downloading' : '',
+    };
+  });
+  const free = DATA.machine.modelFiles.filter((f) => !looms.some((l) => l.model === f.model)).map((f) => {
+    const m = DATA.models[f.model];
+    return {
+      id: f.model || f.id, name: m ? m.name : f.id, users: [], sizeGB: m?.downloadGB, gb: f.gb,
+      unfinished: !!f.partial, partial: !!f.partial, outside: !m,
+      note: f.partial ? 'Partial download' : m ? '' : 'Not in this version of Shareloom',
+    };
+  });
+  return [...inUse, ...free];
+}
+function modelFileRow(r) {
+  const size = r.unfinished ? `${gbText(r.gb)} of ${gbText(r.sizeGB)} GB` : `${gbText(r.gb)} GB`;
+  const usedBy = r.users.length
+    ? r.users.map((l) => `<a href="#loom" data-go="loom" data-loom="${l.id}">${esc(l.name)}</a>`).join(', ')
+    : '<span class="muted">No loom</span>';
+  const label = `Delete<span class="sr"> ${esc(r.name)}</span>`;
+  const action = r.users.length
+    ? `<span class="hint">In use by ${esc(r.users.map((l) => l.name).join(', '))}</span><button type="button" class="btn btn--glass btn--xs btn--danger" disabled>${label}</button>`
+    : `<button type="button" class="btn btn--glass btn--xs btn--danger" data-file-delete="${esc(r.id)}" aria-expanded="false" aria-controls="file-confirm-${esc(r.id)}">${label}</button>`;
+  const question = r.partial ? `Delete this partial download of ${r.name}? A loom that needs it starts over.`
+    : r.outside ? `Delete ${r.name}? This version of Shareloom can’t download it again.`
+    : `Delete ${r.name}? A loom that needs it downloads ${gbText(r.sizeGB)} GB again.`;
+  const confirm = r.users.length ? '' : `
+    <tr class="disk__confirm" id="file-confirm-${esc(r.id)}" data-file-confirm="${esc(r.id)}" hidden><td colspan="4"><div class="confirm">
+      <span>${esc(question)}</span>
+      <button type="button" class="btn btn--glass btn--xs" data-file-keep="${esc(r.id)}">Keep</button>
+      <button type="button" class="btn btn--dark btn--xs" data-file-yes="${esc(r.id)}">${r.partial ? 'Delete download' : 'Delete model'}</button>
+    </div></td></tr>`;
+  return `<tr><th scope="row">${esc(r.name)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</th><td>${usedBy}</td><td class="size num">${size}</td><td class="disk__action">${action}</td></tr>${confirm}`;
+}
+function modelFilesHtml() {
+  const rows = modelFileRows();
+  if (!rows.length) return `<p class="empty">No models downloaded yet.</p>`;
   return `<table class="disk">
-    <thead><tr><th scope="col">Loom</th><th scope="col">Share</th><th scope="col" style="text-align: right">On disk</th></tr></thead>
-    <tbody>${rows}</tbody>
-    <tfoot><tr><td>Total</td><td class="muted" style="font-weight: 400">${DATA.machine.diskFreeGB} GB free</td><td class="size num">${one(total)} GB</td></tr></tfoot>
+    <thead><tr><th scope="col">Model</th><th scope="col">Used by</th><th scope="col" style="text-align: right">On disk</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>${rows.map(modelFileRow).join('')}</tbody>
+    <tfoot><tr><td>Total</td><td class="muted" style="font-weight: 400">${DATA.machine.diskFreeGB} GB free</td><td class="size num">${gbText(sum(rows.map((r) => r.gb)))} GB</td><td></td></tr></tfoot>
   </table>`;
+}
+// Bound on the section: `root` is the same element on every render, so a listener there would stack up.
+function bindModelFiles(section) {
+  const showConfirm = (id) => {
+    for (const tr of $$('[data-file-confirm]', section)) tr.hidden = tr.dataset.fileConfirm !== id;
+    for (const b of $$('[data-file-delete]', section)) b.setAttribute('aria-expanded', String(b.dataset.fileDelete === id));
+  };
+  section.addEventListener('click', (e) => {
+    const del = e.target.closest('[data-file-delete]');
+    const keep = e.target.closest('[data-file-keep]');
+    const yes = e.target.closest('[data-file-yes]');
+    if (del) showConfirm(del.getAttribute('aria-expanded') === 'true' ? null : del.dataset.fileDelete);
+    if (keep) {
+      showConfirm(null);
+      $$('[data-file-delete]', section).find((b) => b.dataset.fileDelete === keep.dataset.fileKeep).focus();
+    }
+    if (yes) {
+      const id = yes.dataset.fileYes;
+      const { name } = modelFileRows().find((r) => r.id === id);
+      DATA.machine.modelFiles = DATA.machine.modelFiles.filter((f) => (f.model || f.id) !== id);
+      $('.table-wrap', section).innerHTML = modelFilesHtml();
+      $('h2', section).focus();
+      announce(`Deleted ${name}`);
+    }
+  });
 }
 
 /* ==========================================================================

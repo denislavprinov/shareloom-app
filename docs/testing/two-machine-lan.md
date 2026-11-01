@@ -28,10 +28,9 @@ result; file a bug for any mismatch and fix it in the owning task's code before 
    (Discover's "On this network", or the loom ID); on A, approve B.
    - Expected: B is a member on both machines, and the loom shows in both machines' My looms.
 2. **Both download.**
-   - Expected: each machine's disk table (This machine → Model files on disk) shows "x of y GB"
-     while it downloads, then the full size; the file is
-     `<app data dir>/models/qwen3-8b-q4km.gguf` (`.gguf.part` while downloading). Then the loom
-     shows `idle` on both until a head is elected.
+   - Expected: each machine's Downloaded models list (This machine) shows "x of y GB" while it
+     downloads, then the full size; the file is `<app data dir>/models/qwen3-8b-q4km.gguf`
+     (`.gguf.part` while downloading). Then the loom shows `idle` on both until a head is elected.
 3. **A head is elected.**
    - Expected: the machine with more given memory (B) claims `head/{loomId}` in RTDB (the other
      waits 3 s first) and runs `shareloom-llama-server`; the other runs `shareloom-rpc-server`.
@@ -79,8 +78,12 @@ result; file a bug for any mismatch and fix it in the owning task's code before 
       engine's ports. Nothing on `*`, `0.0.0.0` or a LAN address. (iroh's UDP socket is not a TCP
       listener.)
 13. **Leave on B.** On B, open the loom, press Leave loom and confirm.
-    - Expected: `<app data dir>/models/qwen3-8b-q4km.gguf` is deleted, and B's disk table shows
-      0 GB.
+    - Expected: `<app data dir>/models/qwen3-8b-q4km.gguf` stays. In This machine → Downloaded
+      models its row says `No loom`, and Delete is enabled.
+14. **Reuse, then delete, on B.** Join the loom again; on A, approve.
+    - Expected: B reaches `serving` without a download. While it serves, Delete is disabled with
+      `In use by <loom>`. Leave again, press Delete, then Delete model: the file is gone, the row
+      goes, and free disk grows by about 5 GB.
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).

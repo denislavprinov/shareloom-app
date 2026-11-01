@@ -178,6 +178,16 @@ describe('disk', () => {
     expect(row(split({ ...apple36, freeDiskGB: 35 }), 'disk')).toMatchObject({ status: 'fail', gap: '5 GB short' })
     expect(row(internet({ ...apple36, freeDiskGB: 35 }), 'disk').status).toBe('pass')             // copies keep sizeGB
   })
+  const gpt = { memoryGB: 13.6, sizeGB: 12.1 }
+  it('a model already here needs no room for itself', () => {
+    expect(row(internet({ ...apple36, freeDiskGB: 0.1 }, { model: gpt, modelOnDiskGB: 12.1 }), 'disk')).toMatchObject({
+      value: '0.1 GB free', detail: '12.1 GB already here', minimum: '12.1 GB', status: 'pass', gap: null,
+    })
+  })
+  it('a split with the model here still needs room for the cache', () => {
+    expect(row(split({ ...apple36, freeDiskGB: 12.1 }, { model: gpt, modelOnDiskGB: 12.1 }), 'disk').status).toBe('pass')
+    expect(row(split({ ...apple36, freeDiskGB: 11 }, { model: gpt, modelOnDiskGB: 12.1 }), 'disk')).toMatchObject({ status: 'fail', gap: '1.1 GB short' })
+  })
 })
 
 describe('speed', () => {

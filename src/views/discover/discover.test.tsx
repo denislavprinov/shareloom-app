@@ -12,6 +12,7 @@ import { Discover } from './Discover'
 vi.mock('../../data/looms', () => ({ subscribePublicLooms: vi.fn(), getLoom: vi.fn() }))
 
 const NETWORK_ID = apple36.networkId as string
+const HERE = { modelId: 'qwen3-8b-q4km', bytes: 5_027_783_488, complete: true }   // 4.68 in GiB
 
 const belowRam: Loom = {
   ...internetPublic, id: 'LM-R4MX-64GB', name: 'Big Context Club', description: 'Long documents, read whole.',
@@ -219,6 +220,12 @@ describe('Discover', () => {
     renderView(<Discover />, { machine: { speed: null, snapshot: { ...apple36, speed: null } } })
     expect(within(card('Translators’ Guild')).getByText('Speed not tested')).toBeInTheDocument()
     expect(within(card('Translators’ Guild')).getByRole('button', { name: 'Join Translators’ Guild' })).toBeInTheDocument()
+  })
+
+  it('a model already here doesn’t need its download again', () => {
+    publish([internetPublic])
+    renderView(<Discover />, { machine: { snapshot: { ...apple36, freeDiskGB: 0.1 } }, looms: { diskUsage: [HERE] } })
+    expect(within(card('Translators’ Guild')).getByText('You qualify')).toBeInTheDocument()
   })
 
   it('shows "Checking this machine" until the machine is probed', () => {

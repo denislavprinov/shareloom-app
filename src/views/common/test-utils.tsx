@@ -51,6 +51,7 @@ export function renderView(
     pendingTotal: Object.values(requestsByLoom).reduce((n, list) => n + list.length, 0),
     runtimeStatus: null, progress: {}, diskUsage: [],
     roleIn: (loomId) => mine.find((m) => m.loom.id === loomId)?.role ?? null,
+    refreshDisk: vi.fn(), deleteModel: vi.fn(async () => {}),
     ...o.looms,
   }
   const wrapper = ({ children }: { children: ReactNode }) => (

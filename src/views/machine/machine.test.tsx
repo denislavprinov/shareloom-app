@@ -26,7 +26,6 @@ vi.mock('../../data/machines', () => ({ getMachine: vi.fn(), saveMachine: vi.fn(
 const UID = 'u-mira'
 const SMALL = models[0]
 const LARGE = models[1]
-const GIB = 2 ** 30
 
 const at = Timestamp.fromMillis(Date.UTC(2026, 9, 31, 9, 12))
 const stored: MachineDoc = { ...apple36, nodeId: sampleIdentity.nodeId, createdAt: at, updatedAt: at }
@@ -52,7 +51,6 @@ const hasSpec = (label: string) => screen.queryAllByRole('term').some((t) => t.f
 const statDd = (label: string) =>
   screen.getAllByRole('term').find((t) => t.firstChild?.textContent?.trim() === label)?.nextElementSibling as HTMLElement
 const card = (name: string) => screen.getByRole('heading', { level: 3, name }).closest('article') as HTMLElement
-const rowOf = (name: string) => screen.getByRole('rowheader', { name }).closest('tr') as HTMLTableRowElement
 /** Lets the mocked saveConfig settle, with the clock stopped. */
 const flush = () => act(async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve()
@@ -337,49 +335,8 @@ it('a loom whose model is not in the catalogue has every config control disabled
   expect(within(c).getByRole('switch', { name: 'Pause in this loom' })).toBeDisabled()
 })
 
-it('disk table counts a shared model once and shows download progress', () => {
-  const mine = [my(internetPublic), my(privateLoom), my(lanPublic)]
-  renderView(<MachineView />, {
-    looms: {
-      mine,
-      diskUsage: [{ modelId: SMALL.id, bytes: 5 * GIB, complete: true }],
-      progress: { [LARGE.id]: { bytes: Math.round(17.4 * GIB), total: Math.round(34.8 * GIB) } },
-    },
-  })
-  const table = screen.getByRole('table')
-  expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Loom', 'Model', 'On disk'])
-  expect([...rowOf('Translators’ Guild').cells].map((c) => c.textContent)).toEqual([
-    'Translators’ Guild', `${SMALL.name}, full copy`, '5 GB',
-  ])
-  expect(rowOf('Saturday Robotics Club').cells[2]).toHaveTextContent('5 GB')
-  expect([...rowOf('Kreuzberg Flatshare').cells].map((c) => c.textContent)).toEqual([
-    'Kreuzberg Flatshare', `${LARGE.name}, full copy`, '17.4 of 34.8 GB',
-  ])
-  const total = table.querySelector('tfoot tr') as HTMLTableRowElement
-  expect([...total.cells].map((c) => c.textContent)).toEqual(['Total', '412 GB free', '22.4 GB'])
-  cleanup()
-
-  // Nothing on disk yet; a finished download reads from disk usage.
-  renderView(<MachineView />, { looms: { mine, progress: { [LARGE.id]: { bytes: Math.round(34.8 * GIB), total: Math.round(34.8 * GIB) } } } })
-  expect(rowOf('Translators’ Guild').cells[2]).toHaveTextContent('0 GB')
-  expect(rowOf('Kreuzberg Flatshare').cells[2]).toHaveTextContent('0 GB')
-  expect(screen.getByRole('table').querySelector('tfoot tr')?.lastElementChild).toHaveTextContent('0 GB')
-})
-
-it('shows GPU engine progress while the CUDA pack downloads', () => {
-  const mine = [my(internetPublic)]
-  const diskUsage = [{ modelId: SMALL.id, bytes: 5 * GIB, complete: true }]
-  const cuda = (gb: number) => ({ 'engine:cuda': { bytes: Math.round(gb * GIB), total: Math.round(1.5 * GIB) } })
-  renderView(<MachineView />, { machine: { probe: probeOf(nvidia), snapshot: nvidia }, looms: { mine, diskUsage, progress: cuda(0.6) } })
-  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['Translators’ Guild', 'GPU engine'])
-  expect([...rowOf('GPU engine').cells].map((c) => c.textContent)).toEqual(['GPU engine', '0.6 of 1.5 GB'])
-  // The engine isn't a model file: the total leaves it out.
-  const total = screen.getByRole('table').querySelector('tfoot tr') as HTMLTableRowElement
-  expect(total.lastElementChild).toHaveTextContent(/^5 GB$/)
-  cleanup()
-
-  // Downloaded: the row goes.
-  renderView(<MachineView />, { machine: { probe: probeOf(nvidia), snapshot: nvidia }, looms: { mine, diskUsage, progress: cuda(1.5) } })
-  expect(screen.getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['Translators’ Guild'])
-  expect(screen.queryByText('GPU engine')).not.toBeInTheDocument()
+it('shows Downloaded models with the probe’s free disk', () => {
+  renderView(<MachineView />)
+  expect(screen.getByRole('heading', { level: 2, name: 'Downloaded models' })).toBeInTheDocument()
+  expect(screen.getByRole('table').querySelector('tfoot tr')).toHaveTextContent('412 GB free')
 })

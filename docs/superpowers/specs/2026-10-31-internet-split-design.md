@@ -101,9 +101,9 @@ and networks and see which works better.
   **[call: copies keeps today's label]**.
 - Split join checks: CPU, GPU, RAM, OS, download, upload, latency, Disk. No **Holds whole model**,
   no **Same network**.
-- **Disk** for a split loom: free disk ≥ `sizeGB + min(sizeGB, usableModelMemoryGB)` (the whole
-  file plus the largest cache share this machine can be given) **[call]**. Copies and lan keep
-  `sizeGB`.
+- **Disk** for a split loom: free disk plus what's already here of the model ≥
+  `sizeGB + min(sizeGB, usableModelMemoryGB)` (the whole file plus the largest cache share this
+  machine can be given) **[call]**. Copies and lan keep `sizeGB`.
 - Discover's list query is unchanged: public open internet looms of both layouts.
 
 ### Loom detail

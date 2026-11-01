@@ -16,7 +16,6 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 use super::catalogue::CatalogueModel;
-use super::rpc_cache;
 
 const GIB: u64 = 1 << 30;
 /// At most one progress event per this interval, besides the first and the final one.
@@ -94,10 +93,9 @@ impl ModelStore {
         self.meta_dir.join(format!("{model_id}.json"))
     }
 
-    /// Removes the model's `.gguf`, `.gguf.part` and resume metadata, and the RPC tensor cache files
-    /// the engine wrote itself (`<app_data_dir>/rpc-cache`, shared by every model, but only a cache:
-    /// `rpc_cache::remove_engine_files`). The pre-seeded files of the split looms this machine works
-    /// for stay; `rpc_cache::prune` owns them. Returns the bytes freed; missing files are not errors.
+    /// Removes the model's `.gguf`, `.gguf.part` and resume metadata, nothing else: the RPC tensor
+    /// cache is shared by every model, so `Supervisor::delete_model` decides when it goes. Returns the
+    /// bytes freed; missing files are not errors.
     pub fn delete(&self, model_id: &str) -> io::Result<u64> {
         if !is_model_id(model_id) {
             return Err(io::Error::new(
@@ -109,9 +107,6 @@ impl ModelStore {
         let mut freed = 0;
         for path in [part_path(&gguf), gguf, self.meta_path(model_id)] {
             freed += remove_path(&path)?;
-        }
-        if let Some(data_dir) = self.dir.parent() {
-            freed += rpc_cache::remove_engine_files(&data_dir.join("rpc-cache"))?;
         }
         Ok(freed)
     }
@@ -374,7 +369,7 @@ fn remove_path(path: &Path) -> io::Result<u64> {
 }
 
 /// The catalogue's ID rule (`/^[a-z0-9][a-z0-9.-]{1,63}$/`), so an ID can't name a path elsewhere.
-fn is_model_id(id: &str) -> bool {
+pub fn is_model_id(id: &str) -> bool {
     let id_char = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
     let bytes = id.as_bytes();
     (2..=64).contains(&bytes.len())

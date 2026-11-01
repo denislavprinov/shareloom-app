@@ -59,6 +59,7 @@ const machineState = (over: Partial<MachineState>): MachineState => ({
 const loomsState = (over: Partial<LoomsState>): LoomsState => ({
   ready: true, configsReady: true, mine: [], pending: [], requestsByLoom: {}, pendingTotal: 0,
   runtimeStatus: null, progress: {}, diskUsage: [], roleIn: () => null,
+  refreshDisk: () => {}, deleteModel: async () => {},
   ...over,
 })
 
@@ -171,6 +172,14 @@ it('pushes runtime_sync once per distinct state', async () => {
   await settle()
   expect(syncs()).toHaveLength(2)
   expect(syncs()[1][0].peers[0]).toMatchObject({ nodeAddr: 'addr-sofia', givenMemoryGB: 24, online: true })
+})
+
+it('a loom leaving my looms deletes no model', async () => {
+  const { rerender } = render(tree({ mine: [my(internetPublic)] }))
+  rerender(tree({ mine: [] }))
+  await settle()
+  await act(async () => { vi.advanceTimersByTime(10_000) })
+  expect(argsOf('model_delete')).toEqual([])
 })
 
 it('stops the runtime on sign-out, and the next sign-in pushes its whole state again', async () => {

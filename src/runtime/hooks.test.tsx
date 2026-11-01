@@ -11,16 +11,11 @@ import type { LoomFeeds } from '../views/common/background'
 import { internetPublic, lanPublic, members, models, nvidia, splitPublic } from '../views/common/fixtures'
 import { LoomsContext, type LoomsState, type MyLoom } from '../views/common/LoomsContext'
 import { renderView } from '../views/common/test-utils'
-import { useHeadElection, useModelCleanup, usePresenceSync, useUsageWriter } from './hooks'
-import { confirmLeft } from './modelCleanup'
+import { useHeadElection, usePresenceSync, useUsageWriter } from './hooks'
 
 vi.mock('../shell/session', () => ({ useSession: vi.fn() }))
 vi.mock('../data/presence', () => ({ createPresenceWriter: vi.fn(), claimHead: vi.fn(), releaseHead: vi.fn() }))
 vi.mock('../data/usage', () => ({ usageDay: (d: Date) => d.toISOString().slice(0, 10), writeUsage: vi.fn() }))
-vi.mock('./modelCleanup', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./modelCleanup')>()),
-  confirmLeft: vi.fn(),
-}))
 
 const ME = sampleIdentity.machineId
 const [sofia, mira] = members
@@ -48,6 +43,7 @@ const feedsOf = (held: string[], over: Partial<LoomFeeds> = {}): LoomFeeds => ({
 const loomsState = (over: Partial<LoomsState>): LoomsState => ({
   ready: true, configsReady: true, mine: [], pending: [], requestsByLoom: {}, pendingTotal: 0,
   runtimeStatus: null, progress: {}, diskUsage: [], roleIn: () => null,
+  refreshDisk: () => {}, deleteModel: async () => {},
   ...over,
 })
 
@@ -55,7 +51,6 @@ function Hooks({ feeds }: { feeds: LoomFeeds }) {
   usePresenceSync(feeds)
   useHeadElection(feeds)
   useUsageWriter()
-  useModelCleanup()
   return null
 }
 
@@ -66,8 +61,6 @@ const tree = (looms: Partial<LoomsState>, feeds: LoomFeeds) => (
 
 type FakeWriter = { write: Mock<(p: PresenceInput) => void>; stop: Mock<() => Promise<void>> }
 let writers: Record<string, FakeWriter>
-let calls: { cmd: string; args: unknown }[]
-const argsOf = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args)
 const advance = (ms: number) => act(async () => {
   vi.advanceTimersByTime(ms)
 })
@@ -85,8 +78,7 @@ beforeEach(() => {
   vi.mocked(claimHead).mockResolvedValue(true)
   vi.mocked(releaseHead).mockResolvedValue(undefined)
   vi.mocked(writeUsage).mockResolvedValue(undefined)
-  vi.mocked(confirmLeft).mockResolvedValue(false)
-  calls = mockCommands().calls
+  mockCommands()
 })
 afterEach(() => {
   cleanup()
@@ -183,61 +175,6 @@ it('claims the head of a split internet loom, never of a copies one', async () =
   rerender(tree({ mine: [my(internetPublic)], runtimeStatus: { nodeAddr: null, looms: [st(internetPublic.id)] } }, feedsFor(internetPublic.id)))
   await advance(5000)
   expect(claimHead).not.toHaveBeenCalled()
-})
-
-it('deletes the model after a confirmed leave', async () => {
-  vi.mocked(confirmLeft).mockResolvedValue(true)
-  const { rerender } = renderView(tree({ mine: [my(internetPublic), my(lanPublic)] }, feedsOf([])))
-  rerender(tree({ mine: [my(lanPublic)] }, feedsOf([])))
-  await vi.waitFor(() => expect(argsOf('model_delete')).toEqual([{ modelId: 'qwen3-8b-q4km' }]))
-  expect(confirmLeft).toHaveBeenCalledWith(internetPublic.id, mira.uid)
-  await act(async () => {})
-})
-
-it('tries a refused delete again until the core has dropped the loom', async () => {
-  vi.mocked(confirmLeft).mockResolvedValue(true)
-  // The core refuses while its synced looms still use the model: the debounced runtime_sync hasn't landed.
-  let inUse = true
-  calls = mockCommands({
-    model_delete: () => (inUse ? Promise.reject({ code: 'model/in-use', message: 'In use by a loom' }) : undefined),
-  }).calls
-  const { rerender } = renderView(tree({ mine: [my(internetPublic), my(lanPublic)] }, feedsOf([])))
-  rerender(tree({ mine: [my(lanPublic)] }, feedsOf([])))
-  await vi.waitFor(() => expect(argsOf('model_delete')).toHaveLength(1))
-  await act(async () => {})
-
-  await advance(1000)
-  expect(argsOf('model_delete')).toHaveLength(2)   // a second later, still refused
-  await act(async () => {})
-
-  inUse = false
-  rerender(tree({ mine: [my(lanPublic)], runtimeStatus: { nodeAddr: null, looms: [st(lanPublic.id)] } }, feedsOf([])))
-  await vi.waitFor(() => expect(argsOf('model_delete')).toHaveLength(3))
-  expect(argsOf('model_delete')).toEqual(Array(3).fill({ modelId: 'qwen3-8b-q4km' }))
-  await advance(10_000)
-  expect(argsOf('model_delete')).toHaveLength(3)   // deleted: nothing more
-})
-
-it('waits for a status without the left loom before deleting', async () => {
-  vi.mocked(confirmLeft).mockResolvedValue(true)
-  const both: RuntimeStatus = { nodeAddr: null, looms: [st(internetPublic.id), st(lanPublic.id)] }
-  const { rerender } = renderView(tree({ mine: [my(internetPublic), my(lanPublic)], runtimeStatus: both }, feedsOf([])))
-  rerender(tree({ mine: [my(lanPublic)], runtimeStatus: both }, feedsOf([])))
-  await vi.waitFor(() => expect(confirmLeft).toHaveBeenCalledWith(internetPublic.id, mira.uid))
-  await act(async () => {})
-  expect(argsOf('model_delete')).toEqual([])
-
-  rerender(tree({ mine: [my(lanPublic)], runtimeStatus: { nodeAddr: null, looms: [st(lanPublic.id)] } }, feedsOf([])))
-  await vi.waitFor(() => expect(argsOf('model_delete')).toEqual([{ modelId: 'qwen3-8b-q4km' }]))
-  await act(async () => {})
-})
-
-it('does not delete when the leave is not confirmed', async () => {
-  const { rerender } = renderView(tree({ mine: [my(internetPublic), my(lanPublic)] }, feedsOf([])))
-  rerender(tree({ mine: [my(lanPublic)] }, feedsOf([])))
-  await vi.waitFor(() => expect(confirmLeft).toHaveBeenCalledWith(internetPublic.id, mira.uid))
-  await act(async () => {})
-  expect(argsOf('model_delete')).toEqual([])
 })
 
 it('writes no presence and claims no head for a loom held by another machine', async () => {

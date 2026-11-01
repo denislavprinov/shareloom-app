@@ -22,6 +22,7 @@ vi.mock('../../data/machines', () => ({ getMachine: vi.fn(async () => null), sav
 
 const UID = 'u-mira'
 const NEW_ID = 'LM-T4GN-8RVA'
+const HERE = { modelId: 'qwen3-8b-q4km', bytes: 5_027_783_488, complete: true }   // 4.68 in GiB
 const DEFAULT_MINIMUMS: Minimums = {
   cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ['macos', 'windows', 'linux'], downMbps: 50, upMbps: 10, latencyMs: 150,
 }
@@ -212,6 +213,21 @@ it('blocks create when this machine is below the minimums', async () => {
   await user.click(createButton())
   expect(message()).toHaveTextContent(/^This machine is below these minimums: CPU, RAM\.$/)
   expect(createLoom).not.toHaveBeenCalled()
+})
+
+it('creates on a model already here with almost no free disk', async () => {
+  const { user } = renderView(<Create />, { machine: { snapshot: { ...apple36, freeDiskGB: 0.1 } }, looms: { diskUsage: [HERE] } })
+  const option = screen.getByRole('radio', { name: /Qwen3 8B/ })
+  expect(option.closest('label')).toHaveTextContent('Qwen3 · 5 GB · On this machine')
+  await user.click(option)
+  await user.type(nameInput(), 'Night Owls')
+  await user.click(createButton())
+  expect(createLoom).toHaveBeenCalledOnce()
+})
+
+it('a partial download is not On this machine', () => {
+  renderView(<Create />, { looms: { diskUsage: [{ ...HERE, complete: false }] } })
+  expect(screen.getByRole('radio', { name: /Qwen3 8B/ }).closest('label')).not.toHaveTextContent('On this machine')
 })
 
 it('relay down: no false "below" message', async () => {

@@ -323,6 +323,12 @@ tbody th { font-weight: 500; }
 .config__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 36px; }
 .disk td.size { text-align: right; white-space: nowrap; }
 .disk tfoot td { padding-top: 12px; border-top: 1px solid var(--line); font-weight: 600; }
+.disk th small { display: block; font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+.disk td.disk__action { text-align: right; white-space: nowrap; }
+.disk__action .hint { margin-right: 10px; }
+.disk__confirm > td { border-top: 0; padding-top: 0; }
+.section-head h2:focus { outline: none; }
+.disk td a { color: inherit; }
 
 /* Layouts that follow the width of the main area, not the window. */
 @container (max-width: 900px) {

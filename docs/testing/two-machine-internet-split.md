@@ -19,8 +19,8 @@ owning task's code before the release.
 - **The model:** `qwen3-8b-q4km` (a 5 GB file, 7.3 GB of memory, 36 layers). Each machine has the
   memory and disk for a whole copy, so the same A and B also run `two-machine-internet.md`; the
   split still uses both of them (fewest machines, at least two).
-- **Disk:** a split loom's Disk check asks for `sizeGB + min(sizeGB, usableModelMemoryGB)` free:
-  the whole file plus the worker's tensor cache.
+- **Disk:** a split loom's Disk check asks for `sizeGB + min(sizeGB, usableModelMemoryGB)` free,
+  less what's already here of the model: the whole file plus the worker's tensor cache.
 - **Memory to give** (This machine): A gives more than B (for example A 10 GB, B 8 GB), so A is the
   first head and B the worker.
 
@@ -30,8 +30,8 @@ owning task's code before the release.
    **Split**. On B, join it (Discover, or the loom ID); on A, approve B. Both machines download the
    whole file.
    - Expected: Create shows Copies / Split under Internet only, and the loom header and the
-     Discover card read "Internet · Split". B is a member on both machines. Each machine's disk
-     table shows "x of y GB" while it downloads, then the full size.
+     Discover card read "Internet · Split". B is a member on both machines. Each machine's
+     Downloaded models list shows "x of y GB" while it downloads, then the full size.
 2. **Head and split.** Wait until both machines serve, then open the loom's Overview.
    - Expected: the machine giving more memory (A) holds `head/{loomId}` in RTDB and runs
      `shareloom-llama-server`; B runs `shareloom-rpc-server`. The Overview shows the layer bar over
