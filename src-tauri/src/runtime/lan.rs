@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
+use std::ffi::OsStr;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -31,7 +32,7 @@ use super::catalogue::CatalogueModel;
 use super::engine::{ENGINE_BUILD, Engine, EngineDevice, parse_devices};
 use super::gate::Gate;
 use super::internet::{Busy, LoadMeter};
-use super::rpc_cache::{LayerSet, device_layers, range_of};
+use super::rpc_cache::{LayerSet, OutputTensor, device_layers, range_of};
 use super::sidecar::{
     self, LlamaServerArgs, Ngl, ProcEvent, RpcServerArgs, Supervised, free_loopback_port,
 };
@@ -110,7 +111,9 @@ pub struct SplitPlan {
 /// Splits `total_layers` in proportion to the given memory: the head first, then the workers by
 /// machine id, each with at least one layer and contiguous from layer 0. A GPU head offloads every
 /// layer (`-dev <gpu>,<rpc…>`, every count in `-ts`); a CPU-only head keeps its own layers, the first
-/// ones, on the CPU and offloads the workers' (`-dev <rpc…>`, the workers' counts in `-ts`).
+/// ones, on the CPU and offloads the workers' (`-dev <rpc…>`, the workers' counts in `-ts`). With
+/// any worker, llama.cpp's `n_layer + 1` positions end in the output layer, so the last device gets
+/// one more `-ts` share for it and each device holds exactly its planned layers.
 pub fn plan_split(
     total_layers: u32,
     head: &SplitMember,
@@ -132,16 +135,66 @@ pub fn plan_split(
             (member.machine_id.clone(), range)
         })
         .collect();
-    let (ngl, tensor_split) = if head_has_gpu {
+    let (ngl, mut tensor_split) = if head_has_gpu {
         (Ngl::All, counts)
     } else {
-        (Ngl::Layers(total_layers - counts[0]), counts[1..].to_vec())
+        // `-ngl` counts back from the output position, which a split's offloaded part ends with.
+        let output_position = u32::from(!workers.is_empty());
+        (
+            Ngl::Layers(total_layers - counts[0] + output_position),
+            counts[1..].to_vec(),
+        )
     };
+    // llama.cpp splits `n_layer + 1` positions, the last the output layer. Giving that position to the
+    // last device makes `-ts` sum to the positions, so each device holds exactly its planned layers.
+    if !workers.is_empty()
+        && let Some(last) = tensor_split.last_mut()
+    {
+        *last += 1;
+    }
     SplitPlan {
         ngl,
         tensor_split,
         ranges,
     }
+}
+
+/// The flags that keep the output tensor on the head: its `-dev` name (also its default buffer type's
+/// on Metal, Vulkan and CUDA) or `CPU`. Only a head with workers: alone there is nothing to gain, and
+/// the flag turns pipeline parallelism off. Passed as argv with no shell, so `^` and `\` need no
+/// quoting.
+pub fn output_on_head_args(
+    output: Option<OutputTensor>,
+    gpu: Option<&str>,
+    has_workers: bool,
+) -> Vec<String> {
+    match output {
+        Some(output) if has_workers => vec![
+            "-ot".to_owned(),
+            format!(
+                "^{}$={}",
+                output.name.replace('.', r"\."),
+                gpu.unwrap_or("CPU")
+            ),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the dev override `SHARELOOM_SPLIT_OUTPUT_ON_WORKER` (runtime, any non-empty value) is set:
+/// the head then leaves the output on its last worker, for the two-machine script's before-and-after
+/// run.
+pub fn output_on_worker_override(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty())
+}
+
+/// What the log says when `output_on_head_args` took effect: whole decimal MB, rounded down.
+fn head_keeps_line(loom_id: &str, output: OutputTensor) -> String {
+    format!(
+        "lan loom {loom_id}: the head keeps {} ({} MB)",
+        output.name,
+        output.nbytes / 1_000_000
+    )
 }
 
 /// Largest remainder of `total × given / Σgiven` (equal shares when nothing is given; ties go to the
@@ -505,6 +558,11 @@ pub trait LanEnv: Send + Sync {
         model: &CatalogueModel,
         set: LayerSet,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// The tensor a split's head keeps; `None` leaves it on the last worker.
+    fn output_tensor(
+        &self,
+        model: &CatalogueModel,
+    ) -> impl Future<Output = Option<OutputTensor>> + Send;
     /// Holds a client connection to `head`, replacing any previous hold: a split internet loom's
     /// worker or standby, so iroh hole-punches from this side too and applies the path to the head's
     /// RPC connection.
@@ -637,7 +695,9 @@ struct WorkerProc {
     head: EndpointId,
     /// From the head's `Hello`.
     layers: Option<[u32; 2]>,
-    /// A split internet loom's worker also holds the output layer (from the head's `Hello`).
+    /// A split internet loom's worker also holds the output layer (from the head's `Hello`): only a
+    /// head leaving it on its last worker says so (an older app, the dev override, or a model whose
+    /// table can't be read).
     output: bool,
     /// The head told this split internet loom's member that it stands by.
     standby: bool,
@@ -942,8 +1002,9 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                         (Proc::Ready, Some(layers)) => {
                             (LoomState::Serving, Some(layers), false, None)
                         }
-                        // A worker given too little for a repeating layer holds just the output
-                        // layer.
+                        // A worker an older head gave too little for a repeating layer holds just
+                        // the output layer. Only a head leaving it on its last worker sets it: an
+                        // older app, the dev override, or a model whose table can't be read.
                         (Proc::Ready, None) if worker.output => {
                             (LoomState::Serving, None, false, None)
                         }
@@ -1111,6 +1172,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             standby,
             split_internet,
             model: model.clone(),
+            output: None,
         };
         // Replacing the handle aborts the reload armed before.
         let task = tokio::spawn(head_loop(
@@ -1189,6 +1251,8 @@ struct Reload {
     /// workers get llama.cpp's exact layers and are refilled from `standby`.
     split_internet: bool,
     model: CatalogueModel,
+    /// The tensor the head keeps, read at the top of `head_loop`; `None` leaves it on the last worker.
+    output: Option<OutputTensor>,
 }
 
 impl Reload {
@@ -1198,7 +1262,11 @@ impl Reload {
         (0..n)
             .map(|i| {
                 let device = i + usize::from(head_has_gpu);
-                device_layers(self.model.layers, plan.ngl, &plan.tensor_split, device)
+                let mut set =
+                    device_layers(self.model.layers, plan.ngl, &plan.tensor_split, device);
+                // The `-ot` of the head overrides the placement `-ts` gives the output.
+                set.output &= self.output.is_none();
+                set
             })
             .collect()
     }
@@ -1243,7 +1311,14 @@ impl Reload {
                 given_gb: w.given_gb,
             })
             .collect();
-        plan_split(self.model.layers, &self.head, head_has_gpu, &members)
+        // The head's share leaves room for the output tensor. Only the share: the set's total, so
+        // `short` and the fingerprint, doesn't change when the tensor moves inside it.
+        let head = SplitMember {
+            given_gb: self.head.given_gb
+                - self.output.map_or(0.0, |output| output.nbytes as f64 / 1e9),
+            ..self.head.clone()
+        };
+        plan_split(self.model.layers, &head, head_has_gpu, &members)
     }
 
     fn short(&self, workers: &[LanWorker]) -> Option<u32> {
@@ -1272,6 +1347,8 @@ async fn head_loop<E: LanEnv + 'static>(
     job: Reload,
     meter: Arc<LoadMeter>,
 ) {
+    let mut job = job;
+    job.output = env.output_tensor(&job.model).await;
     let mut debounce = true;
     let mut retry = RETRY_FIRST;
     let mut crash_resplits = 0;
@@ -1431,6 +1508,15 @@ async fn reload<E: LanEnv + 'static>(
             return Reloaded::NoPort;
         }
     };
+    let mut extra = Vec::new();
+    extra.extend(output_on_head_args(
+        job.output,
+        gpu.as_deref(),
+        !tunnels.ports.is_empty(),
+    ));
+    if let Some(output) = job.output.filter(|_| !extra.is_empty()) {
+        log::info!("{}", head_keeps_line(&job.loom_id, output));
+    }
     let args = LlamaServerArgs {
         model: env.model_path(&job.model),
         port,
@@ -1439,7 +1525,7 @@ async fn reload<E: LanEnv + 'static>(
         rpc: tunnels.ports.clone(),
         devices: gpu.into_iter().chain(names).collect(),
         tensor_split: plan.tensor_split,
-        extra: Vec::new(),
+        extra,
     };
     let (events, rx) = mpsc::channel(16);
     // Before the first `set`, so no request start or end is missed.
@@ -2028,6 +2114,8 @@ mod tests {
     struct FakeEnv {
         calls: SharedCalls,
         gpu: Option<String>,
+        output: Option<OutputTensor>,
+        no_rpc_devices: bool,
         next_port: AtomicU16,
         logs: tempfile::TempDir,
     }
@@ -2039,6 +2127,12 @@ mod tests {
             let env = FakeEnv {
                 calls: calls.clone(),
                 gpu: gpu.map(str::to_owned),
+                // Size 0, so a test that doesn't care keeps its shares.
+                output: Some(OutputTensor {
+                    name: "output.weight",
+                    nbytes: 0,
+                }),
+                no_rpc_devices: false,
                 next_port: AtomicU16::new(41_000),
                 logs: tempfile::tempdir().unwrap(),
             };
@@ -2101,6 +2195,7 @@ mod tests {
         }
 
         async fn rpc_device_names(&self, ports: &[u16]) -> anyhow::Result<Vec<String>> {
+            anyhow::ensure!(!self.no_rpc_devices, "no RPC devices");
             Ok((0..ports.len()).map(|i| format!("RPC{i}")).collect())
         }
 
@@ -2130,6 +2225,10 @@ mod tests {
 
         fn model_path(&self, model: &CatalogueModel) -> PathBuf {
             self.logs.path().join(format!("{}.gguf", model.id))
+        }
+
+        async fn output_tensor(&self, _model: &CatalogueModel) -> Option<OutputTensor> {
+            self.output
         }
 
         async fn preseed(&self, model: &CatalogueModel, set: LayerSet) -> anyhow::Result<()> {
@@ -2253,7 +2352,7 @@ mod tests {
             plan.ranges,
             vec![(ME.to_owned(), [0, 17]), ("machine-b".to_owned(), [18, 35])]
         );
-        assert_eq!(plan.tensor_split, vec![18, 18]);
+        assert_eq!(plan.tensor_split, vec![18, 19]);
         assert_eq!(plan.ngl, Ngl::All);
     }
 
@@ -2266,8 +2365,8 @@ mod tests {
     #[test]
     fn split_cpu_only_head_keeps_first_layers_on_cpu() {
         let plan = plan_split(36, &member(ME, 8.0), false, &[member("machine-b", 8.0)]);
-        assert_eq!(plan.ngl, Ngl::Layers(18));
-        assert_eq!(plan.tensor_split, vec![18]);
+        assert_eq!(plan.ngl, Ngl::Layers(19));
+        assert_eq!(plan.tensor_split, vec![19]);
         assert_eq!(ranges(&plan), vec![[0, 17], [18, 35]]);
     }
 
@@ -2275,7 +2374,7 @@ mod tests {
     fn split_every_member_gets_at_least_one_layer() {
         let plan = plan_split(24, &member(ME, 100.0), true, &[member("machine-b", 0.5)]);
         assert_eq!(ranges(&plan), vec![[0, 22], [23, 23]]);
-        assert_eq!(plan.tensor_split, vec![23, 1]);
+        assert_eq!(plan.tensor_split, vec![23, 2]);
     }
 
     #[test]
@@ -2313,16 +2412,128 @@ mod tests {
                     assert_eq!(next, total, "{case}");
 
                     let counts: Vec<u32> = ranges(&plan).iter().map(|[s, e]| e - s + 1).collect();
+                    let mut split = if gpu {
+                        counts.clone()
+                    } else {
+                        counts[1..].to_vec()
+                    };
+                    *split.last_mut().unwrap() += 1;
+                    assert_eq!(plan.tensor_split, split, "{case}");
                     if gpu {
                         assert_eq!(plan.ngl, Ngl::All, "{case}");
-                        assert_eq!(plan.tensor_split, counts, "{case}");
                     } else {
-                        assert_eq!(plan.ngl, Ngl::Layers(total - counts[0]), "{case}");
-                        assert_eq!(plan.tensor_split, counts[1..], "{case}");
+                        assert_eq!(plan.ngl, Ngl::Layers(total - counts[0] + 1), "{case}");
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn split_places_exactly_the_planned_layers() {
+        // Same totals and worker sets as split_ranges_cover_all_layers_exactly_once.
+        let worker_sets: [&[f64]; 4] = [
+            &[16.0],
+            &[8.0, 24.0],
+            &[0.5, 12.0, 3.3],
+            &[64.0, 1.0, 7.5, 16.0],
+        ];
+        for total in [24, 36, 40, 64] {
+            for givens in worker_sets {
+                for gpu in [true, false] {
+                    let workers: Vec<SplitMember> = givens
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(i, &g)| member(&format!("machine-{i}"), g))
+                        .collect();
+                    let plan = plan_split(total, &member("machine-head", 10.0), gpu, &workers);
+                    let case = format!("L={total} givens={givens:?} gpu={gpu}");
+                    for (i, (_, [first, last])) in plan.ranges.iter().enumerate() {
+                        if i == 0 && !gpu {
+                            continue; // a CPU-only head isn't a -dev device
+                        }
+                        let device = if gpu { i } else { i - 1 };
+                        let set = device_layers(total, plan.ngl, &plan.tensor_split, device);
+                        assert_eq!(set.layers, (*first..=*last).collect::<Vec<_>>(), "{case}");
+                        assert_eq!(set.output, i == plan.ranges.len() - 1, "{case}");
+                    }
+                    if !gpu {
+                        // The first layer on a device is the first one the head doesn't keep.
+                        let first_offloaded =
+                            device_layers(total, plan.ngl, &plan.tensor_split, 0).layers[0];
+                        assert_eq!(first_offloaded, plan.ranges[0].1[1] + 1, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_on_head_args_name_the_head_device() {
+        let weight = Some(OutputTensor {
+            name: "output.weight",
+            nbytes: 1,
+        });
+        let tied = Some(OutputTensor {
+            name: "token_embd.weight",
+            nbytes: 1,
+        });
+        for gpu in ["MTL0", "Vulkan0", "CUDA0"] {
+            assert_eq!(
+                output_on_head_args(weight, Some(gpu), true),
+                ["-ot".to_owned(), format!(r"^output\.weight$={gpu}")]
+            );
+        }
+        assert_eq!(
+            output_on_head_args(weight, None, true),
+            ["-ot", r"^output\.weight$=CPU"]
+        );
+        assert_eq!(
+            output_on_head_args(tied, Some("MTL0"), true),
+            ["-ot", r"^token_embd\.weight$=MTL0"]
+        );
+        assert!(
+            output_on_head_args(weight, Some("MTL0"), false).is_empty(),
+            "alone"
+        );
+        assert!(output_on_head_args(None, Some("MTL0"), true).is_empty());
+    }
+
+    #[test]
+    fn output_on_worker_override_is_any_non_empty_value() {
+        for (value, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("1"), true),
+            (Some("0"), true),
+        ] {
+            assert_eq!(
+                output_on_worker_override(value.map(OsStr::new)),
+                expected,
+                "{value:?}"
+            );
+        }
+    }
+
+    /// Step 14 of `docs/testing/two-machine-internet-split.md` quotes this line: `510 MB`, not `511`.
+    #[test]
+    fn head_keeps_line_names_what_the_owner_step_reads() {
+        let output = OutputTensor {
+            name: "output.weight",
+            nbytes: 510_500_000,
+        };
+        assert_eq!(
+            head_keeps_line("LM-7K2Q-9XWD", output),
+            "lan loom LM-7K2Q-9XWD: the head keeps output.weight (510 MB)"
+        );
+    }
+
+    #[test]
+    fn a_head_given_less_than_the_output_still_holds_a_layer() {
+        let plan = plan_split(36, &member(ME, -0.5), true, &[member("machine-b", 8.0)]);
+        assert_eq!(ranges(&plan), vec![[0, 0], [1, 35]]);
+        assert_eq!(plan.tensor_split, vec![1, 36]);
     }
 
     #[test]
@@ -2600,7 +2811,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         settle().await;
         assert_eq!(calls(&log).heads.len(), 2);
-        assert_eq!(calls(&log).heads[1].tensor_split, vec![14, 22]);
+        assert_eq!(calls(&log).heads[1].tensor_split, vec![14, 23]);
         runner.stop().await;
     }
 
@@ -2651,7 +2862,7 @@ mod tests {
             let head = &calls.heads[0];
             assert_eq!(head.rpc, [calls.tunnels[2].2]);
             assert_eq!(head.devices, ["MTL0", "RPC0"]);
-            assert_eq!(head.tensor_split, [18, 18]);
+            assert_eq!(head.tensor_split, [18, 19]);
             assert_eq!(head.ngl, Ngl::All);
             head.port
         };
@@ -3013,7 +3224,7 @@ mod tests {
             assert_eq!(
                 opened(&calls),
                 [
-                    (node("machine-b"), Some([19, 35]), true, false),
+                    (node("machine-b"), Some([18, 35]), false, false),
                     (node("machine-c"), None, false, true),
                 ]
             );
@@ -3023,12 +3234,135 @@ mod tests {
                 "the standby notice closes at once"
             );
             assert_eq!(calls.heads.len(), 1);
-            assert_eq!(calls.heads[0].tensor_split, [18, 18]);
+            assert_eq!(calls.heads[0].tensor_split, [18, 19]);
             assert_eq!(calls.heads[0].rpc, [calls.tunnels[0].2]);
         }
         assert!(
-            eventually(|| runner.status() == (LoomState::Serving, Some([0, 18]), true, None)).await
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 17]), true, None)).await
         );
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_keeps_the_output_and_no_worker_seeds_it() {
+        let (mut runner, log, _) = split_head_b_c().await;
+        {
+            let calls = calls(&log);
+            let (to_b, _) = last_tunnel(&calls, "machine-b");
+            assert_eq!(to_b, (node("machine-b"), Some([18, 35]), false, false));
+            let head = &calls.heads[0];
+            assert_eq!(head.extra, ["-ot", "^output\\.weight$=MTL0"]);
+            assert_eq!(head.extra[1].split_once('=').unwrap().1, head.devices[0]);
+        }
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lan_head_keeps_the_output_too() {
+        for (gpu, device) in [(Some("MTL0"), "MTL0"), (None, "CPU")] {
+            let (env, log) = FakeEnv::new(gpu, &[]);
+            let mut runner = LanRunner::new(LOOM.into(), env);
+            let loom = lan_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+            runner
+                .apply(&loom, &model(36, 20.0), &Gate::Run, true)
+                .await;
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+            settle().await;
+            assert_eq!(
+                calls(&log).heads[0].extra,
+                ["-ot".to_owned(), format!("^output\\.weight$={device}")]
+            );
+            runner.stop().await;
+        }
+    }
+
+    /// Review Focus 2: nothing is gained alone, and on Windows and Linux the flag would turn pipeline
+    /// parallelism off for nothing.
+    #[tokio::test(start_paused = true)]
+    async fn head_alone_has_no_output_flag() {
+        type Loom = fn(Option<&str>, Vec<Peer>) -> RuntimeLoom;
+        for loom in [lan_loom as Loom, split_loom] {
+            let b = vec![peer("machine-b", Some(16.0), true)];
+            let cases: [(&str, Vec<Peer>, &[&str], bool); 3] = [
+                ("no workers", Vec::new(), &[], false),
+                ("every worker refused", b.clone(), &["machine-b"], false),
+                ("no RPC devices", b, &[], true),
+            ];
+            for (case, peers, refuse, no_rpc_devices) in cases {
+                let (mut env, log) = FakeEnv::new(Some("MTL0"), refuse);
+                env.no_rpc_devices = no_rpc_devices;
+                let mut runner = LanRunner::new(LOOM.into(), env);
+                // A model the head covers alone: a short head stops before `spawn_head`.
+                runner
+                    .apply(&loom(Some(ME), peers), &model(36, 10.0), &Gate::Run, true)
+                    .await;
+                tokio::time::sleep(Duration::from_millis(5_100)).await;
+                settle().await;
+                {
+                    let calls = calls(&log);
+                    assert_eq!(calls.heads.len(), 1, "{case}");
+                    assert_eq!(calls.heads[0].extra, Vec::<String>::new(), "{case}");
+                    assert_eq!(calls.heads[0].tensor_split, [36], "{case}");
+                }
+                runner.stop().await;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn head_without_an_output_tensor_leaves_it_on_the_last_worker() {
+        let (mut env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        env.output = None;
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = split_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+        runner
+            .apply(&loom, &model(36, 20.0), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[0].extra, Vec::<String>::new());
+            let (to_b, _) = last_tunnel(&calls, "machine-b");
+            assert_eq!(to_b, (node("machine-b"), Some([18, 35]), true, false));
+        }
+        runner.stop().await;
+    }
+
+    /// A split internet head and `machine-b`, each giving 16 GB (the `g` of the tests below), with an
+    /// output tensor of `0.2 * g` GB. Returns after the 5 s debounce.
+    async fn split_head_with_a_large_output(model_gb: f64) -> (LanRunner<FakeEnv>, SharedCalls) {
+        let (mut env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        env.output = Some(OutputTensor {
+            name: "output.weight",
+            nbytes: 3_200_000_000,
+        });
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = split_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+        runner
+            .apply(&loom, &model(36, model_gb), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        (runner, log)
+    }
+
+    /// Review Focus 4.
+    #[tokio::test(start_paused = true)]
+    async fn head_share_leaves_room_for_the_output() {
+        let (mut runner, log) = split_head_with_a_large_output(20.0).await;
+        assert_eq!(calls(&log).heads[0].tensor_split, [16, 21]);
+        assert!(
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 15]), true, None)).await
+        );
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn head_with_a_large_output_isnt_short() {
+        let (mut runner, log) = split_head_with_a_large_output(32.0).await;
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
         runner.stop().await;
     }
 
@@ -3070,7 +3404,7 @@ mod tests {
             let calls = calls(&log);
             assert_eq!(calls.heads[1].rpc.len(), 1);
             let (to_c, port) = last_tunnel(&calls, "machine-c");
-            assert_eq!(to_c, (node("machine-c"), Some([22, 35]), true, false));
+            assert_eq!(to_c, (node("machine-c"), Some([21, 35]), false, false));
             assert_eq!(calls.heads[1].rpc, [port]);
         }
         runner.stop().await;
@@ -3145,15 +3479,15 @@ mod tests {
         {
             let calls = calls(&log);
             let (to_a, a_port) = last_tunnel(&calls, "machine-a");
-            assert_eq!(to_a, (node("machine-a"), Some([20, 26]), false, false));
+            assert_eq!(to_a, (node("machine-a"), Some([19, 25]), false, false));
             let (to_b, b_port) = last_tunnel(&calls, "machine-b");
-            assert_eq!(to_b, (node("machine-b"), Some([27, 35]), true, false));
+            assert_eq!(to_b, (node("machine-b"), Some([26, 35]), false, false));
             assert_eq!(calls.heads.len(), 1);
-            assert_eq!(calls.heads[0].tensor_split, [19, 7, 10]);
+            assert_eq!(calls.heads[0].tensor_split, [19, 7, 11]);
             assert_eq!(calls.heads[0].rpc, [a_port, b_port]);
         }
         assert!(
-            eventually(|| runner.status() == (LoomState::Serving, Some([0, 19]), true, None)).await
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 18]), true, None)).await
         );
         runner.stop().await;
     }
@@ -3275,7 +3609,7 @@ mod tests {
             let calls = calls(&log);
             assert_eq!(calls.heads.len(), 1);
             let ((_, layers, output, standby), port) = last_tunnel(&calls, "machine-d");
-            assert!(layers.is_some() && output && !standby, "d is assigned");
+            assert!(layers.is_some() && !output && !standby, "d is assigned");
             assert_eq!(calls.heads[0].rpc, [port]);
         }
         assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-d"])));
@@ -3333,7 +3667,7 @@ mod tests {
         {
             let calls = calls(&log);
             let ((_, layers, output, standby), port) = last_tunnel(&calls, "machine-d");
-            assert!(layers.is_some() && output && !standby, "d is assigned");
+            assert!(layers.is_some() && !output && !standby, "d is assigned");
             assert_eq!(calls.heads[1].rpc, [port]);
         }
         assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-d"])));
@@ -3661,6 +3995,35 @@ mod tests {
         runner.stop().await;
     }
 
+    /// Review Focus 3: this head keeps the output, so the worker seeds only its layers.
+    #[tokio::test]
+    async fn split_worker_seeds_no_output_when_the_head_keeps_it() {
+        let (mut runner, log) = split_worker().await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link
+            .stream_with(Hello {
+                layers: Some([3, 5]),
+                output: false,
+                ..test_hello()
+            })
+            .await;
+        let _served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        assert_eq!(
+            calls(&log).preseeded[0].1,
+            LayerSet {
+                layers: vec![3, 4, 5],
+                output: false,
+            }
+        );
+        assert_eq!(
+            runner.status(),
+            (LoomState::Serving, Some([3, 5]), false, None)
+        );
+        runner.stop().await;
+    }
+
     /// `worker_reports_waiting_for_head_after_its_head_lets_go` for a split internet loom, whose head's
     /// reload takes longer: the 5 s debounce, the 7 min tunnels and the 120 s device listing.
     #[tokio::test]
@@ -3737,7 +4100,7 @@ mod tests {
         {
             let calls = calls(&log);
             assert_eq!(calls.heads[1].rpc.len(), 1, "without C");
-            assert_eq!(calls.heads[1].tensor_split, [18, 18]);
+            assert_eq!(calls.heads[1].tensor_split, [18, 19]);
         }
         assert!(
             eventually(|| runner.status() == (LoomState::Serving, Some([0, 17]), true, None)).await
@@ -3780,7 +4143,7 @@ mod tests {
         {
             let calls = calls(&log);
             assert_eq!(calls.heads[1].rpc.len(), 2);
-            assert_eq!(calls.heads[1].tensor_split, [12, 12, 12]);
+            assert_eq!(calls.heads[1].tensor_split, [12, 12, 13]);
         }
         let probes = probes(&log, "machine-c");
         assert_eq!(probes.len(), 1);

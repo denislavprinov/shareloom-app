@@ -149,6 +149,31 @@ owning task's code before the release.
       Otherwise restart both apps without the two overrides, delete the trial server and the
       `relay-next` record, and keep the relay where it is. In both cases record the rtt: it says whether
       the gap in step 12 moved with the relay.
+14. **Output layer on the head, before and after.** A gives more memory than B, on one path (direct
+    or relay, from the `selected` lines), with nothing else loaded on either machine. Quit both apps
+    first, and start A first each time, so A holds the head. Read
+    `<app log dir>/engine/llama-server-<loomId>.log` on A (macOS:
+    `~/Library/Logs/app.shareloom.desktop/engine/`).
+    - **Before:** start A from a terminal with `SHARELOOM_SPLIT_OUTPUT_ON_WORKER=1 npm run tauri dev`,
+      then B. Once both serve, run step 11's ms/token `curl` from B three times: it asks for 200
+      generated tokens, and each generated token is one logits read. Record the median
+      `predicted_per_token_ms` (A's engine log shows the same figure as `eval time = … ms per token`)
+      and, for one answer, the bytes into A's `shareloom-llama-server` (`nettop`, as in step 3).
+    - **After:** quit both, start A without the variable, then B, and repeat.
+    - Expected after: A's `Shareloom.log` says `lan loom <id>: the head keeps output.weight (510 MB)`;
+      B's `pre-seeded N tensors` line shows one tensor fewer than before, as long as the split kept
+      its layers (A 10 GB and B 8 GB do: 0–19 on A, 20–35 on B, both times); chat works from both
+      machines.
+    - Expected gain on `qwen3-8b-q4km`: bytes in fall from about 122 MB of logits (200 × 607,744 B) to
+      about 3.3 MB of hidden state (200 × 16,384 B), plus any state reads. ms per token falls by about
+      591,360 B divided by the link's speed (56 ms at the relay's 10 MiB/s cap; arithmetic, to compare
+      with what you measure).
+    - Record the path, RTT, median ms per token and bytes in under the Runs table, with tokens/s
+      (1000 ÷ ms per token) in the rows "Split (output on worker, same path)" and "Split (output on
+      head, same path)". If the pair can hold it, repeat on `gpt-oss-20b-mxfp4`.
+    - Bytes in unchanged: the flag isn't taking effect on this model; file it with A's engine log.
+      Bytes gone but ms per token not lower: A's GPU is slower at the output multiplication than the
+      link was; file it with both machines' models.
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).
@@ -192,7 +217,7 @@ code, its own plan). If it stays relayed: go to step 12.
 
 Record each run: the date, the three machines (model, OS, memory given), the networks, the build,
 each step's result (match, or the bug filed), and one table with the copies numbers from
-`two-machine-internet.md` beside the split numbers from steps 3–5, 11 and 13:
+`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13 and 14:
 
 | Mode | Time to headers | Tokens/s | First-load time |
 |---|---|---|---|
@@ -203,10 +228,14 @@ each step's result (match, or the bug filed), and one table with the copies numb
 | Split (direct, worker hold) | | | |
 | Split (relay, current relay, step 13 before) | | | |
 | Split (relay, trial relay, step 13 after) | | | |
+| Split (output on worker, same path) | | | |
+| Split (output on head, same path) | | | |
 
 - Step 11: the path type, the RTT and ms/token.
 - Step 11: also the `upnpc` result and the outcome's name from Reading step 11.
 - Step 12: each host's median on A and on B, each sum and the gap.
 - Step 13: the place and provider, `selected relay` rtt, each side's net report ms, ms/token before
   and after, and the decision.
-- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6).
+- Step 14: the path, the RTT, median ms/token and the bytes into A's `shareloom-llama-server`, before
+  and after.
+- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6; step 14: the output-on-head plan, Task 4).

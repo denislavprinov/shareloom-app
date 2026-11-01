@@ -280,7 +280,8 @@ pub struct Hello {
     pub loom_id: String,
     pub engine: String,
     pub layers: Option<[u32; 2]>,
-    /// A split internet loom's worker also holds the output layer.
+    /// A split internet loom's worker also holds the output layer: only a head leaving it on its last
+    /// worker sets this (an older app, the dev override, or a model whose table can't be read).
     #[serde(default)]
     pub output: bool,
     /// A notice to a split internet loom's member that it stands by (outside the chosen set).
