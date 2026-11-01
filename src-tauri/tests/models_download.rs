@@ -383,13 +383,28 @@ async fn models_dir_holds_only_gguf_and_part() {
     assert_eq!(after, vec!["test-model.gguf".to_owned()]);
 }
 
+#[tokio::test]
+async fn ensure_with_the_file_on_disk_makes_no_request() {
+    let server = wiremock_server(true).await;
+    let d = dirs();
+    std::fs::write(d.gguf(), b"gguf").unwrap();
+    let m = test_model(&format!("{}/model.gguf", server.uri()), &sha_hex(&body()));
+    let path = d
+        .store(plenty)
+        .ensure(&m, CancellationToken::new(), |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(path, d.gguf());
+    assert!(requests(&server).await.is_empty());
+}
+
 #[test]
-fn delete_removes_file_part_meta_and_rpc_cache() {
+fn delete_removes_file_part_meta_and_leaves_the_rpc_cache() {
     let d = dirs();
     let rpc_cache = d.models.parent().unwrap().join("rpc-cache");
     std::fs::create_dir_all(rpc_cache.join("nested")).unwrap();
     std::fs::write(rpc_cache.join("nested").join("tensors"), [0; 7]).unwrap();
-    // An engine-written upload (unindexed, removed) and a pre-seeded file (indexed, kept).
+    // An engine-written upload and a pre-seeded file: neither is touched.
     let rpc = rpc_cache.join("rpc");
     std::fs::create_dir_all(&rpc).unwrap();
     std::fs::write(rpc.join("0123456789abcdef"), [0; 5]).unwrap();
@@ -402,17 +417,13 @@ fn delete_removes_file_part_meta_and_rpc_cache() {
     let other = d.models.join("other.gguf");
     std::fs::write(&other, [0; 5]).unwrap();
     let store = d.store(plenty);
-    assert_eq!(store.delete("test-model").unwrap(), 135);
-    assert!(!d.gguf().exists());
-    assert!(!d.part().exists());
-    assert!(!d.meta().exists());
-    assert!(!rpc_cache.join("nested").exists());
-    assert!(!rpc.join("0123456789abcdef").exists());
+    assert_eq!(store.delete("test-model").unwrap(), 123); // 100 + 20 + 3: no cache bytes
+    assert!(!d.gguf().exists() && !d.part().exists() && !d.meta().exists());
+    assert!(rpc_cache.join("nested").exists());
+    assert!(rpc.join("0123456789abcdef").exists());
     assert!(rpc.join("fedcba9876543210").exists());
-    assert!(rpc.join("seeded.json").exists());
     assert!(other.exists());
-    // Missing files are not errors.
-    assert_eq!(store.delete("test-model").unwrap(), 0);
+    assert_eq!(store.delete("test-model").unwrap(), 0); // missing files are not errors
 }
 
 #[tokio::test]

@@ -39,7 +39,7 @@ Expected: no output from `config -q`; `Valid configuration`; the image builds.
 
 Request to the owner:
 
-> Please create a small VPS (for example Hetzner CX22: 2 vCPU, 4 GB RAM, Ubuntu 24.04, about €4/month)
+> Please create a small VPS (for example Hetzner CX23, Ubuntu 24.04, €5.99/month before VAT on 2026-11-01)
 > and give me SSH access. Point DNS `A` records (and `AAAA` if it has IPv6) for the relay domain
 > (`relay.loomshare.app`) to it. Open TCP 80, TCP 443 and UDP 7842 in the provider firewall.
 > Tell me the domain and a contact email for Let's Encrypt.
@@ -101,6 +101,75 @@ reconnect to it on their own.
 
 Point the new domain's DNS records at the VPS first, then run step 3 again with the new `RELAY_DOMAIN`.
 Caddy gets a certificate for it, and the certificate paths in `compose.yaml` follow `RELAY_DOMAIN`.
+
+## Moving the relay
+
+Move it only when `docs/testing/two-machine-internet-split.md` steps 11–13 say so. The name
+`relay.loomshare.app` is compiled into the app as the default, so moving it by DNS moves every installed
+app, with no build. Nothing in the app changes. One relay is the design: relays don't forward to each
+other, so while two machines are on different hosts the relay path carries nothing between them.
+
+**The new host needs:** x86-64 with KVM (Docker runs there), a public IPv4, Docker Engine with the compose
+plugin, and its firewall open as below. Check what happens at the traffic limit before buying: every
+relayed byte crosses the host twice. At 840 KB per token, 1 TB is about 595,000 tokens.
+
+**What must come across:**
+
+| Item | Value | If it's missed |
+|---|---|---|
+| `RELAY_DOMAIN`, `ACME_EMAIL` | old `~/shareloom-relay/.env` | compose refuses to start |
+| `IROH_CLIENT_RX_BPS` | `10485760` | falls back to 2 MiB/s: relayed looms slow down, and the move looks like a regression |
+| TCP 80, 443 | open | no certificate: the relay and `/speed/*` are down, internet join checks read "Couldn't test" on the speed rows, and Create reads "Couldn't reach the Shareloom server." |
+| UDP 7842 | open | QAD is off, silently: the relay works, but apps log `udp_v4 false`, learn no public address, and lose direct paths |
+| TCP 22 | open | no shell |
+| The certificate | Caddy gets a new one; the `A` record must point at the host first | QAD logs `QAD waiting for …` every 30 s. A failed Let's Encrypt check can also leave a ZeroSSL certificate, which QAD can't find (Troubleshooting) |
+
+### Trial name
+
+1. At the DNS host, add `A relay-next.loomshare.app` → the new IP, TTL 300. Wait until
+   `dig +short relay-next.loomshare.app` prints the new IP: Caddy's first certificate check reads it.
+2. Copy the running image, so before and after differ only by place, then the files and the settings:
+   ```sh
+   ssh <user>@<old> docker images                                          # expect shareloom-relay-relay
+   ssh <user>@<old> docker save shareloom-relay-relay | ssh <user>@<new> docker load
+   rsync -a --exclude target relay/ <user>@<new>:shareloom-relay/
+   ssh <user>@<new>
+   cd shareloom-relay
+   printf 'RELAY_DOMAIN=relay-next.loomshare.app\nACME_EMAIL=<from the old .env>\nIROH_CLIENT_RX_BPS=10485760\n' > .env
+   docker compose up -d --no-build
+   ```
+3. Wait 90 s, then run section 4's checks with the trial name, and:
+   ```sh
+   docker compose exec relay env | grep IROH_CLIENT_RX_BPS
+   ```
+   Expected: `200`, `204`, a `QAD … listening` line, and `IROH_CLIENT_RX_BPS=10485760`. Only the app proves
+   UDP 7842 from outside (`udp_v4 true`, step 13).
+
+### Cutover
+
+1. `dig +noall +answer relay.loomshare.app A`: note the TTL (300 on 2026-11-01).
+2. At the DNS host, point `A relay.loomshare.app` at the new IP.
+3. Wait the TTL, until `dig +short relay.loomshare.app` prints the new IP. Let's Encrypt must read the new
+   IP: the `Caddyfile` pins no issuer, so a failed check can fall back to ZeroSSL, and QAD can't find that
+   certificate (Troubleshooting). Then on the new host, in `shareloom-relay/`, set
+   `RELAY_DOMAIN=relay.loomshare.app` in `.env` and run `docker compose up -d`. The certificate paths
+   follow `RELAY_DOMAIN`; QAD retries every 30 s.
+4. Wait 90 s. From your machine, `curl -s -o /dev/null -w '%{http_code}\n' https://relay.loomshare.app/healthz`
+   must print `200`; on the new host, `docker compose logs relay | grep -i quic` must show `QAD … listening`.
+   Only then, on the old host: `docker compose stop`. Not `down -v`: the volume holds the certificate that
+   rollback needs. Stopping drops the old connections, and apps reconnect by name.
+5. Restart the app on both machines, without step 13's two `SHARELOOM_*` overrides. Expected on each:
+   `iroh address: +Relay https://relay.loomshare.app/`, `iroh net report: udp_v4 true, …`, the relay ms
+   matching step 13, and This machine's speed test finishing.
+6. Delete `relay-next` from DNS. Keep the old server, with its containers stopped, for 7 days, then delete
+   it; its bill runs until then.
+
+### Rollback
+
+Any time in those 7 days: point `A relay.loomshare.app` back at the old IP, run `docker compose start` on
+the old host, wait the TTL, run `docker compose stop` on the new host, and restart the app on both
+machines. No app build is involved. After a rollback, delete the new server (and the `relay-next` record,
+if it's still there) or keep it for another trial.
 
 ## Why the relay runs as uid 0
 

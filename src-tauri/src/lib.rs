@@ -2,6 +2,7 @@ pub mod auth;
 mod config;
 pub mod error;
 pub mod lan;
+pub mod logging;
 pub mod machine;
 pub mod paths;
 pub mod runtime;
@@ -45,8 +46,13 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(
-            tauri_plugin_log::Builder::new()
-                .level(log::LevelFilter::Info)
+            logging::LEVELS
+                .iter()
+                .fold(
+                    tauri_plugin_log::Builder::new().level(log::LevelFilter::Info),
+                    |builder, &(target, level)| builder.level_for(target, level),
+                )
+                .max_file_size(logging::LOG_MAX_FILE_SIZE)
                 .targets([
                     Target::new(TargetKind::Stdout),
                     Target::new(TargetKind::LogDir { file_name: None }),

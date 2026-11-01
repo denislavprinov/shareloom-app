@@ -1,16 +1,13 @@
 // The runtime's background hooks, run by `BackgroundSync`: this machine's presence and the head election of the split
-// looms it holds, the hourly usage docs, and deleting a model after a confirmed leave.
+// looms it holds, and the hourly usage docs.
 import { useEffect, useMemo, useRef } from 'react'
 import { isSplit } from '../data/layout'
 import { claimHead, createPresenceWriter, releaseHead, type PresenceWriter } from '../data/presence'
-import type { RuntimeStatus } from '../data/types'
 import { writeUsage } from '../data/usage'
-import { modelDelete } from '../ipc/commands'
 import { useSession } from '../shell/session'
 import type { LoomFeeds } from '../views/common/background'
-import { useLooms, type MyLoom } from '../views/common/LoomsContext'
+import { useLooms } from '../views/common/LoomsContext'
 import { decideHead } from './headElection'
-import { confirmLeft, modelsToDelete } from './modelCleanup'
 import { presenceFromStatus } from './presenceFromStatus'
 import { startUsageWriter } from './usageWriter'
 
@@ -147,95 +144,4 @@ export function useUsageWriter(): void {
   }, [runtimeStatus])
 
   useEffect(() => startUsageWriter({ uid, getStatus: () => latest.current, write: writeUsage }), [uid])
-}
-
-/** A confirmed leave's model, waiting until the core runs none of the looms left that used it. */
-type PendingDelete = { loomIds: Set<string>; tries: number; inFlight: boolean }
-
-/** `model_delete` tries per model; a refusal (`model/in-use`) tries again this much later, or on the next status. */
-const DELETE_TRIES = 5
-const DELETE_RETRY_MS = 1000
-
-/**
- * Deletes each pending model once no loom of mine uses it (a rejoin drops it) and the latest runtime status lists
- * none of the looms left. The core still refuses (`model/in-use`) until the debounced `runtime_sync` without the loom
- * lands, so a refusal stays pending.
- */
-function flushDeletes(
-  pending: Map<string, PendingDelete>,
-  current: () => { mine: MyLoom[]; runtimeStatus: RuntimeStatus | null },
-): void {
-  const { mine, runtimeStatus } = current()
-  const used = new Set(mine.map(({ loom }) => loom.modelId))
-  const running = new Set(runtimeStatus?.looms.map((l) => l.loomId) ?? [])
-  for (const [modelId, entry] of pending) {
-    if (entry.inFlight) continue
-    if (used.has(modelId)) {
-      pending.delete(modelId)
-      continue
-    }
-    if ([...entry.loomIds].some((id) => running.has(id))) continue
-    entry.inFlight = true
-    entry.tries += 1
-    modelDelete(modelId).then(
-      () => {
-        pending.delete(modelId)
-      },
-      (e: unknown) => {
-        entry.inFlight = false
-        const inUse = (e as { code?: unknown } | null)?.code === 'model/in-use'
-        if (!inUse) warn('Deleting a model')(e)
-        if (!inUse || entry.tries >= DELETE_TRIES) {
-          pending.delete(modelId)
-          return
-        }
-        setTimeout(() => flushDeletes(pending, current), DELETE_RETRY_MS)
-      },
-    )
-  }
-}
-
-/**
- * When a loom leaves my looms and the server confirms I'm no longer a member, deletes its model unless another of
- * my looms uses it, once the core has dropped the loom (see `flushDeletes`).
- */
-export function useModelCleanup(): void {
-  const { user } = useSession()
-  const { ready, mine, runtimeStatus } = useLooms()
-  const uid = user.uid
-  const latest = useRef({ uid, mine, runtimeStatus })
-  const seen = useRef<{ uid: string; models: Map<string, string> } | null>(null)   // loomId → modelId, last ready snapshot
-  const pending = useRef<{ uid: string; models: Map<string, PendingDelete> } | null>(null)   // modelId → its delete
-  useEffect(() => {
-    latest.current = { uid, mine, runtimeStatus }
-  }, [uid, mine, runtimeStatus])
-
-  // A new status may be the core having dropped a left loom.
-  useEffect(() => {
-    const deletes = pending.current
-    if (deletes?.uid === uid) flushDeletes(deletes.models, () => latest.current)
-  }, [runtimeStatus, uid])
-
-  useEffect(() => {
-    if (!ready) return
-    const models = new Map(mine.map(({ loom }) => [loom.id, loom.modelId]))
-    const before = seen.current?.uid === uid ? seen.current.models : null
-    seen.current = { uid, models }
-    if (before === null) return
-    for (const [loomId, modelId] of before) {
-      if (models.has(loomId)) continue
-      confirmLeft(loomId, uid).then((left) => {
-        if (!left || latest.current.uid !== uid) return
-        const remaining = latest.current.mine.map(({ loom }) => ({ modelId: loom.modelId }))
-        if (pending.current?.uid !== uid) pending.current = { uid, models: new Map() }
-        const deletes = pending.current.models
-        for (const id of modelsToDelete([{ loomId, modelId }], remaining)) {
-          const entry = deletes.get(id) ?? { loomIds: new Set<string>(), tries: 0, inFlight: false }
-          entry.loomIds.add(loomId)
-          deletes.set(id, entry)
-        }
-        flushDeletes(deletes, () => latest.current)
-      }, warn('Confirming a leave'))
-    }
-  }, [ready, mine, uid])
 }

@@ -225,7 +225,9 @@ tbody th { font-weight: 500; }
 .msg--you .bubble { background: var(--ink); color: #f4f8f8; border-bottom-right-radius: 6px; }
 .msg--model .bubble { background: rgba(14, 28, 33, 0.045); border-bottom-left-radius: 6px; }
 .bubble code { font-family: var(--font-mono); font-size: 12.5px; padding: 1px 5px; border-radius: 6px; background: rgba(14, 28, 33, 0.07); }
-.typing { display: inline-flex; gap: 4px; padding: 13px 14px; }
+.typing { display: inline-flex; align-items: center; gap: 8px; padding: 13px 14px; }
+.typing__dots { display: inline-flex; gap: 4px; }
+.typing__label { font-size: 12.5px; line-height: 1; color: var(--ink-2); }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: blink 1s infinite; }
 .typing i:nth-child(2) { animation-delay: 0.15s; }
 .typing i:nth-child(3) { animation-delay: 0.3s; }
@@ -323,6 +325,12 @@ tbody th { font-weight: 500; }
 .config__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 36px; }
 .disk td.size { text-align: right; white-space: nowrap; }
 .disk tfoot td { padding-top: 12px; border-top: 1px solid var(--line); font-weight: 600; }
+.disk th small { display: block; font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
+.disk td.disk__action { text-align: right; white-space: nowrap; }
+.disk__action .hint { margin-right: 10px; }
+.disk__confirm > td { border-top: 0; padding-top: 0; }
+.section-head h2:focus { outline: none; }
+.disk td a { color: inherit; }
 
 /* Layouts that follow the width of the main area, not the window. */
 @container (max-width: 900px) {

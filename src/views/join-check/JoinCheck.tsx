@@ -1,6 +1,7 @@
 // The join check: this machine against a loom's minimums, then the way in (request, withdraw) or the reason there is none.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { modelById, type CatalogueModel } from '../../catalogue/catalogue'
+import { modelIsHere } from '../../checks/disk'
 import { GROUP_TITLES, type CheckGroup, type CheckRow } from '../../checks/evaluate'
 import { normaliseLoomId } from '../../checks/loomId'
 import { Icon, type IconName } from '../../components/Icon'
@@ -81,6 +82,7 @@ function JoinCheckFor({ id, raw }: { id: string | null; raw: string }) {
   }, [againAt, now])
 
   const model = loom ? modelById(loom.modelId) : undefined
+  const modelHere = model !== undefined && modelIsHere(looms.diskUsage, model.id)
 
   function outcome(run: CheckRun | null): Outcome | null {
     if (loom === undefined) return null
@@ -137,7 +139,7 @@ function JoinCheckFor({ id, raw }: { id: string | null; raw: string }) {
         <div id="join-result" aria-live="polite">
           {o && loom && (
             <Result
-              o={o} loom={loom} model={model} busy={busy} error={error} focusAfter={focusAfter} onFocused={focused}
+              o={o} loom={loom} model={model} modelHere={modelHere} busy={busy} error={error} focusAfter={focusAfter} onFocused={focused}
               canSend={identity !== null && !!run?.machine}
               onSend={() => run && send(run)} onWithdraw={withdraw}
               onRerun={() => {
@@ -160,7 +162,7 @@ function JoinCheckFor({ id, raw }: { id: string | null; raw: string }) {
           <div className="title"><h1 tabIndex={-1}>{loom?.name ?? id ?? raw}</h1></div>
         </div>
       </header>
-      {loom && model && <Summary loom={loom} model={model} />}
+      {loom && model && <Summary loom={loom} model={model} modelHere={modelHere} />}
       {loom?.status === 'open' && model ? <WithRun loom={loom} model={model}>{body}</WithRun> : body(null)}
     </>
   )
@@ -171,7 +173,10 @@ function WithRun({ loom, model, children }: { loom: Loom; model: CatalogueModel;
   return children(useCheckRun({ loom, model }))
 }
 
-function Summary({ loom, model }: { loom: Loom; model: CatalogueModel }) {
+function Summary({ loom, model, modelHere }: { loom: Loom; model: CatalogueModel; modelHere: boolean }) {
+  const about = modelHere
+    ? `${model.name} is already on this machine, so joining doesn’t download it again.`
+    : `A full copy of ${model.name}. Every member downloads the whole model.`
   return (
     <div className="summary-row">
       <span className="card__meta"><ModelChip model={model} /><NetTag loom={loom} /><VisTag visibility={loom.visibility} /></span>
@@ -179,8 +184,8 @@ function Summary({ loom, model }: { loom: Loom; model: CatalogueModel }) {
         <div className="kv"><dt>Owner</dt><dd>{loom.ownerName}</dd></div>
         <div className="kv"><dt>Members</dt><dd><MembersMeter count={loom.memberCount} cap={loom.cap} /></dd></div>
         <div className="kv">
-          <dt>Download <Hint about="the download">{`A full copy of ${model.name}. Every member downloads the whole model.`}</Hint></dt>
-          <dd className="num">{`about ${gbText(model.sizeGB)} GB`}</dd>
+          <dt>Download <Hint about="the download">{about}</Hint></dt>
+          <dd className="num">{modelHere ? 'Already here' : `about ${gbText(model.sizeGB)} GB`}</dd>
         </div>
       </dl>
     </div>
@@ -250,8 +255,8 @@ function Missing() {
   )
 }
 
-function Result({ o, loom, model, canSend, busy, error, focusAfter, onFocused, onSend, onWithdraw, onRerun }: {
-  o: Outcome; loom: Loom; model: CatalogueModel | undefined; canSend: boolean; busy: Action | null; error: Action | null
+function Result({ o, loom, model, modelHere, canSend, busy, error, focusAfter, onFocused, onSend, onWithdraw, onRerun }: {
+  o: Outcome; loom: Loom; model: CatalogueModel | undefined; modelHere: boolean; canSend: boolean; busy: Action | null; error: Action | null
   focusAfter: Action | null; onFocused: () => void; onSend: () => void; onWithdraw: () => void; onRerun: () => void
 }) {
   const title = useRef<HTMLHeadingElement>(null)
@@ -314,7 +319,7 @@ function Result({ o, loom, model, canSend, busy, error, focusAfter, onFocused, o
       return block('fail', 'x', 'Request declined', hint(`You can ask again ${whenLabel(o.at)}.`), rerun)
     case 'ready':
       return block('pass', 'check', `All ${o.total} checks passed`, (
-        <>{model && hint(`Downloads about ${gbText(model.sizeGB)} GB once approved.`)}{failed('send')}</>
+        <>{model && hint(modelHere ? 'Uses the copy already on this machine.' : `Downloads about ${gbText(model.sizeGB)} GB once approved.`)}{failed('send')}</>
       ), <>
         {rerun}
         <button type="button" className="btn btn--primary" ref={requestButton} disabled={!canSend || busy === 'send'} onClick={onSend}>

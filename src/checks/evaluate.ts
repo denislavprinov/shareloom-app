@@ -13,7 +13,7 @@ export interface CheckInput {
   minimums: Minimums
   model: Pick<CatalogueModel, 'memoryGB' | 'sizeGB'>
   machine: Omit<MachineSnapshot, 'appVersion'>   // speed may be null
-  modelOnDiskGB: number                           // bytes of this model already on disk, in GB
+  modelOnDiskGB: number                           // modelOnDiskGB() in disk.ts: this model already on disk, in the catalogue's GB
   sameNetwork: boolean | null                     // lan: null while scanning; ignored for internet
   speedError?: boolean                            // true when the speed test failed: speed rows read "Couldn't test"
   scanError?: boolean                             // lan: true when the LAN scan failed: Same network reads "Couldn't test"

@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
@@ -29,7 +29,10 @@ use iroh::endpoint::{
     SendStream, WeakConnectionHandle, presets,
 };
 use iroh::protocol::{AcceptError, IncomingFilterOutcome, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use iroh::unstable_net_report::NetReport;
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
+};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use netdev::interface::types::InterfaceType;
 use netdev::ipnet::Ipv6Net;
@@ -277,7 +280,8 @@ pub struct Hello {
     pub loom_id: String,
     pub engine: String,
     pub layers: Option<[u32; 2]>,
-    /// A split internet loom's worker also holds the output layer.
+    /// A split internet loom's worker also holds the output layer: only a head leaving it on its last
+    /// worker sets this (an older app, the dev override, or a model whose table can't be read).
     #[serde(default)]
     pub output: bool,
     /// A notice to a split internet loom's member that it stands by (outside the chosen set).
@@ -536,6 +540,141 @@ async fn watch_lan_paths(mut events: PathEventStream, conn: WeakConnectionHandle
     }
 }
 
+fn describe_path(remote: &TransportAddr, rtt: Option<Duration>) -> String {
+    let rtt = match rtt {
+        Some(rtt) => format!("{} ms", rtt.as_millis()),
+        None => "?".to_owned(),
+    };
+    match remote {
+        TransportAddr::Ip(addr) => format!("direct {addr} rtt {rtt}"),
+        TransportAddr::Relay(url) => format!("relay {url} rtt {rtt}"),
+        other => format!("{other:?} rtt {rtt}"),
+    }
+}
+
+/// `(added, removed)`, each sorted.
+fn addr_diff(old: &EndpointAddr, new: &EndpointAddr) -> (Vec<TransportAddr>, Vec<TransportAddr>) {
+    (
+        new.addrs.difference(&old.addrs).cloned().collect(),
+        old.addrs.difference(&new.addrs).cloned().collect(),
+    )
+}
+
+/// `+Ip 198.51.100.7:50123 -Ip 10.0.0.5:50123`, or `None` when the addresses are the same.
+fn addr_change_line(old: &EndpointAddr, new: &EndpointAddr) -> Option<String> {
+    fn entry(sign: char, addr: &TransportAddr) -> String {
+        match addr {
+            TransportAddr::Ip(addr) => format!("{sign}Ip {addr}"),
+            TransportAddr::Relay(url) => format!("{sign}Relay {url}"),
+            other => format!("{sign}{other:?}"),
+        }
+    }
+    let (added, removed) = addr_diff(old, new);
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+    let added = added.iter().map(|addr| entry('+', addr));
+    let removed = removed.iter().map(|addr| entry('-', addr));
+    Some(added.chain(removed).collect::<Vec<_>>().join(" "))
+}
+
+/// `http to 1a2b3c4d5e` for a connection this machine dialled, `rpc from 1a2b3c4d5e` for one it took.
+fn who(alpn: &[u8], node: EndpointId, dialled: bool) -> String {
+    let protocol = if alpn == ALPN_RPC { "rpc" } else { "http" };
+    let direction = if dialled { "to" } else { "from" };
+    format!("{protocol} {direction} {}", node.fmt_short())
+}
+
+/// One line for a new connection, one for its selected path, then one per change of it.
+fn log_connection(conn: &Connection, who: String) {
+    // Subscribe first: the stream sees only events sent after it was created.
+    let events = conn.path_events();
+    let paths: Vec<String> = conn
+        .paths()
+        .iter()
+        .map(|path| describe_path(path.remote_addr(), Some(path.rtt())))
+        .collect();
+    log::info!("iroh {who}: paths {}", paths.join(", "));
+    // The first selection happens before `connect` returns, so no event reports it.
+    if let Some(path) = conn.paths().iter().find(|path| path.is_selected()) {
+        let selected = describe_path(path.remote_addr(), Some(path.rtt()));
+        log::info!("iroh {who}: selected {selected}");
+    }
+    tokio::spawn(log_paths(who, events, conn.weak_handle()));
+}
+
+/// Ends with the connection.
+async fn log_paths(who: String, mut events: PathEventStream, conn: WeakConnectionHandle) {
+    while let Some(event) = events.next().await {
+        let rtt = |id| conn.upgrade().and_then(|conn| conn.rtt(id));
+        match event {
+            PathEvent::Selected {
+                id, remote_addr, ..
+            } => log::info!(
+                "iroh {who}: selected {}",
+                describe_path(&remote_addr, rtt(id))
+            ),
+            PathEvent::Opened {
+                id, remote_addr, ..
+            } => log::debug!(
+                "iroh {who}: opened {}",
+                describe_path(&remote_addr, rtt(id))
+            ),
+            PathEvent::Closed {
+                id, remote_addr, ..
+            } => log::debug!(
+                "iroh {who}: closed {}",
+                describe_path(&remote_addr, rtt(id))
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Ends when the endpoint's last handle goes, not when it closes.
+async fn log_addrs(mut addrs: impl Watcher<Value = EndpointAddr>) {
+    let mut old = addrs.get();
+    while let Ok(new) = addrs.updated().await {
+        if let Some(change) = addr_change_line(&old, &new) {
+            log::info!("iroh address: {change}");
+        }
+        old = new;
+    }
+}
+
+fn net_report_line(report: &NetReport) -> String {
+    let relay = match &report.preferred_relay {
+        Some(url) => {
+            let latency = report
+                .relay_latency
+                .iter()
+                .filter(|(_, relay, _)| *relay == url)
+                .map(|(_, _, latency)| latency)
+                .min();
+            match latency {
+                Some(latency) => format!("Some({url}) {} ms", latency.as_millis()),
+                None => format!("Some({url})"),
+            }
+        }
+        None => "None".to_owned(),
+    };
+    format!(
+        "udp_v4 {}, global_v4 {:?}, mapping varies by dest {:?}, relay {relay}",
+        report.udp_v4,
+        report.global_v4,
+        report.mapping_varies_by_dest()
+    )
+}
+
+/// Ends when the endpoint's last handle goes, not when it closes.
+async fn log_net_reports(mut reports: impl Watcher<Value = Option<NetReport>>) {
+    while let Ok(report) = reports.updated().await {
+        if let Some(report) = report {
+            log::info!("iroh net report: {}", net_report_line(&report));
+        }
+    }
+}
+
 /// Whether this machine's own dial must start the lan path guard itself: a lan dial on an
 /// internet-bound endpoint, whose hooks skip a remote that is also in an internet loom (RPC included,
 /// for split internet looms). A lan-only endpoint's hooks already guard every connection.
@@ -679,6 +818,61 @@ impl Drop for LocalTunnel {
     }
 }
 
+/// A hold that lived this long redials at once when it drops.
+const HOLD_STABLE: Duration = Duration::from_secs(60);
+
+/// The wait before a hold's next dial, after `failures` short-lived or failed dials in a row.
+fn hold_delay(failures: u32) -> Duration {
+    match failures {
+        0 => Duration::ZERO,
+        // 2, 4, 8, 16, 32, then the cap. `min` keeps the shift in range however long the head is away.
+        n => Duration::from_secs((1u64 << n.min(6)).min(60)),
+    }
+}
+
+/// The count `hold_delay` takes after a connection that lived `lived`: a stable hold starts over.
+fn next_failures(failures: u32, lived: Duration) -> u32 {
+    if lived >= HOLD_STABLE {
+        0
+    } else {
+        failures.saturating_add(1)
+    }
+}
+
+/// How a hold's last dial went. A refused dial passes through `Held` for an instant: the head's
+/// rejection shows at the close, not at the dial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldState {
+    Connecting,
+    Held,
+    Refused(String),
+    Failed(String),
+}
+
+/// A stream-less client connection to a loom's head, redialled until this is dropped. Dropping it
+/// stops the redials and nothing else: the cached connection stays, so a chat on it isn't cut.
+#[derive(Debug)]
+pub struct HeadHold {
+    task: JoinHandle<()>,
+    state: watch::Receiver<HoldState>,
+}
+
+impl HeadHold {
+    pub fn state(&self) -> HoldState {
+        self.state.borrow().clone()
+    }
+
+    pub fn watch(&self) -> watch::Receiver<HoldState> {
+        self.state.clone()
+    }
+}
+
+impl Drop for HeadHold {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 /// Pipes `s` both ways to `127.0.0.1:port` until either side closes.
 pub async fn pipe_to_local(s: BiStream, port: u16) -> io::Result<()> {
     let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
@@ -711,6 +905,7 @@ impl fmt::Debug for Handler {
 
 impl ProtocolHandler for Handler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        log_connection(&conn, who(conn.alpn(), conn.remote_id(), false));
         // Every connection, RPC or HTTP, takes the mode of its first admitted `Hello`.
         let mode = Arc::new(Mutex::new(None));
         let mut revalidated = self.revalidations.subscribe();
@@ -1038,6 +1233,8 @@ impl Transport {
         }
         // Never await `online()` here: with the relay disabled it never returns.
         let endpoint = builder.bind().await?;
+        tokio::spawn(log_addrs(endpoint.watch_addr()));
+        tokio::spawn(log_net_reports(endpoint.net_report()));
         let handler = Handler {
             allow: inner.allow.clone(),
             inbound: inner.inbound.clone(),
@@ -1148,6 +1345,7 @@ impl Transport {
             return Err(OpenError::Guard);
         }
         self.inner.conns().insert(key, conn.clone());
+        log_connection(&conn, who(alpn, peer.node_id, true));
         Ok(conn)
     }
 
@@ -1168,6 +1366,17 @@ impl Transport {
                 (conn.stable_id(), paths)
             })
             .collect()
+    }
+
+    /// The cached connection to `node`, unless it has closed.
+    #[cfg(any(test, feature = "test-harness"))]
+    pub fn connection_to(
+        &self,
+        node: EndpointId,
+        alpn: &'static [u8],
+        mode: Mode,
+    ) -> Option<Connection> {
+        self.cached(&(node, alpn, mode))
     }
 
     /// The cached connection, unless it has closed.
@@ -1234,6 +1443,62 @@ impl Transport {
             };
             pipes.spawn(pipe(tcp, s));
             while pipes.try_join_next().is_some() {}
+        }
+    }
+
+    /// A client connection to `peer`, the loom's head, kept open and redialled until the hold is
+    /// dropped: iroh starts hole-punching rounds only from a client connection, and it applies the
+    /// path they open to the head's own RPC connection.
+    pub fn hold(&self, peer: PeerAddr, loom_id: String) -> HeadHold {
+        // The address is kept for good, and a head's first `nodeAddr` can lack its relay URL
+        // (`internet_addr`): with IPs alone it may never reach the head.
+        let peer = PeerAddr {
+            node_id: peer.node_id,
+            addr: peer
+                .addr
+                .map(|addr| addr.with_relay_url(self.inner.relay.clone())),
+        };
+        let (state, watch) = watch::channel(HoldState::Connecting);
+        let task = tokio::spawn(self.clone().run_hold(peer, loom_id, state));
+        HeadHold { task, state: watch }
+    }
+
+    async fn run_hold(self, peer: PeerAddr, loom_id: String, state: watch::Sender<HoldState>) {
+        let short = peer.node_id.fmt_short();
+        let mut failures = 0u32;
+        let mut warned = None;
+        loop {
+            state.send_replace(HoldState::Connecting);
+            let failure = match self.connection(Mode::Internet, &peer, ALPN_HTTP).await {
+                Ok(conn) => {
+                    state.send_replace(HoldState::Held);
+                    log::info!("loom {loom_id}: holding a connection to head {short}");
+                    let opened = Instant::now();
+                    let reason = conn.closed().await;
+                    // The close reason's bytes are the peer's: escaped, so they can't forge a log line.
+                    log::info!(
+                        "loom {loom_id}: the hold on head {short} closed: {}",
+                        reason.to_string().escape_debug()
+                    );
+                    failures = next_failures(failures, opened.elapsed());
+                    // The head's 403 surfaces here: its rejection leaves `connect` `Ok`.
+                    connection_error(reason)
+                }
+                Err(e) => {
+                    failures = failures.saturating_add(1);
+                    e
+                }
+            };
+            let now = match failure {
+                OpenError::Refused(reason) => HoldState::Refused(reason),
+                other => HoldState::Failed(other.to_string()),
+            };
+            if warned.as_ref() != Some(&now) {
+                log::warn!("loom {loom_id}: holding head {short}: {now:?}");
+                warned = Some(now.clone());
+            }
+            state.send_replace(now);
+            tokio::time::sleep(hold_delay(failures)).await;
         }
     }
 }
@@ -1422,6 +1687,94 @@ mod tests {
 
     fn relay() -> RelayUrl {
         "https://relay.example.test".parse().unwrap()
+    }
+
+    #[test]
+    fn describe_path_names_direct_and_relay_paths_with_rtt() {
+        let direct = TransportAddr::Ip("203.0.113.5:4242".parse().unwrap());
+        assert_eq!(
+            describe_path(&direct, Some(Duration::from_millis(23))),
+            "direct 203.0.113.5:4242 rtt 23 ms"
+        );
+        assert_eq!(
+            describe_path(&TransportAddr::Relay(relay()), None),
+            format!("relay {} rtt ?", relay())
+        );
+    }
+
+    #[test]
+    fn addr_diff_lists_added_and_removed_entries() {
+        let sock = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let a = EndpointAddr::new(node())
+            .with_ip_addr(sock("192.168.68.80:5000"))
+            .with_ip_addr(sock("10.0.0.5:5000"));
+        let b = EndpointAddr::new(node())
+            .with_ip_addr(sock("192.168.68.80:5000"))
+            .with_ip_addr(sock("198.51.100.7:50123"));
+        let (added, removed) = addr_diff(&a, &b);
+        assert_eq!(added, vec![TransportAddr::Ip(sock("198.51.100.7:50123"))]);
+        assert_eq!(removed, vec![TransportAddr::Ip(sock("10.0.0.5:5000"))]);
+    }
+
+    #[test]
+    fn who_names_the_protocol_the_direction_and_the_short_id() {
+        let id = node();
+        let short = id.fmt_short().to_string();
+        assert_eq!(short.len(), 10);
+        assert_eq!(who(ALPN_HTTP, id, true), format!("http to {short}"));
+        assert_eq!(who(ALPN_RPC, id, false), format!("rpc from {short}"));
+    }
+
+    #[test]
+    fn addr_change_line_marks_each_entry_and_skips_no_change() {
+        let sock = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let id = node();
+        let a = EndpointAddr::new(id).with_ip_addr(sock("10.0.0.5:50123"));
+        let b = EndpointAddr::new(id).with_ip_addr(sock("198.51.100.7:50123"));
+        assert_eq!(
+            addr_change_line(&a, &b).as_deref(),
+            Some("+Ip 198.51.100.7:50123 -Ip 10.0.0.5:50123")
+        );
+        let c = a.clone().with_relay_url(relay());
+        assert_eq!(
+            addr_change_line(&a, &c),
+            Some(format!("+Relay {}", relay()))
+        );
+        assert_eq!(addr_change_line(&a, &a), None);
+    }
+
+    #[test]
+    fn net_report_line_names_what_the_owner_step_reads() {
+        let mut report = NetReport::default();
+        assert_eq!(
+            net_report_line(&report),
+            "udp_v4 false, global_v4 None, mapping varies by dest None, relay None"
+        );
+        report.udp_v4 = true;
+        report.global_v4 = Some("198.51.100.7:50123".parse().unwrap());
+        report.mapping_varies_by_dest_ipv4 = Some(false);
+        report.preferred_relay = Some(relay());
+        // No latency for that relay: the URL alone.
+        assert_eq!(
+            net_report_line(&report),
+            format!(
+                "udp_v4 true, global_v4 Some(198.51.100.7:50123), mapping varies by dest Some(false), relay Some({})",
+                relay()
+            )
+        );
+        // With latencies: that relay's fastest probe, never another relay's.
+        let ms = |ms: u32| serde_json::json!({ "secs": 0, "nanos": ms * 1_000_000 });
+        report.relay_latency = serde_json::from_value(serde_json::json!({
+            "ipv4": { relay().to_string(): ms(61), "https://other.example.test/": ms(5) },
+            "ipv6": {},
+            "https": { relay().to_string(): ms(90) },
+        }))
+        .unwrap();
+        assert!(
+            net_report_line(&report).ends_with(&format!("relay Some({}) 61 ms", relay())),
+            "{}",
+            net_report_line(&report)
+        );
     }
 
     #[tokio::test]
@@ -1750,5 +2103,29 @@ mod tests {
         assert!(PeerAddr::from_peer(&peer).is_err());
         peer.node_id = "not a node id".into();
         assert!(PeerAddr::from_peer(&peer).is_err());
+    }
+
+    #[test]
+    fn hold_delay_doubles_from_2s_and_caps_at_60s() {
+        let secs: Vec<u64> = (0..8).map(|n| hold_delay(n).as_secs()).collect();
+        assert_eq!(secs, [0, 2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(hold_delay(u32::MAX).as_secs(), 60, "a head away for days");
+    }
+
+    #[test]
+    fn next_failures_resets_only_after_a_stable_hold() {
+        for (failures, lived, want) in [
+            (0, Duration::from_secs(1), 1),
+            (3, Duration::from_secs(59), 4),
+            (3, Duration::from_secs(60), 0),
+            (3, Duration::from_secs(3600), 0),
+            (u32::MAX, Duration::from_secs(1), u32::MAX),
+        ] {
+            assert_eq!(
+                next_failures(failures, lived),
+                want,
+                "{failures} failures, lived {lived:?}"
+            );
+        }
     }
 }

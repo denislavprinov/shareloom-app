@@ -21,10 +21,10 @@ code before the release.
 
 1. **Create, join, approve and download.** On A, create an internet loom on `qwen3-8b-q4km`. On B,
    join it (Discover, or the loom ID); on A, approve B. Both machines download the model.
-   - Expected: B is a member on both machines. Each machine's disk table (This machine → Model
-     files on disk) shows "x of y GB" while the model downloads, then the full size. Both machines
-     reach `serving`, and both presence entries in RTDB (`presence/{loomId}`) carry a `nodeAddr`
-     whose JSON includes the relay URL.
+   - Expected: B is a member on both machines. Each machine's Downloaded models list (This machine)
+     shows "x of y GB" while the model downloads, then the full size. Both machines reach `serving`,
+     and both presence entries in RTDB (`presence/{loomId}`) carry a `nodeAddr` whose JSON includes
+     the relay URL.
 2. **Chat from A.** On A, open the loom's Use tab and send a message.
    - Expected: the reply streams. A answers it (its own copy comes first), and the Overview's
      Request share moves towards A.

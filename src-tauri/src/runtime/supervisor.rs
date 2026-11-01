@@ -45,18 +45,20 @@ use super::internet::{
     InternetRunner, LoadMeter, OwnServing, PeerLoads, PeerStatus, STATUS_POLL, SpawnServer, Target,
     rank_targets,
 };
-use super::lan::{LanEnv, LanRunner, list_rpc_devices, rpc_list_timeout};
+use super::lan::{
+    LanEnv, LanRunner, list_rpc_devices, output_on_worker_override, rpc_list_timeout,
+};
 use super::models::{DownloadError, ModelStore};
 use super::proxy::{
     self, AsyncReadWrite, LOAD_HEADER, PeerHttpOpts, STATUS_PATH, serve_peer_http_opts,
 };
-use super::rpc_cache::{self, LayerSet};
+use super::rpc_cache::{self, LayerSet, OutputTensor};
 use super::sidecar::{
     self, BackoffPolicy, Health, LlamaServerArgs, ProcEvent, ProcSpec, RpcServerArgs, Supervised,
 };
 use super::transport::{
-    ALPN_HTTP, Allowlist, BiStream, Hello, Inbound, LocalTunnel, Mode, OpenError, PeerAddr,
-    SharedAllowlist, Transport, iroh_relay_url,
+    ALPN_HTTP, Allowlist, BiStream, HeadHold, Hello, Inbound, LocalTunnel, Mode, OpenError,
+    PeerAddr, SharedAllowlist, Transport, iroh_relay_url,
 };
 use super::types::{
     Layout, LoomState, LoomStatus, NetworkMode, RuntimeLoom, RuntimeStatus,
@@ -239,6 +241,8 @@ pub trait Deps: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<(), DownloadError>>;
     /// Removes the model's files; missing files are not errors.
     fn delete_model(&self, model_id: &str) -> io::Result<u64>;
+    /// Removes the RPC tensor cache files the engine wrote itself; the pre-seeded ones stay.
+    fn clear_engine_cache(&self) -> io::Result<u64>;
     /// A new runner for `loom`'s network and layout; its processes' events call `on_event`.
     fn runner<'a>(
         &'a self,
@@ -707,7 +711,9 @@ impl<D: Deps> Supervisor<D> {
     }
 
     /// Deletes the model's files, unless a synced loom uses it. A cancelled download of it ends
-    /// first, so nothing writes the files while they go.
+    /// first, so nothing writes the files while they go. The engine's RPC cache, shared by every
+    /// model, goes too only while no split loom is synced, and a cache that can't be cleared doesn't
+    /// fail a delete that worked.
     pub async fn delete_model(&self, model_id: &str) -> Result<(), CommandError> {
         let _reconciling = self.reconciling.lock().await;
         if lock(&self.desired).iter().any(|l| l.model_id == model_id) {
@@ -724,6 +730,12 @@ impl<D: Deps> Supervisor<D> {
         self.deps
             .delete_model(model_id)
             .map_err(|e| CommandError::from(format!("delete {model_id}: {e}")))?;
+        if lock(&self.desired).iter().any(|l| l.is_split()) {
+            return Ok(());
+        }
+        if let Err(e) = self.deps.clear_engine_cache() {
+            log::warn!("rpc cache: {e}");
+        }
         Ok(())
     }
 
@@ -1321,6 +1333,8 @@ struct AppLanEnv {
     on_event: OnEvent,
     /// `Lan` for a lan loom, `Internet` for a split internet loom.
     mode: Mode,
+    /// The connection this machine holds to the loom's head. It dies with the runner.
+    hold: Mutex<Option<HeadHold>>,
 }
 
 impl AppLanEnv {
@@ -1387,6 +1401,20 @@ impl LanEnv for AppLanEnv {
         self.ctx.model_dir.join(format!("{}.gguf", model.id))
     }
 
+    fn hold_head(&self, head: &PeerAddr) {
+        debug_assert_eq!(self.mode, Mode::Internet);
+        match self.ctx.transport() {
+            Ok(transport) => {
+                *lock(&self.hold) = Some(transport.hold(head.clone(), self.loom_id.clone()));
+            }
+            Err(e) => log::warn!("loom {}: can't hold the head: {e}", self.loom_id),
+        }
+    }
+
+    fn release_head(&self) {
+        lock(&self.hold).take();
+    }
+
     /// Seeds, records the loom's hashes (while it still has a runner) and prunes, all under
     /// `cache_lock`: two looms on this worker would otherwise race on `seeded.json`, and one loom's
     /// prune could delete another's in-flight part or its fresh hashes.
@@ -1416,6 +1444,26 @@ impl LanEnv for AppLanEnv {
             .await
             .context("the cache prune task")?;
         Ok(())
+    }
+
+    /// From the model's tensor table. The dev override `SHARELOOM_SPLIT_OUTPUT_ON_WORKER` and a table
+    /// that can't be read leave the tensor on the last worker.
+    async fn output_tensor(&self, model: &CatalogueModel) -> Option<OutputTensor> {
+        let value = std::env::var_os("SHARELOOM_SPLIT_OUTPUT_ON_WORKER");
+        if output_on_worker_override(value.as_deref()) {
+            log::info!(
+                "lan loom {}: SHARELOOM_SPLIT_OUTPUT_ON_WORKER leaves the output on the last worker",
+                self.loom_id
+            );
+            return None;
+        }
+        let path = self.model_path(model);
+        tokio::task::spawn_blocking(move || rpc_cache::head_output_tensor(&path))
+            .await
+            .unwrap_or_else(|e| {
+                log::warn!("lan loom {}: the tensor table task: {e}", self.loom_id);
+                None
+            })
     }
 }
 
@@ -1447,6 +1495,12 @@ impl Deps for AppDeps {
         self.store.delete(model_id)
     }
 
+    fn clear_engine_cache(&self) -> io::Result<u64> {
+        // The cache root, not `rpc_cache::cache_dir` (`<root>/rpc`): given `rpc/`, this would also
+        // remove `seeded.json` and the pre-seeded files.
+        rpc_cache::remove_engine_files(&self.ctx.data_dir.join("rpc-cache"))
+    }
+
     /// A split loom (lan, or internet with the split layout) runs on the lan runner over its own
     /// transport mode; an internet loom with copies on the internet runner.
     fn runner<'a>(
@@ -1463,6 +1517,7 @@ impl Deps for AppDeps {
                     ctx: self.ctx.clone(),
                     on_event,
                     mode: loom.network.into(),
+                    hold: Mutex::new(None),
                 };
                 return Box::new(LanLoom::new(loom_id, env)) as Box<dyn LoomRunner>;
             }
@@ -1979,6 +2034,10 @@ mod tests {
         runners: usize,
         downloads: Vec<String>,
         deletes: Vec<String>,
+        /// How many `Deps::clear_engine_cache` calls succeeded.
+        engine_clears: usize,
+        /// Makes `Deps::clear_engine_cache` fail.
+        fail_engine_clear: bool,
         /// Per `revalidate`, whether the allowlist admitted each probe node at that moment.
         revalidated: Vec<Vec<bool>>,
         modes: Vec<(bool, bool)>,
@@ -2123,6 +2182,15 @@ mod tests {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(0),
             }
+        }
+
+        fn clear_engine_cache(&self) -> io::Result<u64> {
+            let mut r = record(&self.record);
+            if r.fail_engine_clear {
+                return Err(io::Error::other("fake"));
+            }
+            r.engine_clears += 1;
+            Ok(0)
         }
 
         fn runner<'a>(
@@ -2513,6 +2581,117 @@ mod tests {
         f.sup.delete_model(QWEN).await.unwrap();
         assert_eq!(record(&f.record).deletes, [QWEN]);
         assert!(!file_exists(&f.models, QWEN));
+    }
+
+    #[tokio::test]
+    async fn a_new_loom_reuses_the_model_the_last_one_left() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        f.sup.sync(vec![]).await;
+        f.sup
+            .sync(vec![loom(
+                LOOM_B,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        settle().await;
+
+        assert_eq!(f.sup.status().looms[0].state, LoomState::Serving);
+        assert!(file_exists(&f.models, QWEN));
+        let r = record(&f.record);
+        assert!(r.downloads.is_empty());
+        assert!(r.deletes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_model_downloads_again_for_the_next_loom() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup.delete_model(QWEN).await.unwrap();
+        f.sup
+            .sync(vec![loom(
+                LOOM_A,
+                NetworkMode::Internet,
+                Layout::Copies,
+                QWEN,
+                vec![],
+            )])
+            .await;
+        settle().await;
+
+        assert_eq!(states(&f.sup), [(LoomState::Downloading, None)]);
+        assert_eq!(record(&f.record).downloads, [QWEN]);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_partial_after_leaving_mid_download() {
+        let f = fixture(&[], vec![], PowerState::default());
+        let looms = vec![loom(
+            LOOM_A,
+            NetworkMode::Internet,
+            Layout::Copies,
+            QWEN,
+            vec![],
+        )];
+        f.sup.sync(looms.clone()).await;
+        settle().await;
+        f.sup.sync(vec![]).await;
+        f.sup.delete_model(QWEN).await.unwrap();
+        assert_eq!(record(&f.record).deletes, [QWEN]);
+
+        f.sup.sync(looms).await;
+        settle().await;
+        assert_eq!(record(&f.record).downloads, [QWEN, QWEN]);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_model_clears_the_engine_cache_when_no_split_loom_is_synced() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.sup.delete_model(QWEN).await.unwrap();
+        assert_eq!(record(&f.record).engine_clears, 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_model_keeps_the_engine_cache_while_a_split_loom_is_synced() {
+        // A lan loom whose layout field is Copies, and a split internet loom: only is_split() covers both.
+        for (network, layout) in [
+            (NetworkMode::Lan, Layout::Copies),
+            (NetworkMode::Internet, Layout::Split),
+        ] {
+            let f = fixture(&[QWEN, "old-model-7b"], vec![], PowerState::default());
+            f.sup
+                .sync(vec![loom(LOOM_A, network, layout, QWEN, vec![])])
+                .await;
+            f.sup.delete_model("old-model-7b").await.unwrap();
+            assert_eq!(record(&f.record).deletes, ["old-model-7b"]);
+            assert_eq!(record(&f.record).engine_clears, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_delete_succeeds_when_the_cache_cant_be_cleared() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        record(&f.record).fail_engine_clear = true;
+        f.sup.delete_model(QWEN).await.unwrap();
+        assert_eq!(record(&f.record).deletes, [QWEN]);
+    }
+
+    #[tokio::test]
+    async fn model_delete_takes_a_model_outside_the_catalogue() {
+        let f = fixture(&["old-model-7b"], vec![], PowerState::default());
+        f.sup.delete_model("old-model-7b").await.unwrap();
+        assert_eq!(record(&f.record).deletes, ["old-model-7b"]);
+        assert!(!file_exists(&f.models, "old-model-7b"));
     }
 
     #[tokio::test]

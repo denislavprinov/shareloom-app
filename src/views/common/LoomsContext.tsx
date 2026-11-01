@@ -1,12 +1,12 @@
 // This person's looms: memberships with their model, this machine's config and runtime state; their own pending
 // requests; the requests waiting on looms they own; and the core's runtime status, downloads and model files.
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { modelById, type CatalogueModel } from '../../catalogue/catalogue'
 import { subscribeConfigs } from '../../data/configs'
 import { getLoom, subscribeMyLooms } from '../../data/looms'
 import { subscribeMyPendingRequests, subscribeOwnerPendingRequests } from '../../data/requests'
 import type { JoinRequest, Loom, ModelConfig, RuntimeStatus } from '../../data/types'
-import { modelDiskUsage, onModelProgress, onRuntimeStatus, runtimeStatus, type ModelFile } from '../../ipc/commands'
+import { modelDelete, modelDiskUsage, onModelProgress, onRuntimeStatus, runtimeStatus, type ModelFile } from '../../ipc/commands'
 
 export interface MyLoom { loom: Loom; role: 'owner' | 'member'; model: CatalogueModel | undefined; config: ModelConfig | null; runtime: RuntimeStatus['looms'][number] | null }
 export interface LoomsState {
@@ -20,6 +20,8 @@ export interface LoomsState {
   progress: Record<string, { bytes: number; total: number }>   // by modelId
   diskUsage: ModelFile[]
   roleIn(loomId: string): 'owner' | 'member' | null
+  refreshDisk(): void                                    // reads model_disk_usage again
+  deleteModel(modelId: string): Promise<void>            // model_delete; reloads diskUsage whatever the answer; on success forgets progress[modelId]; rejects with the IpcError
 }
 
 // oxlint-disable-next-line react/only-export-components
@@ -46,6 +48,18 @@ function Looms({ uid, machineId, children }: { uid: string; machineId: string | 
   const [status, setStatus] = useState<RuntimeStatus | null>(null)
   const [progress, setProgress] = useState<LoomsState['progress']>({})
   const [diskUsage, setDiskUsage] = useState<ModelFile[]>([])
+
+  // No "still mounted" guard: a late setDiskUsage after unmount does nothing, and a ref would stay false after StrictMode's double mount.
+  const loadDisk = useCallback(() => modelDiskUsage().then(setDiskUsage, warn('Reading the model files')), [])
+  const refreshDisk = useCallback(() => { void loadDisk() }, [loadDisk])
+  const deleteModel = useCallback(async (modelId: string) => {
+    try {
+      await modelDelete(modelId)
+      setProgress(({ [modelId]: _gone, ...rest }) => rest)
+    } finally {
+      void loadDisk()
+    }
+  }, [loadDisk])
 
   useEffect(() => {
     const asked = new Set<string>()   // looms already fetched for my requests
@@ -79,14 +93,11 @@ function Looms({ uid, machineId, children }: { uid: string; machineId: string | 
 
   useEffect(() => {
     let live = true   // events can still arrive until the async unlisten lands
-    const loadDisk = () => modelDiskUsage().then((files) => {
-      if (live) setDiskUsage(files)
-    }, warn('Reading the model files'))
     // An event that beat the first answer is newer: keep it.
     runtimeStatus().then((s) => {
       if (live) setStatus((cur) => cur ?? s)
     }, warn('Reading the runtime status'))
-    loadDisk()
+    void loadDisk()
     const complete = new Set<string>()   // models whose last progress reached its total
     const unlisten = [
       onRuntimeStatus((s) => {
@@ -96,7 +107,7 @@ function Looms({ uid, machineId, children }: { uid: string; machineId: string | 
         if (!live) return
         setProgress((cur) => ({ ...cur, [modelId]: { bytes, total } }))
         if (total > 0 && bytes >= total) {
-          if (!complete.has(modelId)) loadDisk()
+          if (!complete.has(modelId)) void loadDisk()
           complete.add(modelId)
         } else {
           complete.delete(modelId)
@@ -108,7 +119,7 @@ function Looms({ uid, machineId, children }: { uid: string; machineId: string | 
       // A failed unlisten (the IPC already gone) leaves a listener that `live` keeps inert.
       for (const stop of unlisten) stop.then((fn) => fn?.()).catch(() => {})
     }
-  }, [])
+  }, [loadDisk])
 
   const configsReady = machineId !== null && configs?.machineId === machineId
   const byLoom = configsReady ? configs?.byLoom : undefined
@@ -141,8 +152,8 @@ function Looms({ uid, machineId, children }: { uid: string; machineId: string | 
 
   const ready = memberships !== null && myRequests !== null
   const value = useMemo<LoomsState>(
-    () => ({ ready, configsReady, mine, ...requests, runtimeStatus: status, progress, diskUsage }),
-    [ready, configsReady, mine, requests, status, progress, diskUsage],
+    () => ({ ready, configsReady, mine, ...requests, runtimeStatus: status, progress, diskUsage, refreshDisk, deleteModel }),
+    [ready, configsReady, mine, requests, status, progress, diskUsage, refreshDisk, deleteModel],
   )
   return <LoomsContext value={value}>{children}</LoomsContext>
 }

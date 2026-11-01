@@ -215,7 +215,7 @@ function LeaveLoom({ loom, busy, onLeave }: { loom: Loom; busy: boolean; onLeave
         Leave loom
       </button>
       <div className="confirm" id="leave-confirm" hidden={!open}>
-        <span>Your machine stops serving {loom.name}.</span>
+        <span>Your machine stops serving {loom.name}. Its model stays on this machine.</span>
         <button
           type="button" className="btn btn--glass btn--xs"
           onClick={() => {

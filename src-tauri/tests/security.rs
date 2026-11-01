@@ -880,3 +880,68 @@ async fn engine_lan_rule_holds_beside_a_split_internet_loom() {
     }
     relay.shutdown().await.expect("stop the relay");
 }
+
+/// A split internet loom's worker holds a client connection to its head, its chat rides it, and the
+/// split keeps serving.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the fetched engine; downloads the fixture model once"]
+async fn engine_split_worker_holds_its_head_and_both_keep_serving() {
+    let _one = SERIAL.lock().await;
+    let relay = spawn_relay_http(&local_relay())
+        .await
+        .expect("a local iroh relay");
+    let relay_url: RelayUrl = format!("http://{}", relay.http_addr().expect("the relay address"))
+        .parse()
+        .unwrap();
+    let a = Machine::start("a", Some(relay_url.clone())).await;
+    let b = Machine::start("b", Some(relay_url)).await;
+    // A worker, B head, split loom only, in the order of engine_lan_rule_holds_beside_a_split_internet_loom.
+    a.runtime
+        .sync(vec![split_loom(&b, vec![b.internet_peer()])])
+        .await;
+    a.online_with_relay().await;
+    a.settled(NET_LOOM).await;
+    b.runtime
+        .sync(vec![split_loom(&b, vec![a.internet_peer()])])
+        .await;
+    b.online_with_relay().await;
+    a.runtime
+        .sync(vec![split_loom(&b, vec![b.internet_peer()])])
+        .await;
+
+    let head = b.serving(NET_LOOM).await;
+    assert!(head.is_head, "{head:?}");
+    let worker = a.serving(NET_LOOM).await;
+    assert!(!worker.is_head, "{worker:?}");
+    let held = tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            if let Some(c) = a
+                .transport()
+                .connection_to(b.node_id, ALPN_HTTP, Mode::Internet)
+                && c.side().is_client()
+            {
+                break c;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("A holds a client connection to its head");
+    assert!(!held.paths().is_empty());
+    let answer = a
+        .chat(NET_LOOM, "Once upon a time", false)
+        .send()
+        .await
+        .expect("chat");
+    assert!(answer.status().is_success());
+    assert_eq!(
+        a.transport()
+            .connection_to(b.node_id, ALPN_HTTP, Mode::Internet)
+            .unwrap()
+            .stable_id(),
+        held.stable_id(),
+        "the chat rode the held connection"
+    );
+    assert!(b.loom(NET_LOOM).state == LoomState::Serving);
+    relay.shutdown().await.expect("stop the relay");
+}

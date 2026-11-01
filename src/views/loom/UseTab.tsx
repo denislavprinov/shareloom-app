@@ -6,7 +6,7 @@ import { Icon } from '../../components/Icon'
 import { subscribePresence } from '../../data/presence'
 import type { Loom, Presence } from '../../data/types'
 import { endpointInfo, type EndpointInfo } from '../../ipc/commands'
-import { ChatError, streamChat, type ChatMessage } from '../../runtime/chat'
+import { ChatError, streamChat, type ChatMessage, type ChatStatus } from '../../runtime/chat'
 import { resubscribing } from '../common/background'
 import { CopyButton } from '../common/CopyButton'
 import { maskKey } from '../common/format'
@@ -32,6 +32,11 @@ const withoutEmptyReply = (log: ChatMessage[]) => {
   return last?.role === 'assistant' && last.content === '' ? log.slice(0, -1) : log
 }
 
+/** What the bubble says while a reply has no words yet. */
+const waitText = (wait: ChatStatus): string => wait.kind === 'thinking'
+  ? 'Thinking'
+  : `Reading the chat, ${Math.min(100, Math.round((100 * wait.processed) / wait.total))}%`
+
 /** The mockup's snippet; the loom ID is the model name on the local endpoint. */
 const curlFor = (url: string, loomId: string) =>
   `curl ${url}/chat/completions \\\n  -H "Authorization: Bearer $SHARELOOM_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "${loomId}", "messages": [{"role": "user", "content": "Hello"}]}'`
@@ -45,6 +50,7 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
   const [log, setLog] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [wait, setWait] = useState<ChatStatus | null>(null)
   const [chatError, setChatError] = useState<string | null>(null)
   const reply = useRef<AbortController | null>(null)
   const logEl = useRef<HTMLOListElement>(null)
@@ -79,13 +85,14 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
     setLog([...history, { role: 'assistant', content: '' }])
     setDraft('')
     setChatError(null)
+    setWait(null)
     const ac = new AbortController()
     reply.current = ac
     setStreaming(true)
     try {
       const info = endpoint ?? (await endpointInfo())
       await streamChat({
-        url: info.url, apiKey: info.apiKey, loomId: loom.id, messages: history, signal: ac.signal,
+        url: info.url, apiKey: info.apiKey, loomId: loom.id, messages: history, signal: ac.signal, onStatus: setWait,
         onDelta: (text) => setLog((cur) => {
           const last = cur.at(-1)
           return last?.role === 'assistant' ? [...cur.slice(0, -1), { ...last, content: last.content + text }] : cur
@@ -133,8 +140,11 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
               >
                 <span className="msg__who">{m.role === 'user' ? 'You' : <><i className="dot" />{model.name}</>}</span>
                 {m.content === '' ? (
-                  // Waiting for the first word (Qwen3 thinks first): an empty reply, nothing to read.
-                  <span className="bubble typing" aria-hidden="true"><i /><i /><i /></span>
+                  // Waiting for the first word: the dots, and what the wait is once the engine says.
+                  <span className="bubble typing">
+                    <span className="typing__dots" aria-hidden="true"><i /><i /><i /></span>
+                    {wait && <span className="typing__label" role="status">{waitText(wait)}</span>}
+                  </span>
                 ) : (
                   <p className="bubble" style={{ whiteSpace: 'pre-wrap' }}>{m.content}</p>
                 )}

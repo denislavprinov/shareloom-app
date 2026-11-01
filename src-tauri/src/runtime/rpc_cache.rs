@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
+#[cfg(any(test, feature = "test-harness"))]
+use std::io::BufWriter;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -374,17 +376,50 @@ fn layer_of(name: &str) -> Option<u32> {
     (il.to_string() == index).then_some(il)
 }
 
+/// The tensor a split's head keeps: `output.weight`, or the embedding a tied model uses for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputTensor {
+    pub name: &'static str,
+    pub nbytes: u64,
+}
+
+/// `output.weight` when the table has it, else `token_embd.weight`, else `None`.
+pub fn output_tensor(tensors: &[TensorInfo]) -> Option<OutputTensor> {
+    let find = |name: &'static str| {
+        tensors
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| OutputTensor {
+                name,
+                nbytes: t.nbytes,
+            })
+    };
+    find(OUTPUT).or_else(|| find(TOKEN_EMBD))
+}
+
+/// The tensor the head of a split on this model file keeps (blocking IO). A table that can't be read
+/// is a warning and `None`: the head then leaves the tensor on its last worker, as an older head does.
+pub fn head_output_tensor(path: &Path) -> Option<OutputTensor> {
+    match read_tensor_table(path) {
+        Ok(tensors) => output_tensor(&tensors),
+        Err(e) => {
+            log::warn!("{}: no tensor table: {e:#}", path.display());
+            None
+        }
+    }
+}
+
 /// The tensors of `set` the engine looks up by hash, in table order: those over `HASH_THRESHOLD` in one
 /// of its layers, and with the output layer `output.weight`, or `token_embd.weight` when the model has
 /// no `output.weight` (llama.cpp loads tied embeddings again on the output device).
 pub fn select<'a>(tensors: &'a [TensorInfo], set: &LayerSet) -> Vec<&'a TensorInfo> {
-    let has_output = tensors.iter().any(|t| t.name == OUTPUT);
+    let output = output_tensor(tensors).map(|o| o.name);
     tensors
         .iter()
         .filter(|t| t.nbytes > HASH_THRESHOLD)
         .filter(|t| {
             layer_of(&t.name).is_some_and(|il| set.layers.contains(&il))
-                || (set.output && (t.name == OUTPUT || (!has_output && t.name == TOKEN_EMBD)))
+                || (set.output && output == Some(t.name.as_str()))
         })
         .collect()
 }
@@ -607,6 +642,88 @@ fn write_index(dir: &Path, index: &BTreeSet<String>) -> io::Result<()> {
         .inspect_err(|_| {
             let _ = fs::remove_file(&part);
         })
+}
+
+/// A copy of the GGUF `src` at `dst` without the tensor `name`, as a tied model's file looks: the header
+/// rewritten and the other tensors at consecutive padded offsets, since the GGUF reader rejects gaps.
+#[cfg(any(test, feature = "test-harness"))]
+pub fn gguf_without_tensor(src: &Path, dst: &Path, name: &str) -> anyhow::Result<()> {
+    let tensors = read_tensor_table(src)?;
+    ensure!(
+        tensors.iter().any(|t| t.name == name),
+        "{} has no tensor {name}",
+        src.display()
+    );
+    ensure!(
+        tensors.iter().all(|t| t.nbytes > 0),
+        "{}: a tensor of unknown size",
+        src.display()
+    );
+    let mut file = File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let len = file.metadata()?.len();
+    let mut r = Reader {
+        inner: BufReader::new(file.try_clone()?),
+        pos: 0,
+        len,
+    };
+    let magic_version = r.array::<8>()?;
+    let n_tensors = r.u64()?;
+    let n_kv = r.u64()?;
+    let kv_start = r.pos;
+    let mut alignment = GGUF_DEFAULT_ALIGNMENT;
+    for _ in 0..n_kv {
+        let key = r.string()?;
+        let value_type = r.u32()?;
+        if key == GGUF_ALIGNMENT_KEY {
+            alignment = u64::from(r.u32()?);
+        } else {
+            r.skip_value(value_type)?;
+        }
+    }
+    let mut kv = vec![0; usize::try_from(r.pos - kv_start)?];
+    file.seek(SeekFrom::Start(kv_start))?;
+    file.read_exact(&mut kv)?;
+
+    let mut head = Vec::new();
+    head.extend_from_slice(&magic_version);
+    head.extend_from_slice(&(n_tensors - 1).to_le_bytes());
+    head.extend_from_slice(&n_kv.to_le_bytes());
+    head.extend_from_slice(&kv);
+    let kept: Vec<&TensorInfo> = tensors.iter().filter(|t| t.name != name).collect();
+    let mut offset = 0u64;
+    for t in &kept {
+        head.extend_from_slice(&(t.name.len() as u64).to_le_bytes());
+        head.extend_from_slice(t.name.as_bytes());
+        head.extend_from_slice(&(t.dims.len() as u32).to_le_bytes());
+        for d in &t.dims {
+            head.extend_from_slice(&d.to_le_bytes());
+        }
+        head.extend_from_slice(&t.type_id.to_le_bytes());
+        head.extend_from_slice(&offset.to_le_bytes());
+        offset = (offset + t.nbytes).next_multiple_of(alignment);
+    }
+    head.resize(
+        usize::try_from((head.len() as u64).next_multiple_of(alignment))?,
+        0,
+    );
+
+    let mut out =
+        BufWriter::new(File::create(dst).with_context(|| format!("create {}", dst.display()))?);
+    out.write_all(&head)?;
+    for t in &kept {
+        file.seek(SeekFrom::Start(t.offset))?;
+        let copied = io::copy(&mut (&mut file).take(t.nbytes), &mut out)?;
+        ensure!(
+            copied == t.nbytes,
+            "{}: read {copied} of {} bytes",
+            t.name,
+            t.nbytes
+        );
+        let pad = t.nbytes.next_multiple_of(alignment) - t.nbytes;
+        out.write_all(&vec![0; usize::try_from(pad)?])?;
+    }
+    out.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -868,6 +985,50 @@ mod tests {
     }
 
     #[test]
+    fn output_tensor_is_output_weight_or_the_tied_embedding() {
+        let t = vec![
+            info("token_embd.weight", &[2048, 8192]),
+            info("output.weight", &[2048, 4096]),
+        ];
+        assert_eq!(
+            output_tensor(&t),
+            Some(OutputTensor {
+                name: "output.weight",
+                nbytes: 2048 * 4096 * 4
+            })
+        );
+        assert_eq!(
+            output_tensor(&t[..1]),
+            Some(OutputTensor {
+                name: "token_embd.weight",
+                nbytes: 2048 * 8192 * 4
+            })
+        );
+        assert_eq!(output_tensor(&[info("blk.0.attn_q.weight", &[8])]), None);
+    }
+
+    /// `None` is the head leaving the tensor on its last worker, never a dead loom.
+    #[test]
+    fn head_output_tensor_reads_the_table_or_gives_none() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(head_output_tensor(&root.path().join("missing.gguf")), None);
+
+        let garbage = root.path().join("garbage.gguf");
+        fs::write(&garbage, b"this is not a gguf file").unwrap();
+        assert_eq!(head_output_tensor(&garbage), None);
+
+        let model = root.path().join("model.gguf");
+        seed_model(&model);
+        assert_eq!(
+            head_output_tensor(&model),
+            Some(OutputTensor {
+                name: "output.weight",
+                nbytes: 10_649_600
+            })
+        );
+    }
+
+    #[test]
     fn seed_writes_hash_named_files_atomically() {
         let root = tempfile::tempdir().unwrap();
         let gguf = root.path().join("model.gguf");
@@ -954,6 +1115,55 @@ mod tests {
             prune(&root.path().join("missing"), &HashSet::new()).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn gguf_without_tensor_leaves_no_gap() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = (root.path().join("src.gguf"), root.path().join("dst.gguf"));
+        seed_model(&src);
+        gguf_without_tensor(&src, &dst, "blk.3.attn_norm.weight").unwrap();
+        let (from, to) = (
+            read_tensor_table(&src).unwrap(),
+            read_tensor_table(&dst).unwrap(),
+        );
+        assert_eq!(
+            names(to.iter().collect()),
+            ["blk.3.attn_q.weight", "output.weight"]
+        );
+        // The same bytes, the last tensor ending the file, each tensor right after the one before.
+        let (src_bytes, dst_bytes) = (fs::read(&src).unwrap(), fs::read(&dst).unwrap());
+        for (a, b) in [(&from[0], &to[0]), (&from[2], &to[1])] {
+            let range = |t: &TensorInfo| t.offset as usize..(t.offset + t.nbytes) as usize;
+            assert!(src_bytes[range(a)] == dst_bytes[range(b)], "{}", a.name);
+        }
+        assert_eq!(
+            to[1].offset,
+            (to[0].offset + to[0].nbytes).next_multiple_of(32)
+        );
+        assert_eq!(dst_bytes.len() as u64, to[1].offset + to[1].nbytes);
+        assert!(gguf_without_tensor(&src, &dst, "no.such.tensor").is_err());
+    }
+
+    /// Review Focus 5.
+    #[test]
+    fn a_set_without_the_output_prunes_its_seeded_file() {
+        let root = tempfile::tempdir().unwrap();
+        let gguf = root.path().join("model.gguf");
+        seed_model(&gguf);
+        let dir = root.path().join("rpc-cache").join("rpc");
+        let old = seed(&gguf, &dir, &set(&[3], true)).unwrap().hashes;
+        assert_eq!(old.len(), 2);
+        let new = seed(&gguf, &dir, &set(&[3], false)).unwrap().hashes;
+        assert_eq!(new, old[..1]);
+
+        // Another loom's keep set still protects it.
+        assert_eq!(prune(&dir, &old.iter().cloned().collect()).unwrap(), 0);
+        assert!(dir.join(&old[1]).exists());
+
+        assert_eq!(prune(&dir, &new.iter().cloned().collect()).unwrap(), 1);
+        assert_eq!(index(&dir), [new[0].clone()]);
+        assert!(!dir.join(&old[1]).exists(), "the output tensor's file");
     }
 
     #[test]

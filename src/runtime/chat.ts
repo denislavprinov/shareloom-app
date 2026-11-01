@@ -3,6 +3,9 @@
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
+/** What a reply is waiting on before its first word: the engine reading the prompt, or the model thinking. */
+export type ChatStatus = { kind: 'prompt'; processed: number; total: number } | { kind: 'thinking' }
+
 /** A failed chat: the endpoint's OpenAI error `code` (`no_machine_serving`, `invalid_api_key`, …), or ours. */
 export class ChatError extends Error {
   readonly code: string
@@ -33,7 +36,8 @@ export function parseSseLines(buffer: string): { events: string[]; rest: string 
 
 type StreamEvent = {
   error?: { code?: unknown; message?: unknown }
-  choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[]
+  choices?: { delta?: { content?: unknown; reasoning_content?: unknown }; finish_reason?: unknown }[]
+  prompt_progress?: { processed?: unknown; total?: unknown }
 }
 
 const aborted = () => new ChatError('aborted', 'The reply was stopped.')
@@ -51,7 +55,8 @@ async function errorOf(res: Response): Promise<ChatError> {
 
 /**
  * Streams one reply. `messages` is the conversation so far, ending with the new user message; the request's `model`
- * is the loom ID. Only `delta.content` reaches `onDelta` (Qwen3's `reasoning_content` comes first and is dropped).
+ * is the loom ID. Only `delta.content` reaches `onDelta`. `onStatus` hears the engine's prompt progress and, once, that
+ * the model started thinking (Qwen3's `reasoning_content` comes first; its text is dropped).
  * Throws `ChatError`: the endpoint's code, `aborted` once `signal` aborts, `network` when the endpoint can't be reached.
  */
 export async function streamChat(o: {
@@ -61,6 +66,7 @@ export async function streamChat(o: {
   messages: ChatMessage[]
   signal?: AbortSignal
   onDelta: (text: string) => void
+  onStatus?: (status: ChatStatus) => void
 }): Promise<{ finishReason: string | null }> {
   const { signal } = o
   if (signal?.aborted) throw aborted()
@@ -69,7 +75,7 @@ export async function streamChat(o: {
     res = await fetch(`${o.url}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${o.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: o.loomId, messages: o.messages, stream: true }),
+      body: JSON.stringify({ model: o.loomId, messages: o.messages, stream: true, return_progress: true }),
       signal,
     })
   } catch (e) {
@@ -88,6 +94,7 @@ export async function streamChat(o: {
   const decoder = new TextDecoder()
   let finishReason: string | null = null
   let buffer = ''
+  let thinking = false
 
   /** Handles one event; true at `[DONE]`. */
   const take = (data: string): boolean => {
@@ -102,7 +109,16 @@ export async function streamChat(o: {
       const code = typeof event.error.code === 'string' ? event.error.code : 'error'
       throw new ChatError(code, String(event.error.message ?? ''))
     }
+    const { processed, total } = event.prompt_progress ?? {}
+    if (typeof processed === 'number' && typeof total === 'number' && total > 0) {
+      o.onStatus?.({ kind: 'prompt', processed, total })
+    }
     const choice = event.choices?.[0]
+    const reasoning = choice?.delta?.reasoning_content
+    if (!thinking && typeof reasoning === 'string' && reasoning !== '') {
+      thinking = true
+      o.onStatus?.({ kind: 'thinking' })
+    }
     const content = choice?.delta?.content
     if (typeof content === 'string' && content !== '') o.onDelta(content)
     if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason

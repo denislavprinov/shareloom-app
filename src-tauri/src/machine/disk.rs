@@ -9,6 +9,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::error::CommandError;
 use crate::paths::AppPaths;
+use crate::runtime::models::is_model_id;
 
 /// What the webview gets from `model_disk_usage`, one per model file: `{ modelId, bytes, complete }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,13 +41,14 @@ pub fn free_space_for(path: &Path, disks: &[(PathBuf, u64)]) -> Option<u64> {
         .map(|&(_, free)| free)
 }
 
-/// `(modelId, complete)` for `<modelId>.gguf` and `<modelId>.gguf.part`; `None` for any other name.
+/// `(modelId, complete)` for `<modelId>.gguf` and `<modelId>.gguf.part`; `None` for any other name,
+/// and for an ID `model_delete` would refuse: the app didn't write that file.
 pub fn parse_model_file(name: &str) -> Option<(String, bool)> {
     let (model_id, complete) = match name.strip_suffix(".gguf.part") {
         Some(model_id) => (model_id, false),
         None => (name.strip_suffix(".gguf")?, true),
     };
-    (!model_id.is_empty()).then(|| (model_id.to_owned(), complete))
+    is_model_id(model_id).then(|| (model_id.to_owned(), complete))
 }
 
 #[tauri::command]
@@ -117,6 +119,8 @@ mod tests {
         );
         assert_eq!(parse_model_file("notes.txt"), None);
         assert_eq!(parse_model_file(".gguf"), None);
+        assert_eq!(parse_model_file("My Model.gguf"), None); // delete would refuse this name
+        assert_eq!(parse_model_file("x.gguf"), None); // too short to be an ID
     }
 
     // The TS `ModelFile` keys.
@@ -136,20 +140,21 @@ mod tests {
     #[test]
     fn lists_model_files() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("b.gguf.part"), [0; 5]).unwrap();
-        std::fs::write(dir.path().join("a.gguf"), [0; 3]).unwrap();
+        std::fs::write(dir.path().join("bb.gguf.part"), [0; 5]).unwrap();
+        std::fs::write(dir.path().join("aa.gguf"), [0; 3]).unwrap();
         std::fs::write(dir.path().join("notes.txt"), [0; 7]).unwrap();
-        std::fs::create_dir(dir.path().join("c.gguf")).unwrap();
+        std::fs::write(dir.path().join("My Model.gguf"), [0; 9]).unwrap();
+        std::fs::create_dir(dir.path().join("cc.gguf")).unwrap();
         assert_eq!(
             list_model_files(dir.path()).unwrap(),
             vec![
                 ModelFile {
-                    model_id: "a".into(),
+                    model_id: "aa".into(),
                     bytes: 3,
                     complete: true,
                 },
                 ModelFile {
-                    model_id: "b".into(),
+                    model_id: "bb".into(),
                     bytes: 5,
                     complete: false,
                 },

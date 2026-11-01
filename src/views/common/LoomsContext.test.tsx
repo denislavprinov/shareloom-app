@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { Timestamp } from 'firebase/firestore'
@@ -223,6 +224,51 @@ it('tracks download progress and reloads disk usage when a model completes', asy
   // A repeat of the finished event reloads nothing.
   await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 1000, total: 1000 }))
   expect(count(calls, 'model_disk_usage')).toBe(2)
+})
+
+it('deleteModel deletes, reloads the model files and forgets the model’s progress', async () => {
+  let disk: ModelFile[] = [{ modelId: 'qwen3-8b-q4km', bytes: 200, complete: false }]
+  const { calls } = mockCommands({ model_disk_usage: () => disk, model_delete: () => { disk = [] } })
+  render(tree())
+  await waitFor(() => expect(looms.diskUsage).toEqual(disk))
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 200, total: 1000 }))
+  await act(() => looms.deleteModel('qwen3-8b-q4km'))
+  expect(calls.filter((c) => c.cmd === 'model_delete').map((c) => c.args)).toEqual([{ modelId: 'qwen3-8b-q4km' }])
+  await waitFor(() => expect(looms.diskUsage).toEqual([]))
+  expect(looms.progress).toEqual({})
+})
+
+it('a refused deleteModel rejects with the core’s error and still reloads', async () => {
+  const { calls } = mockCommands({ model_delete: () => Promise.reject({ code: 'model/in-use', message: 'In use by a loom' }) })
+  render(tree())
+  await waitFor(() => expect(count(calls, 'model_disk_usage')).toBe(1))
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 200, total: 1000 }))
+  await expect(looms.deleteModel('qwen3-8b-q4km')).rejects.toEqual({ code: 'model/in-use', message: 'In use by a loom' })
+  expect(looms.progress).toEqual({ 'qwen3-8b-q4km': { bytes: 200, total: 1000 } })
+  await waitFor(() => expect(count(calls, 'model_disk_usage')).toBe(2))
+})
+
+it('refreshDisk reads the model files again', async () => {
+  const { calls } = mockCommands()
+  render(tree())
+  await waitFor(() => expect(count(calls, 'model_disk_usage')).toBe(1))
+  const { refreshDisk, deleteModel } = looms
+  act(() => looms.refreshDisk())
+  await waitFor(() => expect(count(calls, 'model_disk_usage')).toBe(2))
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 1, total: 2 }))
+  expect(looms.refreshDisk).toBe(refreshDisk)   // an unstable one loops: ModelFiles' effect → read → new value → effect
+  expect(looms.deleteModel).toBe(deleteModel)
+})
+
+// `main.tsx` mounts under StrictMode; `tree()` alone doesn't, so nothing else here catches a guard its cleanup leaves false.
+it('reads and listens under StrictMode', async () => {
+  const disk: ModelFile[] = [{ modelId: 'qwen3-8b-q4km', bytes: 200, complete: false }]
+  mockCommands({ model_disk_usage: () => disk })
+  render(<StrictMode>{tree()}</StrictMode>)
+  await waitFor(() => expect(looms.diskUsage).toEqual(disk))
+  await waitFor(() => expect(looms.runtimeStatus).toEqual({ looms: [], nodeAddr: null }))
+  await act(() => emitMockEvent('model://progress', { modelId: 'qwen3-8b-q4km', bytes: 300, total: 1000 }))
+  expect(looms.progress).toEqual({ 'qwen3-8b-q4km': { bytes: 300, total: 1000 } })
 })
 
 it('unsubscribes on unmount and on uid change', () => {

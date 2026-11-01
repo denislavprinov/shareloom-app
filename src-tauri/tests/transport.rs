@@ -12,8 +12,8 @@ use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr, Watcher
 use shareloom_app_lib::runtime::engine::ENGINE_BUILD;
 use shareloom_app_lib::runtime::reasons::{ENGINE_MISMATCH, NOT_SERVING};
 use shareloom_app_lib::runtime::transport::{
-    ALPN_HTTP, ALPN_RPC, Allowlist, BiStream, Hello, Inbound, Mode, OpenError, PeerAddr,
-    RPC_SPLIT_ONLY, SharedAllowlist, Transport, accept_hello, pipe_to_local,
+    ALPN_HTTP, ALPN_RPC, Allowlist, BiStream, HeadHold, Hello, HoldState, Inbound, Mode, OpenError,
+    PeerAddr, RPC_SPLIT_ONLY, SharedAllowlist, Transport, accept_hello, pipe_to_local,
 };
 use shareloom_app_lib::runtime::{
     HeadRef, Layout, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom,
@@ -790,5 +790,300 @@ async fn lan_rpc_still_refuses_relay_and_public_addrs_while_internet_bound() -> 
     assert_eq!(b.inbound.rpc_calls.load(Ordering::SeqCst), 1);
 
     relay.shutdown().await?;
+    Ok(())
+}
+
+/// Waits up to 15 s for the hold's state to pass `pred`.
+async fn wait_for_state(hold: &HeadHold, pred: impl Fn(&HoldState) -> bool) -> anyhow::Result<()> {
+    let mut state = hold.watch();
+    tokio::time::timeout(Duration::from_secs(15), state.wait_for(|s| pred(s)))
+        .await
+        .with_context(|| format!("hold state after 15 s: {:?}", hold.state()))??;
+    Ok(())
+}
+
+/// The head `a` and the worker `b` of the split internet loom `LOOM`, both online on the relay at `url`.
+async fn hold_pair(url: RelayUrl) -> anyhow::Result<(Node, Node)> {
+    let a = internet_node("machine-a", url.clone()).await?;
+    let b = internet_node("machine-b", url).await?;
+    online(&a).await?;
+    online(&b).await?;
+    a.sync(&[loom(
+        LOOM,
+        NetworkMode::Internet,
+        Layout::Split,
+        &[&b],
+        Some(&a),
+    )]);
+    b.sync(&[loom(
+        LOOM,
+        NetworkMode::Internet,
+        Layout::Split,
+        &[&a],
+        Some(&a),
+    )]);
+    Ok((a, b))
+}
+
+#[tokio::test]
+async fn hold_is_a_client_connection_with_no_stream() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    let conn = b
+        .transport
+        .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+        .expect("cached");
+    assert!(conn.side().is_client());
+    assert_eq!(a.inbound.calls(), 0, "a hold opens no stream");
+    // A chat-style stream reuses the held connection.
+    let s = b
+        .transport
+        .open(Mode::Internet, &by_relay(&a), ALPN_HTTP, &hello(LOOM))
+        .await?;
+    assert_eq!(round_trip(s, b"hi").await?, b"hi");
+    assert_eq!(a.inbound.http_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        b.transport
+            .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+            .unwrap()
+            .stable_id(),
+        conn.stable_id()
+    );
+    relay.shutdown().await?;
+    Ok(())
+}
+
+/// A head's first presence write can lack its relay URL, and a hold keeps its first address.
+#[tokio::test]
+async fn hold_reaches_a_head_whose_address_has_no_relay() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let unreachable = PeerAddr {
+        node_id: a.id,
+        addr: Some(EndpointAddr::new(a.id).with_ip_addr("203.0.113.7:4433".parse()?)),
+    };
+    let hold = b.transport.hold(unreachable, LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hold_by_non_member_is_refused_at_handshake() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    // a syncs the loom WITHOUT b; b syncs it with a as head
+    a.sync(&[loom(
+        LOOM,
+        NetworkMode::Internet,
+        Layout::Split,
+        &[],
+        Some(&a),
+    )]);
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| matches!(s, HoldState::Refused(_))).await?;
+    assert_eq!(hold.state(), HoldState::Refused("not a member".into()));
+    // The backoff holds the next dial back (2 s after a first refusal): it doesn't spin.
+    let mut state = hold.watch();
+    state.mark_unchanged();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), state.changed())
+            .await
+            .is_err(),
+        "the hold redialled at once: {:?}",
+        hold.state()
+    );
+    assert_eq!(a.inbound.calls(), 0);
+    assert!(
+        b.transport
+            .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+            .is_none()
+    );
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hold_grants_no_capability() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    // A stream on the held connection itself meets the same checks.
+    let held = b
+        .transport
+        .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+        .expect("cached");
+    let other = b
+        .transport
+        .open(Mode::Internet, &by_relay(&a), ALPN_HTTP, &hello(OTHER_LOOM))
+        .await;
+    assert_eq!(refusal(other), "not a member of this loom");
+    assert_eq!(a.inbound.http_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        b.transport
+            .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+            .unwrap()
+            .stable_id(),
+        held.stable_id()
+    );
+    // b tries RPC towards the head
+    let rpc = b
+        .transport
+        .rpc_tunnel(Mode::Internet, &by_relay(&a), hello(LOOM))
+        .await
+        .expect_err("rpc to the head");
+    assert_eq!(
+        rpc.downcast_ref::<OpenError>(),
+        Some(&OpenError::Refused("this machine is the head".into()))
+    );
+    assert_eq!(a.inbound.rpc_calls.load(Ordering::SeqCst), 0);
+    // and the head's own RPC to b still works over its own dial
+    *b.inbound.rpc.lock().unwrap() = RpcBehaviour::Echo;
+    let s = a
+        .transport
+        .open(Mode::Internet, &by_relay(&b), ALPN_RPC, &hello(LOOM))
+        .await?;
+    assert_eq!(round_trip(s, b"rpc").await?, b"rpc");
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn revalidate_closes_a_removed_members_hold() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    a.sync(&[]);
+    a.transport.revalidate();
+    wait_for_state(&hold, |s| *s != HoldState::Held).await?;
+    // The head's close carries 403, and so does each redial's (≤ 2 s backoff).
+    wait_for_state(&hold, |s| *s == HoldState::Refused("not a member".into())).await?;
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropping_a_hold_keeps_the_cached_connection() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    let id = b
+        .transport
+        .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+        .unwrap()
+        .stable_id();
+    drop(hold);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let conn = b
+        .transport
+        .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+        .expect("still cached");
+    assert_eq!(conn.stable_id(), id);
+    assert!(conn.close_reason().is_none());
+    relay.shutdown().await?;
+    Ok(())
+}
+
+/// A dropped hold stops dialling: the head closes the connection and takes the member back, and a
+/// live loop would redial within its 2 s backoff.
+#[tokio::test]
+async fn dropping_a_hold_stops_its_redials() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    let conn = b
+        .transport
+        .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+        .expect("cached");
+    drop(hold);
+    a.sync(&[]);
+    a.transport.revalidate();
+    tokio::time::timeout(Duration::from_secs(10), conn.closed())
+        .await
+        .context("the head's close")?;
+    a.sync(&[loom(
+        LOOM,
+        NetworkMode::Internet,
+        Layout::Split,
+        &[&b],
+        Some(&a),
+    )]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        b.transport
+            .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+            .is_none(),
+        "it redialled"
+    );
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hold_survives_a_rebind() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let hold = b.transport.hold(by_relay(&a), LOOM.into());
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    // Kept alive, so the new connection can't land on its address.
+    let before = b
+        .transport
+        .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+        .expect("cached");
+    b.transport.set_modes(true, true).await?; // lan joins internet
+    wait_for_state(&hold, |s| *s != HoldState::Held).await?;
+    wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    assert_ne!(
+        b.transport
+            .connection_to(a.id, ALPN_HTTP, Mode::Internet)
+            .unwrap()
+            .stable_id(),
+        before.stable_id()
+    );
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hold_on_a_lan_only_endpoint_fails_closed() -> anyhow::Result<()> {
+    let a = Node::lan("machine-a").await?;
+    let b = Node::lan("machine-b").await?; // lan loom both sides
+    a.sync(&[loom(
+        LAN_LOOM,
+        NetworkMode::Lan,
+        Layout::Split,
+        &[&b],
+        Some(&a),
+    )]);
+    b.sync(&[loom(
+        LAN_LOOM,
+        NetworkMode::Lan,
+        Layout::Split,
+        &[&a],
+        Some(&a),
+    )]);
+    let hold = b.transport.hold(a.lan_addr(), LAN_LOOM.into());
+    wait_for_state(&hold, |s| matches!(s, HoldState::Failed(_))).await?;
+    assert_eq!(hold.state(), HoldState::Failed("mode off".into()));
+    assert!(
+        b.transport
+            .connection_to(a.id, ALPN_HTTP, Mode::Lan)
+            .is_none(),
+        "no lan connection either"
+    );
     Ok(())
 }
