@@ -20,7 +20,8 @@ The app's relay is `SHARELOOM_RELAY_URL`, else `https://relay.loomshare.app`.
 | `IROH_QUIC_CERT`, `IROH_QUIC_KEY` | unset | QAD runs only when both are set |
 | `IROH_CLIENT_RX_BPS` | `2097152` | per-client receive limit in bytes per second; `0` means no limit. Over a relay path it also bounds split looms' first loads and long prompts |
 
-`compose.yaml` sets the first two and both certificate paths. On the first boot Caddy has no certificate
+`compose.yaml` sets the first two and both certificate paths, and passes `IROH_CLIENT_RX_BPS` from the
+shell or the `.env` next to it (else `2097152`). On the first boot Caddy has no certificate
 yet: the relay checks every 30 s and logs `QAD waiting for <cert> and <key>: <reason>` until it can open both files.
 
 ## 1. Check the files locally
@@ -75,6 +76,26 @@ docker compose logs relay | grep -i quic
 
 Expected: `200`, then `204`, and a log line `QAD (QUIC address discovery) listening on …:7842`.
 Plan 3 Task 4's `--relay-only` run connects through `https://<domain>`.
+
+## Changing the client limit
+
+`IROH_CLIENT_RX_BPS` caps what each client sends into the relay. A split loom whose worker and head talk
+over the relay moves about 840 KB per generated token with gpt-oss 20B (the worker returns the logits),
+so the default 2 MiB/s holds it to about 0.4 s per token for the transfer alone. A value above the
+members' upload speeds gains nothing; 10 MiB/s (`10485760`) covers home connections. Every relayed byte
+also crosses the VPS twice (in and out), against its monthly traffic.
+
+Copy the new `compose.yaml` to the VPS (step 3's `rsync`), then on the VPS, in `shareloom-relay/`:
+
+```sh
+echo 'IROH_CLIENT_RX_BPS=10485760' >> .env
+docker compose up -d
+docker compose exec relay env | grep IROH_CLIENT_RX_BPS
+```
+
+Expected: compose recreates the `relay` container (no rebuild), and the last line prints
+`IROH_CLIENT_RX_BPS=10485760`. The relay is down for the few seconds the container restarts; clients
+reconnect to it on their own.
 
 ## Changing the domain
 

@@ -25,6 +25,7 @@ services:
     environment:
       SPEED_BIND: 0.0.0.0:8080
       IROH_RELAY_BIND: 0.0.0.0:3340
+      IROH_CLIENT_RX_BPS: ${IROH_CLIENT_RX_BPS:-2097152}
       IROH_QUIC_CERT: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${RELAY_DOMAIN}/${RELAY_DOMAIN}.crt
       IROH_QUIC_KEY: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${RELAY_DOMAIN}/${RELAY_DOMAIN}.key
     volumes:
