@@ -181,6 +181,21 @@ pub fn output_on_head_args(
     }
 }
 
+/// The flags that stop a split internet head saving and restoring model state: context checkpoints
+/// and the prompt cache read a recurrent model's state from every worker by blocking RPC, on every
+/// request. On Qwen3.8 that is 49 MB per worker whatever the prompt's length, and it crossed a relayed
+/// worker's uplink for 127–207 s before the first token. The cost: a follow-up decodes the whole chat
+/// again. A lan link or a head alone moves that state cheaply or not at all, so both keep the reuse.
+pub fn no_state_saves_args(split_internet: bool, has_workers: bool) -> Vec<String> {
+    if split_internet && has_workers {
+        ["--ctx-checkpoints", "0", "--cache-ram", "0"]
+            .map(str::to_owned)
+            .into()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Whether the dev override `SHARELOOM_SPLIT_OUTPUT_ON_WORKER` (runtime, any non-empty value) is set:
 /// the head then leaves the output on its last worker, for the two-machine script's before-and-after
 /// run.
@@ -1517,6 +1532,10 @@ async fn reload<E: LanEnv + 'static>(
     if let Some(output) = job.output.filter(|_| !extra.is_empty()) {
         log::info!("{}", head_keeps_line(&job.loom_id, output));
     }
+    extra.extend(no_state_saves_args(
+        job.split_internet,
+        !tunnels.ports.is_empty(),
+    ));
     let args = LlamaServerArgs {
         model: env.model_path(&job.model),
         port,
@@ -2501,6 +2520,16 @@ mod tests {
     }
 
     #[test]
+    fn no_state_saves_only_for_a_split_internet_head_with_workers() {
+        assert_eq!(
+            no_state_saves_args(true, true),
+            ["--ctx-checkpoints", "0", "--cache-ram", "0"]
+        );
+        assert!(no_state_saves_args(true, false).is_empty(), "alone");
+        assert!(no_state_saves_args(false, true).is_empty(), "lan");
+    }
+
+    #[test]
     fn output_on_worker_override_is_any_non_empty_value() {
         for (value, expected) in [
             (None, false),
@@ -3251,7 +3280,17 @@ mod tests {
             let (to_b, _) = last_tunnel(&calls, "machine-b");
             assert_eq!(to_b, (node("machine-b"), Some([18, 35]), false, false));
             let head = &calls.heads[0];
-            assert_eq!(head.extra, ["-ot", "^output\\.weight$=MTL0"]);
+            assert_eq!(
+                head.extra,
+                [
+                    "-ot",
+                    "^output\\.weight$=MTL0",
+                    "--ctx-checkpoints",
+                    "0",
+                    "--cache-ram",
+                    "0"
+                ]
+            );
             assert_eq!(head.extra[1].split_once('=').unwrap().1, head.devices[0]);
         }
         runner.stop().await;
@@ -3322,7 +3361,10 @@ mod tests {
         settle().await;
         {
             let calls = calls(&log);
-            assert_eq!(calls.heads[0].extra, Vec::<String>::new());
+            assert_eq!(
+                calls.heads[0].extra,
+                ["--ctx-checkpoints", "0", "--cache-ram", "0"]
+            );
             let (to_b, _) = last_tunnel(&calls, "machine-b");
             assert_eq!(to_b, (node("machine-b"), Some([18, 35]), true, false));
         }

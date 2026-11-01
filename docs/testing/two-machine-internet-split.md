@@ -174,6 +174,36 @@ owning task's code before the release.
     - Bytes in unchanged: the flag isn't taking effect on this model; file it with A's engine log.
       Bytes gone but ms per token not lower: A's GPU is slower at the output multiplication than the
       link was; file it with both machines' models.
+15. **No state saves, before and after.** Run on a recurrent model (`qwen3.8-27b-q4km`), best with
+    one worker on the relay. Only the head needs the new build for this step; a worker uses the head's
+    flags and its own Use tab.
+    - Keep the head on the same machine: pause the loom on every worker first, because a worker claims
+      an empty head at once and the old head doesn't take it back. Then quit the app on the head,
+      start the new build, wait until it holds the head, and resume the workers.
+    - Check the flags on the head: `ps ax | grep -- --ctx-checkpoints` shows `--ctx-checkpoints 0
+      --cache-ram 0`. A lan loom's head and a head serving alone don't have them.
+    - From a worker, run this once per prompt, in this order: the same short prompt twice, then a
+      different one. Record first-token time (the time of the first `data:` line with `content` or
+      `reasoning_content`), `prompt_ms` and `predicted_per_token_ms`.
+      ```sh
+      curl -sN "$URL/chat/completions" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+        -d '{"model":"<loomId>","messages":[{"role":"user","content":"What is the capital of France? One word."}],"max_tokens":20,"stream":true}' \
+        | while IFS= read -r line; do printf '%s %s\n' "$(date +%T)" "$line"; done
+      ```
+    - Before the flags (2026-11-01, three machines, one relayed): 127–207 s to the first token, and a
+      direct worker's app process moved about 48 MB per save (`nettop -P -x -m udp -L 1 -J
+      bytes_in,bytes_out -p <pid>`, once a second).
+    - Expected after: no 48 MB bursts on a direct worker; first token about 6–15 s (modelled);
+      `predicted_per_token_ms` unchanged.
+    - Then measure the cost: send 4 follow-ups in one chat from the Use tab and record each first-token
+      time and the chat's tokens (`usage.prompt_tokens` from the same curl with the history). Expect
+      it to grow with the chat, about 40–70 ms per token on that loom (modelled), so it passes the old
+      127–207 s near 3,000 tokens.
+    - In the Use tab, the reply's bubble says "Reading the chat, N%", then "Thinking", until the first
+      word.
+    - Bursts still there: the head isn't running the flags, or another member holds the head. Record
+      the path, the machines and each first-token time under the Runs table, in the row "Split (no
+      state saves, same path)".
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).
@@ -217,7 +247,7 @@ code, its own plan). If it stays relayed: go to step 12.
 
 Record each run: the date, the three machines (model, OS, memory given), the networks, the build,
 each step's result (match, or the bug filed), and one table with the copies numbers from
-`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13 and 14:
+`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13, 14 and 15:
 
 | Mode | Time to headers | Tokens/s | First-load time |
 |---|---|---|---|
@@ -230,6 +260,7 @@ each step's result (match, or the bug filed), and one table with the copies numb
 | Split (relay, trial relay, step 13 after) | | | |
 | Split (output on worker, same path) | | | |
 | Split (output on head, same path) | | | |
+| Split (no state saves, same path) | | | |
 
 - Step 11: the path type, the RTT and ms/token.
 - Step 11: also the `upnpc` result and the outcome's name from Reading step 11.
@@ -238,4 +269,6 @@ each step's result (match, or the bug filed), and one table with the copies numb
   and after, and the decision.
 - Step 14: the path, the RTT, median ms/token and the bytes into A's `shareloom-llama-server`, before
   and after.
+- Step 15: the path, each first-token time before and after, and each follow-up's first-token time
+  with the chat's tokens.
 - _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6; step 14: the output-on-head plan, Task 4).
