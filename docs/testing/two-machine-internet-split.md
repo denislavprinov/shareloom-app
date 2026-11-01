@@ -50,8 +50,8 @@ owning task's code before the release.
 5. **Relay only.** Block outgoing UDP on A as in `two-machine-internet.md` step 4, but don't pause
    A as that step does: a paused machine leaves the split set. Repeat step 4, then remove the rule.
    - Expected: chat still works, through the relay, slower. Record step 4's numbers in the row
-     Split (relay). A reload over the relay is bounded by the relay's 2 MiB/s per-client cap
-     (`IROH_CLIENT_RX_BPS`).
+     Split (relay). A reload over the relay is bounded by the relay's per-client cap
+     (`IROH_CLIENT_RX_BPS`, 10 MiB/s on the deployed relay).
 6. **Standby.** C joins the loom (A approves), downloads the model and comes online.
    - Expected: C shows "Standing by" in the members table on A, B and C, and C's presence carries
      `standby: true`. A's and B's `shareloom-llama-server` and `shareloom-rpc-server` don't restart,
@@ -77,7 +77,11 @@ owning task's code before the release.
       ports. Nothing on `*`, `0.0.0.0` or a LAN or public address.
 11. **Direct path from the worker's hold.** B stays on the phone hotspot. On A's router, delete stale
     UPnP/NAT-PMP entries for A (Deco app → Advanced → UPnP; the table holds 64 entries) and keep UPnP
-    on. Start the loom with A as head and watch both app logs
+    on. Run only the app on A: it has the memory for this and no more. Before starting it, check the
+    router from A, outside the app: `upnpc -l` (`brew install miniupnpc`) should name a valid IGD and
+    an `ExternalIPAddress`; `upnpc -a <A's LAN IP> 40000 40000 UDP 600`, then `upnpc -d 40000 UDP`,
+    should both succeed. Record the output. The app's own line, `UPnP mapping failed`, doesn't say
+    why. Start the loom with A as head and watch both app logs
     (`~/Library/Logs/app.shareloom.desktop/Shareloom.log`).
     - Expected on A within ~30 s of binding: `iroh address: +Ip <public ip>:<port>` (a public address:
       the port-mapped or QAD one; QAD alone gives one with no mapping at all) and a
@@ -86,33 +90,109 @@ owning task's code before the release.
       `false` and `None` mean the relay's QAD is off, `relay/DEPLOY.md`, not the NAT). On B:
       `loom <id>: holding a connection to head <short>`.
     - Expected within ~60 s of both serving, on A:
-      `iroh rpc to <B>: selected direct <B's public ip>:<port> rtt <15–40> ms` (the RPC connection,
+      `iroh rpc to <B>: selected direct <B's public ip>:<port> rtt <n> ms` (the RPC connection,
       not only the hold), and on B: `iroh http to <A>: selected direct …`. Each connection logs a
       `selected` line when it opens and one per change, so A's line comes at its dial if the hold went
-      direct first. Record the path type and RTT from those lines and ms/token (a 200-token answer
-      from B's Use tab) under the Runs table, with that run's time to headers and tokens/s in its row
-      "Split (direct, worker hold)"; compare with the "Split (relay)" row.
-    - If A never logs `new port mapping Some(…)` (a public `+Ip` alone is the QAD address;
-      `failed to get a port mapping` says why): the router (full table, UPnP off, double NAT), not
-      this feature; fix the router and rerun. A's mapping is what makes a direct path possible when
-      B's carrier NAT varies its port per destination: iroh's NAT matrix (`tests/patchbay/nat.rs`)
-      expects direct with an open head and has that pair against a typical home router ignored, with
-      the hold or without it. If A has that mapping but both sides stay `selected relay`: B's carrier
-      NAT drops inbound even to a mapped port, or A's router filters by port; file it with both logs'
-      `iroh net report` and `selected` lines. `mapping varies by dest` compares answers from several
-      relays, so with the one relay it reads `None` or `false` and says nothing about B's NAT. If
-      `selected direct` appears on B's hold but A's RPC connection stays on the relay, iroh didn't
-      propagate the path: file it with both logs (iroh's `apply_selected_path` in `remote_state.rs` is
-      expected to open the selected path on the head's RPC connection).
+      direct first. Record the path type and RTT from those lines and ms/token (below) under the Runs
+      table, with that run's time to headers and tokens/s in its row "Split (direct, worker hold)";
+      compare with the "Split (relay)" row.
+    - ms/token: from B, set `URL` and `KEY` from the Use tab's Endpoint and API key fields (the URL
+      already ends in `/v1`; the snippet shows only a `$SHARELOOM_API_KEY` placeholder), run this
+      three times and record the median of `predicted_per_token_ms`. If `timings` is null, read it
+      from the last `data:` line before `data: [DONE]` of the same request with `"stream":true`.
+      ```sh
+      curl -s "$URL/chat/completions" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+        -d '{"model":"<loomId>","messages":[{"role":"user","content":"Count from 1 to 200."}],"max_tokens":200,"temperature":0,"stream":false}' \
+        | jq '.timings | {predicted_n, predicted_per_token_ms}'
+      ```
+    - Wait 3 minutes after both serve, then read the outcome under **Reading step 11**.
+      `grep -c 'iroh::_events' Shareloom.log` should be above 0 on both machines. If it's 0, the event
+      records don't reach the log: file it, and read the table from the `selected` lines alone.
+12. **Round trip to candidate relays, before renting anything.** Only if step 11 ended on the relay.
+    On A at home and on B on the hotspot, run this three times, some minutes apart. Each line is the
+    host, its median over the connects that worked, and how many of the 11 worked: curl reports
+    `time_connect` as 0 when the connection fails, so those are left out. `none 0/11` means no
+    connection, and a low count means a flaky host, whatever its median.
+    ```sh
+    for host in relay.loomshare.app hel1-speed.hetzner.com nbg1-speed.hetzner.com fsn1-speed.hetzner.com 194.68.225.10 lgbg.alphavps.com 193.9.47.3; do
+      for i in 1 2 3 4 5 6 7 8 9 10 11; do
+        curl -sI -o /dev/null --connect-timeout 5 -m 8 -w '%{time_namelookup} %{time_connect}\n' "http://$host/"
+      done | awk '$2>0 {printf "%.1f\n", ($2-$1)*1000}' | sort -n \
+        | awk -v host="$host" '{v[NR]=$0} END {print host, (NR ? (v[int((NR+1)/2)]+v[int(NR/2)+1])/2 : "none"), NR "/11"}'
+    done
+    ```
+    - Record each host's median per machine. A relay path is two legs, so each host's estimate is
+      A's value + B's value. The gap is the step 11 `selected relay` rtt minus the
+      `relay.loomshare.app` sum: that's what the relay itself may add, and it's unknown whether it
+      moves with the relay. An estimate is a host's sum plus the gap.
+    - Decision: if `relay.loomshare.app`'s sum minus the best host's sum is at least 10% of step
+      11's relayed ms/token, go to step 13 with that host's provider. Otherwise stop: record the
+      numbers and keep the relay where it is.
+    - Expected from A's side, as of 2026-11-01: about 5 ms to Sofia, 35–45 ms to Germany, about 60 ms
+      to Helsinki. B's side has never been measured.
+13. **A trial relay, before and after.** Deploy the trial host (`relay/DEPLOY.md`, Moving the relay,
+    "Trial name"). Take the "before" on the current relay the same day, with the same model, build
+    and prompt, if step 11's numbers are older. Then quit the app on A and on B and restart both with
+    `SHARELOOM_RELAY_URL=https://relay-next.loomshare.app SHARELOOM_IROH_RELAY_URL=https://relay-next.loomshare.app npm run tauri dev`.
+    Both machines must use it, or the numbers mix two relays.
+    - Expected on each machine: `iroh address: +Relay https://relay-next.loomshare.app/`, and
+      `iroh net report: udp_v4 true, global_v4 Some(…), … relay Some(https://relay-next.loomshare.app/) <n> ms`.
+      `udp_v4 false` means UDP 7842 is closed on the new host: fix the firewall and rerun. Run This
+      machine's speed test on both: it must finish and clear the loom's minimums (defaults 50 Mbps
+      down, 10 up, 150 ms).
+    - Expected once both serve: `iroh rpc to <B>: selected relay https://relay-next.loomshare.app/ rtt <n> ms`.
+      If a line says `selected direct`, step 11's conclusion was wrong: rerun step 11. Record that
+      rtt, each side's net report ms, and ms/token as in step 11. Compare with the "before", in the
+      Runs rows.
+    - If a lan loom exists between two machines, rerun step 9: its traffic stays off the relay.
+    - Decision: if ms/token improved by at least 10%, cut over (`relay/DEPLOY.md`, "Cutover").
+      Otherwise restart both apps without the two overrides, delete the trial server and the
+      `relay-next` record, and keep the relay where it is. In both cases record the rtt: it says whether
+      the gap in step 12 moved with the relay.
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).
+
+## Reading step 11
+
+`external_ip` is in A's `new port mapping Some(…)` line (`Upnp(Mapping { … external_ip: … })`; a PCP
+mapping names it `external_address`, a NAT-PMP one `external_addr`). `global_v4` is in A's
+`iroh net report` line. A mapping is matching when `external_ip` equals `global_v4`'s IP. A's mapped
+address is the `typ: Portmapped` entry in A's newest `iroh::_events::direct_addrs` line.
+`remote_candidates` is in B's newest `qnt::init` line for A:
+`grep 'iroh::_events::qnt::init' Shareloom.log | grep 'remote=<A>' | tail -1`, with `<A>` as in
+`iroh http to <A>`. A connection's first such line can read `remote_candidates={}`, which says
+nothing: never read the table from it. `qnt::init` lines are B's unless the row says otherwise.
+`mapping varies by dest` compares answers from several relays, so with the one relay it reads `None`
+or `false` and says nothing about B's NAT; no row needs it. Read the `selected` lines first: both
+sides direct is the first row and B's hold direct alone is the last, whatever the mapping shows. A
+pair can punch through with no mapping at all. Only a pair still on the relay needs the other rows.
+
+| What the logs show | Outcome | Next |
+|---|---|---|
+| A logs `iroh rpc to <B>: selected direct …`, B logs `iroh http to <A>: selected direct …`, with or without a mapping | **Direct path opened** | Record the path, rtt, ms/token and whether A had a mapping. Stop: the relay no longer carries this pair's tokens. Skip steps 12 and 13; rent nothing. |
+| Mapping present and matching; both still `selected relay` after 3 minutes; `remote_candidates` includes A's mapped address | **Stayed relayed with mapping on: the network refused** | B's carrier or A's router drops it. Record it and go to step 12. |
+| Mapping present and matching; both still `selected relay`; `remote_candidates` lacks A's mapped address, or A logs `failed adding local addr` | **Stayed relayed: the address never arrived** | A bug, free to fix, and it may give a direct path. File it with both logs. No step 12 yet. |
+| No `new port mapping Some(…)`; `failed to get a port mapping …` repeats (`UPnP mapping failed`, or `PCP …` or `NAT-PMP …` if the probe found that service); `upnpc -l` finds no IGD, or `upnpc -a` fails | **Router has UPnP off, or refuses** | Turn UPnP on in the Deco app, clear stale entries (the table holds 64), rerun. If it can't be done, do the one-run forward below. |
+| No mapping in the app, but `upnpc -l` and `upnpc -a` both work | **The router's fine; the app can't reach it** | On a Mac, allow Local Network for Shareloom (or the terminal that ran `tauri dev`) in System Settings → Privacy & Security, restart, rerun. If it still fails, the app's 1 s search may be too short: do the one-run forward and file it. |
+| Mapping present, but `external_ip` differs from `global_v4`'s IP | **A second NAT above the router** (an ISP box or carrier NAT) | The mapping can't be reached from the internet. Put the ISP box in bridge mode if it can, and rerun. Otherwise go to step 12. |
+| B's hold logs `selected direct`; A's RPC connection stays on the relay | **iroh didn't carry the path over** | File it with both logs (`apply_selected_path` in `remote_state.rs` is expected to open it). Tokens still use the relay, so step 12 applies meanwhile. |
+
+**The one-run forward.** Read A's local port from the `typ: Local` entry for A's LAN IP in A's newest
+`iroh::_events::direct_addrs` line: `grep 'iroh::_events::direct_addrs' Shareloom.log | tail -1`
+(`DirectAddr { addr: <LAN IP>:<port>, typ: Local }`). `iroh address:` lists only changes, so a bind's
+own addresses never appear there. In the Deco app, forward external UDP `<port>` to `<LAN IP>:<port>`,
+and keep the app running: the port is random per bind, so the forward lasts until the app restarts or
+a first lan loom rebinds the endpoint.
+`global_v4`'s port must read the same `<port>`, or the forwarded address isn't the one A publishes. If
+it goes direct: a mapping is proven to work here, so fix UPnP, or ask for a fixed-port setting (needs
+code, its own plan). If it stays relayed: go to step 12.
 
 ## Runs
 
 Record each run: the date, the three machines (model, OS, memory given), the networks, the build,
 each step's result (match, or the bug filed), and one table with the copies numbers from
-`two-machine-internet.md` beside the split numbers from steps 3–5 and 11:
+`two-machine-internet.md` beside the split numbers from steps 3–5, 11 and 13:
 
 | Mode | Time to headers | Tokens/s | First-load time |
 |---|---|---|---|
@@ -121,6 +201,12 @@ each step's result (match, or the bug filed), and one table with the copies numb
 | Split (direct) | | | |
 | Split (relay) | | | |
 | Split (direct, worker hold) | | | |
+| Split (relay, current relay, step 13 before) | | | |
+| Split (relay, trial relay, step 13 after) | | | |
 
 - Step 11: the path type, the RTT and ms/token.
+- Step 11: also the `upnpc` result and the outcome's name from Reading step 11.
+- Step 12: each host's median on A and on B, each sum and the gap.
+- Step 13: the place and provider, `selected relay` rtt, each side's net report ms, ms/token before
+  and after, and the decision.
 - _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6).
