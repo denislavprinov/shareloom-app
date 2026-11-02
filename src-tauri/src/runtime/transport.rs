@@ -792,6 +792,61 @@ impl PeerAddr {
     }
 }
 
+/// The selected path of this machine's RPC connection to a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerLink {
+    Direct {
+        rtt_ms: u32,
+    },
+    Relay {
+        rtt_ms: u32,
+    },
+    /// No connection, or no selected path on it.
+    Unknown,
+}
+
+impl PeerLink {
+    /// Direct 0, relay 1, unknown 2: lower is better.
+    pub fn class(self) -> u8 {
+        match self {
+            PeerLink::Direct { .. } => 0,
+            PeerLink::Relay { .. } => 1,
+            PeerLink::Unknown => 2,
+        }
+    }
+
+    /// 0 for `Unknown`.
+    pub fn rtt_ms(self) -> u32 {
+        match self {
+            PeerLink::Direct { rtt_ms } | PeerLink::Relay { rtt_ms } => rtt_ms,
+            PeerLink::Unknown => 0,
+        }
+    }
+}
+
+impl fmt::Display for PeerLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PeerLink::Direct { rtt_ms } => write!(f, "direct {rtt_ms} ms"),
+            PeerLink::Relay { rtt_ms } => write!(f, "relay {rtt_ms} ms"),
+            PeerLink::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
+/// `selected` is the selected path's `(is_ip, rtt)`.
+fn link_of(selected: Option<(bool, Duration)>) -> PeerLink {
+    let Some((is_ip, rtt)) = selected else {
+        return PeerLink::Unknown;
+    };
+    let rtt_ms = u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX);
+    if is_ip {
+        PeerLink::Direct { rtt_ms }
+    } else {
+        PeerLink::Relay { rtt_ms }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
     /// The peer's checks refused the stream or the connection.
@@ -1392,6 +1447,28 @@ impl Transport {
         }
     }
 
+    /// An RPC connection to `peer` with no stream: it shares the key `rpc_tunnel` uses, so the tunnels
+    /// reuse it, and a client connection starts hole-punching rounds from this side.
+    pub async fn dial(&self, mode: Mode, peer: &PeerAddr) -> Result<(), OpenError> {
+        self.connection(mode, peer, ALPN_RPC).await.map(|_| ())
+    }
+
+    /// The selected path of the cached RPC connection to `node`, as it reads right now.
+    pub fn link(&self, mode: Mode, node: EndpointId) -> PeerLink {
+        let selected = self.cached(&(node, ALPN_RPC, mode)).and_then(|conn| {
+            conn.paths()
+                .iter()
+                .find(|path| path.is_selected())
+                .map(|path| (path.is_ip(), path.rtt()))
+        });
+        link_of(selected)
+    }
+
+    /// The RPC connection to `node` is cached and open.
+    pub fn rpc_open(&self, mode: Mode, node: EndpointId) -> bool {
+        self.cached(&(node, ALPN_RPC, mode)).is_some()
+    }
+
     /// A loopback port tunnelled to the worker `peer` over a `mode` connection (a lan loom's, or a
     /// split internet loom's): every accepted TCP connection gets a fresh `ALPN_RPC` stream with
     /// `hello` (re-dialing when the connection dropped). The first stream opens here, so a refusal
@@ -1700,6 +1777,37 @@ mod tests {
             describe_path(&TransportAddr::Relay(relay()), None),
             format!("relay {} rtt ?", relay())
         );
+    }
+
+    #[test]
+    fn link_of_maps_the_selected_path() {
+        assert_eq!(
+            link_of(Some((true, Duration::from_millis(8)))),
+            PeerLink::Direct { rtt_ms: 8 }
+        );
+        assert_eq!(
+            link_of(Some((false, Duration::from_millis(130)))),
+            PeerLink::Relay { rtt_ms: 130 }
+        );
+        assert_eq!(link_of(None), PeerLink::Unknown);
+        assert_eq!(
+            link_of(Some((true, Duration::MAX))),
+            PeerLink::Direct { rtt_ms: u32::MAX },
+            "an RTT past u32 saturates"
+        );
+    }
+
+    #[test]
+    fn peer_link_displays_and_ranks() {
+        for (link, text, class, rtt_ms) in [
+            (PeerLink::Direct { rtt_ms: 8 }, "direct 8 ms", 0, 8),
+            (PeerLink::Relay { rtt_ms: 130 }, "relay 130 ms", 1, 130),
+            (PeerLink::Unknown, "unknown", 2, 0),
+        ] {
+            assert_eq!(link.to_string(), text);
+            assert_eq!(link.class(), class, "{link}");
+            assert_eq!(link.rtt_ms(), rtt_ms, "{link}");
+        }
     }
 
     #[test]

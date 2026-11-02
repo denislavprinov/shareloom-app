@@ -13,7 +13,7 @@ use shareloom_app_lib::runtime::engine::ENGINE_BUILD;
 use shareloom_app_lib::runtime::reasons::{ENGINE_MISMATCH, NOT_SERVING};
 use shareloom_app_lib::runtime::transport::{
     ALPN_HTTP, ALPN_RPC, Allowlist, BiStream, HeadHold, Hello, HoldState, Inbound, Mode, OpenError,
-    PeerAddr, RPC_SPLIT_ONLY, SharedAllowlist, Transport, accept_hello, pipe_to_local,
+    PeerAddr, PeerLink, RPC_SPLIT_ONLY, SharedAllowlist, Transport, accept_hello, pipe_to_local,
 };
 use shareloom_app_lib::runtime::{
     HeadRef, Layout, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom,
@@ -868,6 +868,165 @@ async fn hold_reaches_a_head_whose_address_has_no_relay() -> anyhow::Result<()> 
     };
     let hold = b.transport.hold(unreachable, LOOM.into());
     wait_for_state(&hold, |s| *s == HoldState::Held).await?;
+    relay.shutdown().await?;
+    Ok(())
+}
+
+/// `internet_node` on an endpoint without IP transports: every path to it goes through the relay.
+async fn relay_only_node(machine_id: &str, url: RelayUrl) -> anyhow::Result<Node> {
+    let secret = SecretKey::generate();
+    let id = secret.public();
+    let allow: SharedAllowlist = Arc::new(RwLock::new(Allowlist::default()));
+    let inbound = FakeInbound::new();
+    let transport =
+        Transport::start_relay_only(secret, allow.clone(), inbound.clone(), url).await?;
+    transport.set_modes(false, true).await?;
+    Ok(Node {
+        transport,
+        allow,
+        inbound,
+        id,
+        machine_id: machine_id.into(),
+    })
+}
+
+/// The head `a` and the relay-only worker `b` of the split internet loom `LOOM`, `b` online.
+async fn relayed_pair(url: RelayUrl) -> anyhow::Result<(Node, Node)> {
+    let a = internet_node("machine-a", url.clone()).await?;
+    let b = relay_only_node("machine-b", url).await?;
+    online(&b).await?;
+    a.sync(&[loom(
+        LOOM,
+        NetworkMode::Internet,
+        Layout::Split,
+        &[&b],
+        Some(&a),
+    )]);
+    b.sync(&[loom(
+        LOOM,
+        NetworkMode::Internet,
+        Layout::Split,
+        &[&a],
+        Some(&a),
+    )]);
+    Ok((a, b))
+}
+
+/// Whether `pred` holds within `limit`.
+async fn within(limit: Duration, pred: impl Fn() -> bool) -> bool {
+    tokio::time::timeout(limit, async {
+        while !pred() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn link_reads_a_relayed_peer_and_a_dial_opens_no_stream() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = relayed_pair(url).await?;
+    assert_eq!(a.transport.link(Mode::Internet, b.id), PeerLink::Unknown);
+    assert!(!a.transport.rpc_open(Mode::Internet, b.id));
+    a.transport.dial(Mode::Internet, &by_relay(&b)).await?;
+    assert!(matches!(
+        a.transport.link(Mode::Internet, b.id),
+        PeerLink::Relay { .. }
+    ));
+    assert!(a.transport.rpc_open(Mode::Internet, b.id));
+    assert_eq!(
+        b.inbound.rpc_calls.load(Ordering::SeqCst),
+        0,
+        "a dial opens no stream"
+    );
+    relay.shutdown().await?;
+    Ok(())
+}
+
+/// A pick dials first and opens its tunnels afterwards: they land on the connection it read.
+#[tokio::test]
+async fn link_reads_the_connection_a_tunnel_reuses() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = relayed_pair(url).await?;
+    a.transport.dial(Mode::Internet, &by_relay(&b)).await?;
+    let dialled = a
+        .transport
+        .connection_to(b.id, ALPN_RPC, Mode::Internet)
+        .expect("cached");
+    assert!(dialled.side().is_client());
+    assert_eq!(
+        a.transport.link(Mode::Lan, b.id),
+        PeerLink::Unknown,
+        "a connection serves one mode"
+    );
+
+    let tunnel = a
+        .transport
+        .rpc_tunnel(Mode::Internet, &by_relay(&b), hello(LOOM))
+        .await?;
+    assert_eq!(b.inbound.rpc_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        a.transport
+            .connection_to(b.id, ALPN_RPC, Mode::Internet)
+            .expect("cached")
+            .stable_id(),
+        dialled.stable_id()
+    );
+
+    drop(tunnel);
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn link_reads_a_direct_peer_on_loopback() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    let json = b.transport.internet_addr().context("internet addr")?;
+    let peer = PeerAddr {
+        node_id: b.id,
+        addr: Some(serde_json::from_str(&json)?),
+    };
+    a.transport.dial(Mode::Internet, &peer).await?;
+    let direct = within(Duration::from_secs(10), || {
+        matches!(
+            a.transport.link(Mode::Internet, b.id),
+            PeerLink::Direct { .. }
+        )
+    })
+    .await;
+    assert!(
+        direct,
+        "after 10 s: {}, address {json}",
+        a.transport.link(Mode::Internet, b.id)
+    );
+    relay.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn rpc_open_ends_with_the_connection() -> anyhow::Result<()> {
+    let relay = spawn_relay_http(&local_relay()).await?;
+    let url: RelayUrl = format!("http://{}", relay.http_addr().context("http addr")?).parse()?;
+    let (a, b) = hold_pair(url).await?;
+    a.transport.dial(Mode::Internet, &by_relay(&b)).await?;
+    assert!(a.transport.rpc_open(Mode::Internet, b.id));
+    assert_ne!(a.transport.link(Mode::Internet, b.id), PeerLink::Unknown);
+
+    b.transport.set_modes(false, false).await?;
+    // The close frame can be lost with the endpoint; QUIC's 60 s idle timeout is the bound.
+    assert!(
+        within(Duration::from_secs(75), || !a
+            .transport
+            .rpc_open(Mode::Internet, b.id))
+        .await,
+        "still open after 75 s"
+    );
+    assert_eq!(a.transport.link(Mode::Internet, b.id), PeerLink::Unknown);
     relay.shutdown().await?;
     Ok(())
 }
