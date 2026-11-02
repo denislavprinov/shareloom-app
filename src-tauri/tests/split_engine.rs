@@ -28,7 +28,7 @@ use shareloom_app_lib::runtime::rpc_cache::{
     Fnv1a64, cache_dir, gguf_without_tensor, hash_name, read_tensor_table,
 };
 use shareloom_app_lib::runtime::{
-    HeadRef, Layout, LoomState, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom,
+    HeadRef, Layout, LoomState, ModelConfig, NetworkMode, Peer, RunWhen, RuntimeLoom, reasons,
 };
 use shareloom_relay::iroh::{IrohSettings, spawn_relay_http};
 
@@ -47,7 +47,8 @@ fn fixture_f32() -> CatalogueModel {
         sha256: common::FIXTURE_F32_SHA256.into(),
         size_gb: common::FIXTURE_F32_SIZE as f64 / 1e9,
         layers: 6,
-        memory_gb: 0.5,
+        // The head mustn't cover the model, or this isn't a split: each side gives 1.0 GB.
+        memory_gb: 1.5,
         license: "MIT".into(),
     }
 }
@@ -61,14 +62,16 @@ fn local_relay() -> IrohSettings {
     }
 }
 
-fn split_loom(head: &Node, peers: Vec<Peer>) -> RuntimeLoom {
+/// The loom with `head` as its head, as a member that gives `given_gb` and whose peers are `peers`
+/// syncs it.
+fn split_loom(head: &Node, peers: Vec<Peer>, given_gb: f64) -> RuntimeLoom {
     RuntimeLoom {
         loom_id: LOOM.into(),
         network: NetworkMode::Internet,
         layout: Layout::Split,
         model_id: fixture_f32().id,
         config: ModelConfig {
-            memory_gb: 1.0,
+            memory_gb: given_gb,
             gpu_cap_pct: 80,
             run_when: RunWhen::Always,
             paused: false,
@@ -271,12 +274,14 @@ impl Started {
     }
 }
 
-/// A head and a worker on `model_path`, up to the head serving with the output tensor at `placement`.
+/// A head giving `head_gb` and a worker giving 1.0 GB on `model_path`, up to the head serving with the
+/// output tensor at `placement`.
 async fn start_split(
     route: Route,
     placement: Placement,
     model_path: &Path,
     head_extra: Vec<String>,
+    head_gb: f64,
 ) -> anyhow::Result<Started> {
     let dir = tempfile::tempdir()?;
     let engine = common::fixture_engine(&dir.path().join("engine"));
@@ -297,12 +302,12 @@ async fn start_split(
             .await
             .with_context(|| format!("{} has no home relay within 10 s", node.machine_id))?;
     }
-    let peer = |node: &Node| match route {
-        Route::Direct => node.peer(1.0),
-        Route::RelayOnly => node.peer_by_relay(1.0),
+    let peer = |node: &Node, given_gb: f64| match route {
+        Route::Direct => node.peer(given_gb),
+        Route::RelayOnly => node.peer_by_relay(given_gb),
     };
-    let head_loom = split_loom(&head, vec![peer(&worker)]);
-    let worker_loom = split_loom(&head, vec![peer(&head)]);
+    let head_loom = split_loom(&head, vec![peer(&worker, 1.0)], head_gb);
+    let worker_loom = split_loom(&head, vec![peer(&head, head_gb)], 1.0);
     head.sync(&head_loom);
     worker.sync(&worker_loom);
 
@@ -367,7 +372,7 @@ async fn start_split(
 /// Serves one chat over `route` with the output tensor at `placement`; returns the answer.
 async fn serve_split(route: Route, placement: Placement) -> anyhow::Result<String> {
     let model_path = common::fixture_model_f32();
-    let started = start_split(route, placement, &model_path, Vec::new()).await?;
+    let started = start_split(route, placement, &model_path, Vec::new(), 1.0).await?;
     let rpc_dir = started.rpc_dir.clone();
     assert_eq!(
         started.head_runner.status(),
@@ -498,7 +503,7 @@ async fn serve_split(route: Route, placement: Placement) -> anyhow::Result<Strin
 async fn reads_of_a_long_prompt(placement: Placement, size: &str) -> anyhow::Result<usize> {
     let model_path = common::fixture_model_f32();
     let head_extra = ["-b", "16", "-ub", "16"].map(str::to_owned).to_vec();
-    let started = start_split(Route::Direct, placement, &model_path, head_extra).await?;
+    let started = start_split(Route::Direct, placement, &model_path, head_extra, 1.0).await?;
     // Two startup reads (the warmup and the probe) can land late.
     tokio::time::sleep(LOG_SETTLES).await;
     let before = started.worker_log();
@@ -559,7 +564,7 @@ async fn engine_tied_embeddings_stay_on_the_head() -> anyhow::Result<()> {
     let tied = tmp.path().join("tied.gguf");
     gguf_without_tensor(&common::fixture_model_f32(), &tied, "output.weight")?;
 
-    let started = start_split(Route::Direct, Placement::OnHead, &tied, Vec::new()).await?;
+    let started = start_split(Route::Direct, Placement::OnHead, &tied, Vec::new(), 1.0).await?;
     let on_head = started.answer(PROMPT, ANSWER_TOKENS).await?;
     tokio::time::sleep(LOG_SETTLES).await;
     assert!(!on_head.trim().is_empty(), "{}", started.logs());
@@ -574,12 +579,57 @@ async fn engine_tied_embeddings_stay_on_the_head() -> anyhow::Result<()> {
     );
     started.stop().await?;
 
-    let started = start_split(Route::Direct, Placement::OnWorker, &tied, Vec::new()).await?;
+    let started = start_split(Route::Direct, Placement::OnWorker, &tied, Vec::new(), 1.0).await?;
     let on_worker = started.answer(PROMPT, ANSWER_TOKENS).await?;
     started.stop().await?;
     assert_eq!(
         on_head, on_worker,
         "the same answer wherever the tensor sits"
     );
+    Ok(())
+}
+
+/// The rule end to end: the head covers the model, so no RPC device loads and the worker stands by.
+/// This head runs `alone_cache_args`, so its serving also shows the pinned engine takes those flags.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the fetched engine; downloads the fixture models once"]
+async fn engine_split_head_that_fits_serves_alone() -> anyhow::Result<()> {
+    let model_path = common::fixture_model_f32();
+    let started = start_split(
+        Route::Direct,
+        Placement::OnHead,
+        &model_path,
+        Vec::new(),
+        1.5,
+    )
+    .await?;
+    assert_eq!(
+        started.head_runner.status(),
+        (LoomState::Serving, Some([0, 5]), true, None),
+        "{}",
+        started.logs()
+    );
+    let standing_by = (
+        LoomState::Idle,
+        None,
+        false,
+        Some(reasons::STANDING_BY.to_owned()),
+    );
+    let worker_status = wait_for(
+        Duration::from_secs(30),
+        async || started.worker_runner.lock().await.status(),
+        |s| *s == standing_by,
+    )
+    .await;
+    assert_eq!(worker_status, standing_by, "{}", started.logs());
+
+    assert_eq!(files(&started.rpc_dir), Vec::<String>::new());
+    let content = started.answer("Hi", 8).await?;
+    assert!(!content.trim().is_empty(), "{}", started.logs());
+    let head_log = started.head_log();
+    // A log that holds the model's buffers, so "no RPC0" isn't just an empty file.
+    assert!(head_log.contains("model buffer size"), "{head_log}");
+    assert!(!head_log.contains("RPC0["), "{head_log}");
+    started.stop().await?;
     Ok(())
 }

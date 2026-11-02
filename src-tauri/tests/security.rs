@@ -151,6 +151,8 @@ impl Machine {
     fn internet_peer(&self) -> Peer {
         Peer {
             node_addr: self.transport().internet_addr(),
+            // As `split_loom` gives: neither side covers the model alone.
+            given_memory_gb: Some(0.4),
             ..self.peer()
         }
     }
@@ -281,6 +283,11 @@ fn internet_loom() -> RuntimeLoom {
 fn split_loom(head: &Machine, peers: Vec<Peer>) -> RuntimeLoom {
     RuntimeLoom {
         layout: Layout::Split,
+        // The head mustn't cover the model, or this isn't a split: 0.4 + 0.4 covers 0.5.
+        config: ModelConfig {
+            memory_gb: 0.4,
+            ..config()
+        },
         peers,
         head: Some(HeadRef {
             machine_id: head.machine_id.clone(),
