@@ -195,12 +195,12 @@ owning task's code before the release.
       bytes_in,bytes_out -p <pid>`, once a second).
     - Expected after: no 48 MB bursts on a direct worker; first token about 6–15 s (modelled);
       `predicted_per_token_ms` unchanged.
-    - Then measure the cost: send 4 follow-ups in one chat from the Use tab and record each first-token
-      time and the chat's tokens (`usage.prompt_tokens` from the same curl with the history). Expect
-      it to grow with the chat, about 40–70 ms per token on that loom (modelled), so it passes the old
-      127–207 s near 3,000 tokens.
-    - In the Use tab, the reply's bubble says "Reading the chat, N%", then "Thinking", until the first
-      word.
+    - Then measure the cost: with the Thinking switch on, send 4 follow-ups in one chat from the Use
+      tab and record each first-token time and the chat's tokens (`usage.prompt_tokens` from the same
+      curl with the history). Expect it to grow with the chat, about 40–70 ms per token on that loom
+      (modelled), so it passes the old 127–207 s near 3,000 tokens.
+    - In the Use tab, with the switch on, the reply's bubble says "Reading the chat, N%", then
+      "Thinking", until the first word.
     - Bursts still there: the head isn't running the flags, or another member holds the head. Record
       the path, the machines and each first-token time under the Runs table, in the row "Split (no
       state saves, same path)".
@@ -222,16 +222,16 @@ owning task's code before the release.
       tokens, then (6) "Which country is that city in?" carrying what you saw of (5). From each final
       chunk record `prompt_n`, `cache_n` and the first-token time.
     - Scoring: turn 1 can't hit. Turns 2, 3, 4 and 6 are hits when `cache_n` ≈ the previous
-      `prompt_tokens` + `completion_tokens` and the first token comes within about 1.5 s plus 8 ms per
-      new token; turn 4, after the 300-word reply, is the decider (a long reply is where retokenising
-      fails). Turn 6 is expected to miss (the Stop left the client a token short): record it, it isn't
-      a bug. Write "N of 4 hits, turn 4 hit/miss".
+      `prompt_tokens` + `completion_tokens` (if the stream has no `usage`, use `timings`:
+      `prompt_n + cache_n` and `predicted_n`) and the first token comes within about 1.5 s plus 8 ms
+      per new token; turn 4, after the 300-word reply, is the decider (a long reply is where
+      retokenising fails). Turn 6 is expected to miss (the Stop left the client a token short): record
+      it, it isn't a bug. Write "N of 4 hits, turn 4 hit/miss".
     - Decision: turn 4 hits and at least 3 of 4 → the recurrent-model prefix question is closed;
-      otherwise `2026-11-02-further-speed-candidates.md` candidate 6 (checkpoints on the worker) comes
-      back on the table.
+      otherwise checkpoints on the worker come back on the table.
     - **Qwen3 8B, once.** On any loom running `qwen3-8b-q4km`, one prompt with the switch off: the
       stream carries no `reasoning_content`.
-    - **Quality**, driving ruling 1's default. The same five prompts at off, at `reasoning_effort:
+    - **Quality**, driving the switch's default. The same five prompts at off, at `reasoning_effort:
       "low"` (switch on, `"reasoning_effort": "low"` in the body) and at the default (switch on,
       nothing added), `max_tokens: 1500`, recording whether the answer is right and the time to the
       first visible word: (a) "What is 17 × 23 − 19 × 12?" (235); (b) "A train leaves at 9:40 and
@@ -253,7 +253,8 @@ owning task's code before the release.
       default, medium); (2) "Explain in detail how tides work, with the physics." with `max_tokens:
       1000` (expect a reply, thinking included, past 640 tokens: check `completion_tokens`); (3)
       "Summarise that in one sentence."; then the same three with `reasoning_effort: "low"` in a new
-      chat. Record `prompt_n`, `cache_n` and the first-token time of every turn.
+      chat. Record `prompt_n`, `cache_n` and the first-token time of every turn (if the stream has no
+      `usage`, use `timings` for this step's token counts: `prompt_n + cache_n` and `predicted_n`).
     - Then one chat built up to about 4,000 `prompt_tokens` (paste step 16's long prompt twice as two
       user turns), and a 200-token count run on it: record `predicted_per_token_ms` before and after.
     - Memory, after each load: on both machines `footprint -p <pid> | tail -2` for the
