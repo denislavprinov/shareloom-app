@@ -841,7 +841,7 @@ const DATA = {
     diskFreeGB: 412, diskTotal: '1 TB',
     // Model files on this machine that no loom of yours uses. `model` is in the catalogue; `id` no longer is.
     modelFiles: [
-      { model: 'qwen-3-14b', gb: 9 },                       // whole, no loom of yours uses it
+      { model: 'mistral-small-3.2', gb: 48 },               // whole, no loom of yours uses it
       { model: 'llama-4-scout', gb: 41.2, partial: true },  // left mid-download
       { id: 'qwen-2.5-7b', gb: 4.4 },                       // no longer in the catalogue
     ],
@@ -926,6 +926,17 @@ const DATA = {
         { name: 'Sam Okafor', city: 'Leeds', device: 'RTX 4080', status: 'standby' },
         { name: 'Yuki Tanaka', city: 'Sapporo', device: 'MacBook Air, M3 24 GB', status: 'standby' },
         { name: 'Kai Fischer', city: 'Zürich', device: '2× RTX 3090', status: 'offline', lastSeen: '2 days ago' },
+      ],
+    },
+    {
+      id: 'LM-H4RB-6TQE', name: 'Harbour Lab', model: 'qwen-3-14b', network: 'internet', layout: 'split', visibility: 'public',
+      owner: 'Pieter de Wit', description: 'Port logistics questions, answered by one big machine.', cap: 6,
+      min: { cpu: 6, gpu: { mode: 'any', gb: 8 }, ram: 16, os: ['macOS', 'Windows', 'Linux'], down: 50, up: 10 },
+      you: { role: 'member', memGB: 6, gpuCap: 80, when: 'always', paused: false, servedToday: 0 },
+      stats: { requestsToday: 210, tokensPerSec: 34, uptime: 99.1 },
+      members: [
+        { name: 'Pieter de Wit', city: 'Rotterdam', device: 'Mac Studio, M2 Max 64 GB', layers: [0, 39], status: 'serving', owner: true },
+        { you: true, status: 'standby' },
       ],
     },
     {
@@ -1230,7 +1241,7 @@ function statusOf(loom, member) {
       const total = r && !isInternet(loom) ? shareGB(model, r) : model.downloadGB;
       return { kind: 'downloading', label: `Downloading ${member.progress}%`, sub: `${one((total * member.progress) / 100)} of ${one(total)} GB`, progress: member.progress };
     }
-    case 'standby': return { kind: 'standby', label: 'Standing by', sub: r ? `copy of ${rangeText(r)}` : '' };
+    case 'standby': return { kind: 'standby', label: 'Standing by', sub: r ? `copy of ${rangeText(r)}` : isInternet(loom) ? (holders(loom).length === 1 ? 'One machine holds the model' : 'Enough machines hold the model') : '' };
     case 'covering': {
       const covered = loom.members.find((x) => x !== member && x.layers && x.layers[0] === r[0]);
       return { kind: 'covering', label: 'Covering', sub: `layers ${rangeText(r)}${covered ? ` for ${covered.you ? 'you' : first(covered.name)}` : ''}` };
@@ -1978,7 +1989,7 @@ function modelSplit(loom, m) {
   <section style="--c: var(--${m.thread})">
     <div class="section-head">
       <div class="label-row"><h2>Model split</h2>${tip('Each machine holds a range of layers. Hatched: not serving yet. Standbys keep copies.', 'the model split')}</div>
-      <span class="hint num">${m.layers} layers · ${segs.length} machines</span>
+      <span class="hint num">${m.layers} layers · ${segs.length} ${segs.length === 1 ? 'machine' : 'machines'}</span>
     </div>
     ${split}
   </section>`;
@@ -2009,7 +2020,7 @@ function memberRow(loom, x, owner) {
   const share = !isSplit(loom)
     ? (x.status === 'serving' || servedOf(loom, x) ? `Full copy<small>${sharePct(loom, x)}%</small>` : '<span class="muted">Full copy</span>')
     : x.layers ? `${rangeText(x.layers)}<small>${one(shareGB(m, x.layers))} GB</small>` : r ? `<span class="muted">copy of ${rangeText(r)}</span>` : '<span class="muted">none</span>';
-  const sub = ['paused', 'covering', 'offline', 'waiting'].includes(st.kind) ? st.sub : '';
+  const sub = ['paused', 'covering', 'offline', 'waiting'].includes(st.kind) || (st.kind === 'standby' && isInternet(loom)) ? st.sub : '';
   const remove = owner ? `<td class="act">${x.you ? '' : `<button type="button" class="btn btn--glass btn--xs" data-remove="${esc(x.name)}">Remove<span class="sr"> ${esc(x.name)}</span></button>`}</td>` : '';
   return `<tr${x.you ? ' class="is-you"' : ''}>
     <th scope="row"><span class="who">${esc(nameOf(x))}${x.you ? YOU : ''}${x.owner ? '<span class="tag tag--owner">Owner</span>' : ''}</span></th>
@@ -2190,7 +2201,7 @@ const Create = {
   },
 };
 const NET_HINT = { local: 'Same network only.', internet: 'Join from anywhere.' };
-const LAYOUT_HINT = { copies: 'A full copy on every machine.', split: 'Split across machines. Slower: every token crosses the internet.' };
+const LAYOUT_HINT = { copies: 'A full copy on every machine.', split: 'Split across machines when one can’t hold it. Slower then: every token crosses the internet.' };
 const NET_TIP = {
   local: 'Only machines on the same local network can join. The model is split across machines, so it can be bigger than any one of them. Never leaves the network.',
   internet: 'Machines join from anywhere. Layout sets how they hold the model.',
@@ -2291,10 +2302,10 @@ function capacityHtml(d) {
   const per = memPer(d);
   const total = per * d.cap;
   const ok = total >= m.needGB;
-  const startAt = Math.max(d.network === 'internet' ? 2 : 1, Math.ceil(m.needGB / per));
+  const startAt = Math.max(1, Math.ceil(m.needGB / per));
   const fill = ok ? (m.needGB / total) * 100 : 100;
   const hintText = ok
-    ? `Starts at ${startAt} members`
+    ? `Starts at ${startAt} ${startAt === 1 ? 'member' : 'members'}`
     : startAt <= 64 ? `Raise the cap to ${startAt} or the minimums` : 'Raise the memory minimums';
   return `
   <div class="capacity ${ok ? 'is-ok' : 'is-short'}">
@@ -2451,10 +2462,18 @@ function memHtml() {
   ${note ? `<p class="hint is-warn mem-note">${note}</p>` : ''}`;
 }
 
-/** The memory slider's hint: what the share needs, and what happens below it. */
+/**
+ * The memory slider's hint: what the share needs, and what happens below it. On an internet split loom also `whole`, a
+ * second line: this machine holds the whole model, or, when it can, what that takes and `give`, the amount to offer.
+ */
 function memHint(loom) {
   const me = yourMember(loom), r = me.layers || me.copyOf;
   if (!isSplit(loom)) return { text: `Full copy needs ${modelOf(loom).needGB} GB` };
+  if (isInternet(loom)) {
+    const text = 'Layers follow the memory you give.', need = modelOf(loom).needGB;
+    if (loom.you.memGB >= need) return { text, whole: 'Holds the whole model.' };
+    return usableGB(DATA.machine) >= need ? { text, whole: `${need} GB holds the whole model.`, give: need } : { text };
+  }
   if (!r) return { text: 'Share assigned when the loom starts.' };
   const m = modelOf(loom), need = needGB(m, r), mem = loom.you.memGB;
   if (mem >= need) return { text: `Share needs ${one(need)} GB` };
@@ -2462,6 +2481,8 @@ function memHint(loom) {
   const drop = Math.min(span(r), Math.ceil((need - mem) / perLayer));
   return { text: `Under the ${one(need)} GB needed: ${drop} ${drop === 1 ? 'layer moves' : 'layers move'} to others`, warn: true };
 }
+
+const memWholeHtml = (h) => `${h.whole ? `<p class="hint">${esc(h.whole)}</p>` : ''}${h.give ? `<button type="button" class="btn btn--glass btn--xs" data-give="${h.give}">Give ${h.give} GB</button>` : ''}`;
 
 function configCard(loom) {
   const m = modelOf(loom), y = loom.you, me = yourMember(loom), id = loom.id;
@@ -2480,9 +2501,10 @@ function configCard(loom) {
       </header>
       <div class="config__grid">
         <div class="field">
-          <div class="field__top"><label class="label" for="mem-${id}">Memory to give</label><output id="mem-out-${id}" for="mem-${id}">${y.memGB} GB</output></div>
+          <div class="field__top"><span class="label-row"><label class="label" for="mem-${id}">Memory to give</label>${isSplit(loom) && isInternet(loom) ? tip('What this loom may use here while this machine serves. Standing by uses none of it.', 'memory to give') : ''}</span><output id="mem-out-${id}" for="mem-${id}">${y.memGB} GB</output></div>
           <input type="range" id="mem-${id}" min="${!isSplit(loom) ? m.needGB : 2}" max="${DATA.machine.ramGB - 4}" step="1" value="${y.memGB}">
           <p class="hint${h.warn ? ' is-warn' : ''}" id="mem-hint-${id}">${esc(h.text)}</p>
+          <div class="inline-row" id="mem-whole-${id}"${h.whole ? '' : ' hidden'}>${memWholeHtml(h)}</div>
         </div>
         <div class="field">
           <div class="field__top"><span class="label-row"><label class="label" for="gpu-${id}">GPU use cap</label>${tip('Shareloom never uses more of the GPU than this.', 'the GPU cap')}</span><output id="gpu-out-${id}" for="gpu-${id}">${y.gpuCap}%</output></div>
@@ -2504,7 +2526,7 @@ function configCard(loom) {
 
 function bindConfig(root, loom) {
   const id = loom.id, y = loom.you;
-  const mem = $(`#mem-${id}`, root), gpu = $(`#gpu-${id}`, root), pause = $(`#pause-${id}`, root);
+  const mem = $(`#mem-${id}`, root), gpu = $(`#gpu-${id}`, root), pause = $(`#pause-${id}`, root), whole = $(`#mem-whole-${id}`, root);
   const refreshMem = () => { $('#mem-panel', root).innerHTML = memHtml(); };
   mem.addEventListener('input', () => {
     y.memGB = Number(mem.value);
@@ -2512,7 +2534,16 @@ function bindConfig(root, loom) {
     const h = memHint(loom), el = $(`#mem-hint-${id}`, root);
     el.textContent = h.text;
     el.classList.toggle('is-warn', !!h.warn);
+    whole.innerHTML = memWholeHtml(h);
+    whole.hidden = !h.whole;
     refreshMem();
+  });
+  whole.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-give]');
+    if (!b) return;
+    mem.value = b.dataset.give;
+    mem.dispatchEvent(new Event('input', { bubbles: true }));
+    mem.focus();   // the button just went
   });
   gpu.addEventListener('input', () => { y.gpuCap = Number(gpu.value); $(`#gpu-out-${id}`, root).textContent = `${y.gpuCap}%`; });
   bindSeg($(`#when-${id}`, root), (v) => { y.when = v; $(`#when-hint-${id}`, root).textContent = WHEN_HINT[v]; });

@@ -36,8 +36,11 @@ export function myStatus(a: { loom: StatusLoom; runtime: RuntimeStatus['looms'][
   }
 }
 
-/** `known`: the loom's presence can be read. Until then no presence says nothing about a member, so it isn't Offline. */
-export function memberStatus(a: { loom: StatusLoom; presence: Presence | undefined; known: boolean; layerCount: number; sharePct: number | null }): StatusView {
+/**
+ * `known`: the loom's presence can be read. Until then no presence says nothing about a member, so it isn't Offline.
+ * `wholeHeld`: one machine holds every layer, which is why a standby stands by.
+ */
+export function memberStatus(a: { loom: StatusLoom; presence: Presence | undefined; known: boolean; layerCount: number; sharePct: number | null; wholeHeld?: boolean }): StatusView {
   if (!a.known) return view('unknown', 'Unknown')
   const p = a.presence
   switch (p?.state) {
@@ -46,6 +49,8 @@ export function memberStatus(a: { loom: StatusLoom; presence: Presence | undefin
     case 'downloading': return view('downloading', 'Downloading')
     case 'loading': return view('loading', 'Loading')
     case 'paused': return view('paused', 'Paused')
-    case 'idle': return p.standby ? view('waiting', 'Standing by') : view('waiting', 'Idle')
+    case 'idle': return p.standby
+      ? view('waiting', 'Standing by', a.wholeHeld ? 'One machine holds the model' : 'Enough machines hold the model')
+      : view('waiting', 'Idle')
   }
 }

@@ -17,8 +17,7 @@ type CapacityModel = Pick<CatalogueModel, 'name' | 'memoryGB'>
 /**
  * Internet copies: every member holds the whole model, so the minimum must cover it (`fix` is the "Set minimum to
  * N GB" value, null when it is fine or past the field's maximum). Lan and internet split: `cap` members at the
- * minimum hold it together; a split internet loom starts at 2 members at least. Counts the values Create sends:
- * whole numbers, clamped.
+ * minimum hold it together. Counts the values Create sends: whole numbers, clamped.
  */
 // oxlint-disable-next-line react/only-export-components
 export function capacity(draft: CapacityDraft, model: CapacityModel): {
@@ -41,9 +40,8 @@ export function capacity(draft: CapacityDraft, model: CapacityModel): {
   }
   const cap = clampInt(draft.cap, 2, MAX_CAP)
   const ok = gte(cap * per, model.memoryGB)
-  // Whole tenths of a GB: 270 / 96 → 3. A split internet loom serves on 2 machines at least.
-  const floorMembers = draft.network === 'internet' ? 2 : 1
-  const n = Math.max(floorMembers, Math.ceil(Math.round(model.memoryGB * 10) / Math.round(per * 10)))
+  // Whole tenths of a GB: 270 / 96 → 3.
+  const n = Math.max(1, Math.ceil(Math.round(model.memoryGB * 10) / Math.round(per * 10)))
   return {
     ok, per,
     title: ok ? `Holds ${model.name}` : `Can’t hold ${model.name}`,

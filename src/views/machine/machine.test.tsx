@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
+import { modelById } from '../../catalogue/catalogue'
 import { minimumUsableGB } from '../../checks/memory'
 import { saveConfig } from '../../data/configs'
 import { getMachine, saveMachine } from '../../data/machines'
@@ -26,6 +27,9 @@ vi.mock('../../data/machines', () => ({ getMachine: vi.fn(), saveMachine: vi.fn(
 const UID = 'u-mira'
 const SMALL = models[0]
 const LARGE = models[1]
+/** `splitPublic`'s own model, 13.6 GB, at a 16 GB RAM minimum: a floor of 9.6 GB. */
+const GPT_OSS = modelById(splitPublic.modelId)!
+const splitLow: Loom = { ...splitPublic, minimums: { ...splitPublic.minimums, gpu: 'none', vramGB: null, ramGB: 16 } }
 
 const at = Timestamp.fromMillis(Date.UTC(2026, 9, 31, 9, 12))
 const stored: MachineDoc = { ...apple36, nodeId: sampleIdentity.nodeId, createdAt: at, updatedAt: at }
@@ -246,6 +250,99 @@ it('a split internet loom’s memory slider follows the lan rule', () => {
   expect(within(c.querySelector('.card__meta') as HTMLElement).getByText('Internet · Split')).toBeInTheDocument()
   expect(within(c).queryByText(/Full copy/)).not.toBeInTheDocument()
   expect(within(c).getByText('Layers follow the memory you give.')).toHaveClass('hint')
+})
+
+it('a split internet card offers the whole model when this machine can hold it', () => {
+  vi.useFakeTimers()
+  renderView(<MachineView />, {
+    looms: { mine: [my(splitLow, { model: GPT_OSS })] }, machine: { probe: probeOf(apple36), snapshot: apple36 },
+  })
+  const c = card(splitLow.name)
+  const slider = within(c).getByRole('slider', { name: 'Memory to give' })
+  expect(slider).toHaveValue('9.6')
+  expect(within(c).getByText('Layers follow the memory you give.')).toHaveClass('hint')
+  expect(within(c).getByText('13.6 GB holds the whole model.')).toHaveClass('hint')
+  expect(within(c).queryByText('Holds the whole model.')).not.toBeInTheDocument()
+
+  fireEvent.click(within(c).getByRole('button', { name: 'Give 13.6 GB' }))
+  expect(slider).toHaveValue('13.6')
+  expect(within(c).getByText('13.6 GB', { selector: 'output' })).toBeInTheDocument()
+  // The button has gone, so the keyboard stays on the control it moved.
+  expect(slider).toHaveFocus()
+  expect(within(c).getByText('Holds the whole model.')).toHaveClass('hint')
+  expect(within(c).queryByText('13.6 GB holds the whole model.')).not.toBeInTheDocument()
+  expect(within(c).queryByRole('button', { name: /^Give/ })).not.toBeInTheDocument()
+  expect(within(c).getByText('Layers follow the memory you give.')).toHaveClass('hint')
+
+  // Saved like the slider: debounced.
+  act(() => vi.advanceTimersByTime(399))
+  expect(saveConfig).not.toHaveBeenCalled()
+  act(() => vi.advanceTimersByTime(1))
+  expect(saveConfig).toHaveBeenCalledExactlyOnceWith(UID, sampleIdentity.machineId, splitLow.id, {
+    memoryGB: 13.6, gpuCapPct: 80, runWhen: 'always', paused: false,
+  })
+
+  // The lines follow the slider both ways.
+  fireEvent.change(slider, { target: { value: '13.5' } })
+  expect(within(c).getByText('13.6 GB holds the whole model.')).toHaveClass('hint')
+  expect(within(c).getByRole('button', { name: 'Give 13.6 GB' })).toHaveClass('btn', 'btn--glass', 'btn--xs')
+  fireEvent.change(slider, { target: { value: '13.6' } })
+  expect(within(c).getByText('Holds the whole model.')).toHaveClass('hint')
+})
+
+it('a split internet card covers from the model’s memory exactly, and offers with no margin', () => {
+  // Giving exactly the model's memory: it covers.
+  renderView(<MachineView />, { looms: { mine: [my(splitLow, { model: GPT_OSS, config: config({ memoryGB: 13.6 }) })] } })
+  expect(within(card(splitLow.name)).getByText('Holds the whole model.')).toHaveClass('hint')
+  expect(within(card(splitLow.name)).queryByRole('button', { name: /^Give/ })).not.toBeInTheDocument()
+  cleanup()
+
+  // Usable memory exactly the model's: the slider reaches it, so the offer stands.
+  renderView(<MachineView />, {
+    looms: { mine: [my(splitLow, { model: GPT_OSS })] }, machine: { probe: { ...probeOf(apple36), usableModelMemoryGB: 13.6 } },
+  })
+  expect(within(card(splitLow.name)).getByRole('button', { name: 'Give 13.6 GB' })).toBeInTheDocument()
+  cleanup()
+
+  // The M2 Pro on Qwen3.8: inside the default's margin, but a click is a person's decision.
+  const qwen38 = modelById('qwen3.8-27b-q4km')!
+  renderView(<MachineView />, {
+    looms: { mine: [my({ ...splitLow, modelId: qwen38.id }, { model: qwen38 })] }, machine: { probe: { ...probeOf(apple36), usableModelMemoryGB: 24 } },
+  })
+  expect(within(card(splitLow.name)).getByText('22.2 GB holds the whole model.')).toHaveClass('hint')
+  expect(within(card(splitLow.name)).getByRole('button', { name: 'Give 22.2 GB' })).toBeInTheDocument()
+})
+
+it('a split internet card has no offer when this machine can’t hold the model', () => {
+  renderView(<MachineView />, { looms: { mine: [my(splitLow, { model: GPT_OSS })] }, machine: { probe: probeOf(cpu16), snapshot: cpu16 } })
+  const c = card(splitLow.name)
+  expect(within(c).getByRole('slider', { name: 'Memory to give' })).toBeEnabled()
+  expect(within(c).getByText('Layers follow the memory you give.')).toHaveClass('hint')
+  expect(within(c).queryByText(/holds the whole model/i)).not.toBeInTheDocument()
+  expect(within(c).queryByRole('button', { name: /^Give/ })).not.toBeInTheDocument()
+})
+
+it('a split internet card offers nothing while this machine is below the loom’s minimums', () => {
+  // Enough for the 7.3 GB model, but not the 16 GB this loom asks: the slider is disabled.
+  renderView(<MachineView />, { looms: { mine: [my(splitPublic, { config: config({ memoryGB: 6 }) })] }, machine: { probe: probeOf(cpu16), snapshot: cpu16 } })
+  const c = card(splitPublic.name)
+  expect(within(c).getByRole('slider', { name: 'Memory to give' })).toBeDisabled()
+  expect(within(c).getByText('This machine can’t give the 16 GB this loom needs.')).toHaveClass('hint', 'is-warn')
+  expect(within(c).queryByText(/holds the whole model/i)).not.toBeInTheDocument()
+  expect(within(c).queryByRole('button', { name: /^Give/ })).not.toBeInTheDocument()
+})
+
+it('only a split internet card explains memory to give and offers the whole model', () => {
+  const lanSmall: Loom = { ...lanPublic, modelId: SMALL.id }
+  renderView(<MachineView />, { looms: { mine: [my(splitLow, { model: GPT_OSS }), my(lanSmall), my(internetPublic)] } })
+  expect(within(card(splitLow.name)).getByRole('button', { name: 'About memory to give' }))
+    .toHaveAccessibleDescription('What this loom may use here while this machine serves. Standing by uses none of it.')
+  for (const loom of [lanSmall, internetPublic]) {
+    const c = card(loom.name)
+    expect(within(c).queryByRole('button', { name: 'About memory to give' })).not.toBeInTheDocument()
+    expect(within(c).queryByText(/holds the whole model/i)).not.toBeInTheDocument()
+    expect(within(c).queryByRole('button', { name: /^Give/ })).not.toBeInTheDocument()
+  }
 })
 
 it('a rejected save shows Couldn’t save and keeps the value', async () => {

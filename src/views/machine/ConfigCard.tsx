@@ -1,7 +1,7 @@
 // One loom's model configuration on this machine: memory to give, GPU cap, when to run, pause. A change shows at once
 // and is saved 400 ms after the last one; the background `runtime_sync` follows from the config subscription.
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
-import { tenths } from '../../checks/memory'
+import { gte, tenths } from '../../checks/memory'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
 import { saveConfig } from '../../data/configs'
 import { isSplit } from '../../data/layout'
@@ -48,6 +48,7 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
   const [failed, setFailed] = useState(false)
   // The save waiting for its debounce: run at once if the card unmounts first.
   const pending = useRef<{ timer?: ReturnType<typeof setTimeout>; run?: () => void }>({})
+  const memorySlider = useRef<HTMLInputElement>(null)
 
   const bounds = model && usableGB !== null ? memoryBounds(loom, loom.minimums, model, usableGB) : null
   // Until the background writes its default config, show that default.
@@ -96,6 +97,22 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
   const memHint = !bounds || !model ? null
     : !bounds.ok ? <p className="hint is-warn">This machine can’t give the {gbText(bounds.min)} GB this loom needs.</p>
     : <p className="hint">{!split ? `Full copy needs ${gbText(model.memoryGB)} GB` : 'Layers follow the memory you give.'}</p>
+  const splitInternet = split && loom.network === 'internet'
+  const wholeHint = !splitInternet || !bounds?.ok || !model ? null
+    : gte(value.memoryGB, model.memoryGB) ? <p className="hint">Holds the whole model.</p>
+    : gte(bounds.max, model.memoryGB) ? (
+      <div className="inline-row">
+        <p className="hint">{`${gbText(model.memoryGB)} GB holds the whole model.`}</p>
+        <button
+          type="button" className="btn btn--glass btn--xs"
+          onClick={() => {
+            change({ memoryGB: tenths(model.memoryGB) })
+            memorySlider.current?.focus()   // the button goes with this click
+          }}
+        >{`Give ${gbText(model.memoryGB)} GB`}</button>
+      </div>
+    )
+    : null
 
   return (
     <article className="config" style={{ '--c': threadVar(loom.modelId) } as CSSProperties}>
@@ -115,15 +132,21 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
         <div className="config__grid">
           <div className="field">
             <div className="field__top">
-              <label className="label" htmlFor={`${id}-mem`}>Memory to give</label>
+              <span className="label-row">
+                <label className="label" htmlFor={`${id}-mem`}>Memory to give</label>
+                {splitInternet && (
+                  <Hint about="memory to give">What this loom may use here while this machine serves. Standing by uses none of it.</Hint>
+                )}
+              </span>
               <output htmlFor={`${id}-mem`}>{gbText(value.memoryGB)} GB</output>
             </div>
             <input
-              type="range" id={`${id}-mem`} min={bounds?.min ?? 0} max={bounds?.max ?? 0} step={0.1} value={value.memoryGB}
+              ref={memorySlider} type="range" id={`${id}-mem`} min={bounds?.min ?? 0} max={bounds?.max ?? 0} step={0.1} value={value.memoryGB}
               disabled={!bounds?.ok} style={fill(value.memoryGB, bounds?.min ?? 0, bounds?.max ?? 0)}
               onChange={(e) => change({ memoryGB: tenths(Number(e.target.value)) })}
             />
             {memHint}
+            {wholeHint}
           </div>
           <div className="field">
             <div className="field__top">

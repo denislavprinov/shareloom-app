@@ -89,11 +89,11 @@ describe('capacity', () => {
     expect(capacity(draft('lan', { gpu: 'vram', vramGB: 24 }, 2), model(9)).hint).toBe('Starts at 1 member')
   })
 
-  it('capacity split: the lan rule, starting at 2 members at least', () => {
+  it('capacity split: the lan rule, from 1 member when one holds it', () => {
     expect(capacity(draft('internet', {}, 10, 'split'), model(27))).toEqual({
       ok: true, per: 9.6, title: 'Holds Test model', legend: ['Needs ~27 GB', '10 × 9.6 = 96 GB'], fix: null, hint: 'Starts at 3 members',
     })
-    expect(capacity(draft('internet', {}, 10, 'split'), model(7.3)).hint).toBe('Starts at 2 members')
+    expect(capacity(draft('internet', {}, 10, 'split'), model(7.3)).hint).toBe('Starts at 1 member')
     expect(capacity(draft('lan', {}, 10, 'split'), model(7.3)).hint).toBe('Starts at 1 member')   // lan unchanged
   })
 })
@@ -182,7 +182,7 @@ it('Split is offered under Internet only, skips the floor and is sent', async ()
     .toHaveAccessibleDescription('Machines join from anywhere. Layout sets how they hold the model.')
   await user.type(nameInput(), 'Night Owls')
   await user.click(pick('Layout', 'Split'))
-  expect(screen.getByText('Split across machines. Slower: every token crosses the internet.')).toBeInTheDocument()   // LAYOUT_HINT.split (the approved mock's text)
+  expect(screen.getByText('Split across machines when one can’t hold it. Slower then: every token crosses the internet.')).toBeInTheDocument()   // LAYOUT_HINT.split (the mock's text)
   await user.click(screen.getByRole('radio', { name: /Qwen3 32B/ }))        // 38 GB: above any 16 GB RAM floor
   // The preview counts the split like lan: 8 × 9.6 GB hold 38 GB, from 4 members.
   expect(within(preview()).getByText('Holds Qwen3 32B')).toBeInTheDocument()

@@ -17,12 +17,20 @@ export function memoryBounds(
   return { min, max, ok: gte(max, min) }
 }
 
-/** A new membership's config: the least the loom needs (or all this machine has), 80% GPU, always on. */
+/** How much room to spare a machine needs before a new membership gives the whole model by default. A guard, not a measurement. */
+export const WHOLE_MODEL_MARGIN = 1.1
+
+/**
+ * A new membership's config, 80% GPU, always on. Its memory: on a split internet loom the whole model when this machine
+ * has room to spare, else the least the loom needs (or all this machine has).
+ */
 export function defaultConfig(
   loom: Pick<LoomDoc, 'network' | 'layout'>, minimums: Minimums, model: Pick<CatalogueModel, 'memoryGB'>, usableGB: number,
 ): Omit<ModelConfig, 'updatedAt'> {
   const { min, max, ok } = memoryBounds(loom, minimums, model, usableGB)
-  return { memoryGB: ok ? min : max, gpuCapPct: 80, runWhen: 'always', paused: false }
+  const whole = ok && isSplit(loom) && loom.network === 'internet' && gte(max, tenths(model.memoryGB * WHOLE_MODEL_MARGIN))
+  const memoryGB = whole ? Math.max(min, tenths(model.memoryGB)) : ok ? min : max
+  return { memoryGB, gpuCapPct: 80, runWhen: 'always', paused: false }
 }
 
 /**

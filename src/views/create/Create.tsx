@@ -41,7 +41,7 @@ const VIS_OPTIONS: SegmentedOption<Visibility>[] = [{ value: 'public', label: 'P
 const NET_HINT: Record<NetworkMode, string> = { lan: 'Same network only.', internet: 'Join from anywhere.' }
 const LAYOUT_HINT: Record<Layout, string> = {
   copies: 'A full copy on every machine.',
-  split: 'Split across machines. Slower: every token crosses the internet.',
+  split: 'Split across machines when one can’t hold it. Slower then: every token crosses the internet.',
 }
 const NET_TIP: Record<NetworkMode, string> = {
   lan: 'Only machines on the same local network can join. The model is split across machines, so it can be bigger than any one of them. Never leaves the network.',

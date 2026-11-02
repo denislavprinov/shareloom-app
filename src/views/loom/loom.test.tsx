@@ -344,11 +344,25 @@ it('split internet overview draws the layer bar and Standing by rows', async () 
   expect(screen.getByRole('columnheader', { name: 'Layers' })).toBeInTheDocument()
   expect(screen.getByText(`${modelById(splitPublic.modelId)!.layers} layers · 2 machines`)).toBeInTheDocument()   // gpt-oss-20b-mxfp4: 24 (LoomView resolves the loom's own model, :111)
   expect(rowOf(/^Jonas Berg/).cells[4]).toHaveTextContent('Standing by')
+  expect(rowOf(/^Jonas Berg/).cells[4]).toHaveTextContent('Enough machines hold the model')
   expect(within(rowOf(/^Jonas Berg/).cells[3]).getByText('none')).toHaveClass('muted')
   expect(screen.queryByText('Request share')).not.toBeInTheDocument()
   // The approved mock's hint; the lan one leaves out standbys (lan has none).
   expect(screen.getByRole('button', { name: 'About the model split' }))
     .toHaveAccessibleDescription('Each machine holds a range of layers. Hatched: not serving yet. Standbys keep copies.')
+})
+
+it('split internet overview with a head alone shows one machine and why the others stand by', async () => {
+  setup({
+    loom: splitPublic, members: [members[0], members[1]],
+    presence: { 'm-nvidia': presence(OWNER, 'serving', [0, 23]), [MY_MACHINE]: { ...presence(ME, 'idle'), standby: true } },
+  })
+  expect(screen.getByText('24 layers · 1 machine')).toBeInTheDocument()
+  expect(segments(`${modelById(splitPublic.modelId)!.name} layers by machine: Sofia Marchetti 0–23`)).toHaveLength(1)
+  expect(rowOf(/^Mira Lindqvist/).cells[4]).toHaveTextContent('Standing by')
+  expect(rowOf(/^Mira Lindqvist/).cells[4]).toHaveTextContent('One machine holds the model')
+  expect(within(rowOf(/^Mira Lindqvist/).cells[3]).getByText('none')).toHaveClass('muted')
+  expect(rowOf(/^Sofia Marchetti/).cells[3]).toHaveTextContent('0–23')
 })
 
 it('internet overview shows request shares from usage', () => {

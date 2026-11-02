@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Timestamp } from 'firebase/firestore'
 import { minimumUsableGB } from '../../checks/memory'
-import type { Head, Loom, ModelConfig, Presence } from '../../data/types'
+import type { Head, Loom, Minimums, ModelConfig, Presence } from '../../data/types'
 import { apple36, cpu16, internetPublic, lanPublic, members, models, nvidia, privateLoom, splitPublic } from './fixtures'
 import { buildRuntimeLooms, defaultConfig, memoryBounds } from './runtimeLooms'
 
@@ -44,6 +44,17 @@ describe('defaultConfig', () => {
     // A machine below the need offers all it has.
     expect(defaultConfig(internetPublic, internetPublic.minimums, { memoryGB: 27 }, 9.6))
       .toEqual({ memoryGB: 9.6, gpuCapPct: 80, runWhen: 'always', paused: false })
+  })
+
+  it('defaultConfig on a split internet loom gives the whole model when this machine holds it with the margin', () => {
+    const low: Minimums = { ...splitPublic.minimums, gpu: 'none', vramGB: null, ramGB: 16 }   // floor 9.6
+    expect(defaultConfig(splitPublic, low, { memoryGB: 13.6 }, 24).memoryGB).toBe(13.6)
+    expect(defaultConfig(splitPublic, low, { memoryGB: 22.2 }, 27).memoryGB).toBe(22.2)   // the M3 Pro
+    expect(defaultConfig(splitPublic, low, { memoryGB: 22.2 }, 24).memoryGB).toBe(9.6)    // the M2 Pro: inside the margin, so the click
+    expect(defaultConfig(splitPublic, low, { memoryGB: 22.2 }, 12).memoryGB).toBe(9.6)    // can't hold it: the floor
+    expect(defaultConfig(splitPublic, low, { memoryGB: 7.3 }, 24).memoryGB).toBe(9.6)     // the floor already covers
+    expect(defaultConfig(splitPublic, low, { memoryGB: 22.2 }, 8).memoryGB).toBe(8)       // below the floor: all it has
+    expect(defaultConfig(lanPublic, low, { memoryGB: 13.6 }, 24).memoryGB).toBe(9.6)      // lan unchanged
   })
 })
 

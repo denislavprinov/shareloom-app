@@ -44,6 +44,7 @@ export function Overview({ loom, model, members, presence, presenceFeed, usage, 
   const { served, total } = servedToday(usage)
   const pct = (uid: string) => (total > 0 ? Math.round((served(uid) * 100) / total) : 0)
   const layersOf = (m: Member) => presence[m.machineId]?.layers ?? null
+  const wholeHeld = Object.values(presence).some((p) => p.layers !== null && span(p.layers) === model.layers)
   const sorted = members.slice().sort(!split
     ? (a, b) => served(b.uid) - served(a.uid)
     : (a, b) => (layersOf(a) ? 0 : 1) - (layersOf(b) ? 0 : 1) || (layersOf(a)?.[0] ?? 0) - (layersOf(b)?.[0] ?? 0))
@@ -111,7 +112,7 @@ export function Overview({ loom, model, members, presence, presenceFeed, usage, 
                 const me = m.uid === user.uid
                 const status = memberStatus({
                   loom, presence: presence[m.machineId], known: presenceFeed === 'live', layerCount: model.layers,
-                  sharePct: !split && total > 0 ? pct(m.uid) : null,
+                  sharePct: !split && total > 0 ? pct(m.uid) : null, wholeHeld,
                 })
                 return (
                   <tr key={m.uid} className={me ? 'is-you' : undefined}>

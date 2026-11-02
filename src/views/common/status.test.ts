@@ -82,8 +82,12 @@ describe('memberStatus', () => {
     expect(member(presence({ state: 'idle' }))).toEqual({ kind: 'waiting', label: 'Idle', sub: '', progress: null })
   })
 
-  it('a standby member reads Standing by', () => {
-    expect(member(presence({ state: 'idle', standby: true }))).toEqual({ kind: 'waiting', label: 'Standing by', sub: '', progress: null })
+  it('a standby member reads Standing by, and why', () => {
+    expect(member(presence({ state: 'idle', standby: true }))).toEqual({ kind: 'waiting', label: 'Standing by', sub: 'Enough machines hold the model', progress: null })
+    const wholeHeld = (p: Presence) => memberStatus({ loom: { network: 'internet', layout: 'split' }, presence: p, known: true, layerCount: 62, sharePct: null, wholeHeld: true })
+    expect(wholeHeld(presence({ state: 'idle', standby: true }))).toEqual({ kind: 'waiting', label: 'Standing by', sub: 'One machine holds the model', progress: null })
+    // The why is for standbys: a member idle for another reason doesn't get it.
+    expect(wholeHeld(presence({ state: 'idle' }))).toEqual({ kind: 'waiting', label: 'Idle', sub: '', progress: null })
     expect(member(presence({ state: 'idle' })).label).toBe('Idle')
   })
 })
