@@ -1230,8 +1230,8 @@ function stateBadge(st) {
   return `<span class="state state--${st.kind}">${mark}<span>${esc(st.text)}</span></span>`;
 }
 
-/** What a machine is doing in a loom: { kind, label, sub, progress }. */
-function statusOf(loom, member) {
+/** What a machine is doing in a loom: { kind, label, sub, progress }. `inTable`: the members table, which says why a standby stands by on every row, yours too. */
+function statusOf(loom, member, inTable = false) {
   const model = modelOf(loom);
   const r = member.layers || member.copyOf;
   if (member.you && loom.you?.paused) return { kind: 'paused', label: 'Paused', sub: `since ${loom.you.pausedSince || 'just now'}` };
@@ -1241,7 +1241,9 @@ function statusOf(loom, member) {
       const total = r && !isInternet(loom) ? shareGB(model, r) : model.downloadGB;
       return { kind: 'downloading', label: `Downloading ${member.progress}%`, sub: `${one((total * member.progress) / 100)} of ${one(total)} GB`, progress: member.progress };
     }
-    case 'standby': return { kind: 'standby', label: 'Standing by', sub: r ? `copy of ${rangeText(r)}` : isInternet(loom) ? (holders(loom).length === 1 ? 'One machine holds the model' : 'Enough machines hold the model') : '' };
+    case 'standby':
+      if (member.you && !inTable) return { kind: 'waiting', label: 'Idle', sub: 'Standing by' };   // this machine's own status is the core's: idle, and its reason
+      return { kind: 'standby', label: 'Standing by', sub: r ? `copy of ${rangeText(r)}` : isInternet(loom) ? (holders(loom).length === 1 ? 'One machine holds the model' : 'Enough machines hold the model') : '' };
     case 'covering': {
       const covered = loom.members.find((x) => x !== member && x.layers && x.layers[0] === r[0]);
       return { kind: 'covering', label: 'Covering', sub: `layers ${rangeText(r)}${covered ? ` for ${covered.you ? 'you' : first(covered.name)}` : ''}` };
@@ -2015,7 +2017,7 @@ function requestShare(loom, m) {
 
 function memberRow(loom, x, owner) {
   const m = modelOf(loom);
-  const st = statusOf(loom, x);
+  const st = statusOf(loom, x, true);
   const r = x.layers || x.copyOf;
   const share = !isSplit(loom)
     ? (x.status === 'serving' || servedOf(loom, x) ? `Full copy<small>${sharePct(loom, x)}%</small>` : '<span class="muted">Full copy</span>')
