@@ -20,7 +20,7 @@ import { useLooms } from '../common/LoomsContext'
 import { MembersMeter, ModelChip, NetTag, StatusBlock, VisTag } from '../common/parts'
 import { myStatus } from '../common/status'
 import { href, type LoomTab } from '../routes'
-import { Overview } from './Overview'
+import { Overview, type PresenceFeed } from './Overview'
 import { Requests } from './Requests'
 import { Settings } from './Settings'
 import { UseTab } from './UseTab'
@@ -54,6 +54,7 @@ function LoomFor({ id, raw, route }: { id: string | null; raw: string; route: Ro
   const [loom, setLoom] = useState<Loom | null | undefined>(id ? undefined : null)
   const [members, setMembers] = useState<Member[]>([])
   const [presence, setPresence] = useState<Record<string, Presence>>({})
+  const [presenceFeed, setPresenceFeed] = useState<PresenceFeed>('waiting')
   const [usage, setUsage] = useState<UsageDoc[]>([])
   const day = useUsageDay()
   // Set before leaveLoom: the membership listener fires before the write resolves, and must not send us to the join check.
@@ -78,7 +79,16 @@ function LoomFor({ id, raw, route }: { id: string | null; raw: string; route: Ro
     if (!id || !isMember) return
     const offs = [
       resubscribing((onError) => subscribeMembers(id, setMembers, { onError })),
-      resubscribing((onError) => subscribePresence(id, setPresence, { onError })),
+      resubscribing((onError) => subscribePresence(id, (p) => {
+        setPresence(p)
+        setPresenceFeed('live')
+      }, {
+        onError: (e) => {
+          setPresence({})
+          setPresenceFeed('refused')
+          onError(e)
+        },
+      })),
     ]
     return () => {
       for (const off of offs) off()
@@ -188,7 +198,7 @@ function LoomFor({ id, raw, route }: { id: string | null; raw: string; route: Ro
           <div id="tab-panel">
             {tab === 'overview' && (
               <>
-                <Overview loom={loom} model={model} members={members} presence={presence} usage={usage} role={role} />
+                <Overview loom={loom} model={model} members={members} presence={presence} presenceFeed={presenceFeed} usage={usage} role={role} />
                 {role === 'member' && <LeaveLoom loom={loom} busy={leaveBusy} onLeave={() => void leave(loom)} />}
               </>
             )}

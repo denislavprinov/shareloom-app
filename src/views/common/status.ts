@@ -4,7 +4,7 @@ import { isSplit } from '../../data/layout'
 import type { LoomDoc, Presence, RuntimeStatus } from '../../data/types'
 import { gbText } from './format'
 
-export interface StatusView { kind: 'serving' | 'downloading' | 'loading' | 'paused' | 'waiting' | 'offline' | 'error'; label: string; sub: string; progress: number | null }
+export interface StatusView { kind: 'serving' | 'downloading' | 'loading' | 'paused' | 'waiting' | 'offline' | 'unknown' | 'error'; label: string; sub: string; progress: number | null }
 
 const view = (kind: StatusView['kind'], label: string, sub = '', progress: number | null = null): StatusView => ({ kind, label, sub, progress })
 
@@ -36,7 +36,9 @@ export function myStatus(a: { loom: StatusLoom; runtime: RuntimeStatus['looms'][
   }
 }
 
-export function memberStatus(a: { loom: StatusLoom; presence: Presence | undefined; layerCount: number; sharePct: number | null }): StatusView {
+/** `known`: the loom's presence can be read. Until then no presence says nothing about a member, so it isn't Offline. */
+export function memberStatus(a: { loom: StatusLoom; presence: Presence | undefined; known: boolean; layerCount: number; sharePct: number | null }): StatusView {
+  if (!a.known) return view('unknown', 'Unknown')
   const p = a.presence
   switch (p?.state) {
     case undefined: return view('offline', 'Offline')

@@ -1,8 +1,8 @@
 import type { RulesTestEnvironment } from '@firebase/rules-unit-testing'
 import { get, ref, type Database } from 'firebase/database'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { clientFor, fx, LOOM, seed, seedRtdb, setupEnv } from '../../firebase/tests/helpers'
-import { reconcileAcl } from './acl'
+import { repairAcl, reconcileAcl, subscribeAcl, type AclEntry } from './acl'
 
 type Client = ReturnType<typeof clientFor>
 
@@ -111,4 +111,23 @@ it('reconcileAcl drops the acl of a closed loom I own and leaves looms owned by 
   expect(report.failed).toEqual([])
   expect(await readAsAdmin(aclPath)).toBeNull()
   expect(await readAsAdmin(`acl/${LOOM2}`)).toEqual({ owner: 'bob', members: { bob: true } })
+})
+
+it('repairAcl restores one missing acl and answers fixed, then unchanged', async () => {
+  await seedLoom()
+  const alice = as('alice')
+  await expect(repairAcl(LOOM, 'alice', alice)).resolves.toBe('fixed')
+  expect(await readAsAdmin(aclPath)).toEqual({ owner: 'alice', members: { alice: true, bob: true } })
+  await expect(repairAcl(LOOM, 'alice', alice)).resolves.toBe('unchanged')
+})
+
+it('subscribeAcl gives the owner a missing acl as null, then its value', async () => {
+  await seedLoom()
+  const alice = as('alice')
+  const seen: (AclEntry | null)[] = []
+  const off = subscribeAcl(LOOM, (a) => seen.push(a), { ctx: alice })
+  await vi.waitFor(() => expect(seen).toEqual([null]))
+  await repairAcl(LOOM, 'alice', alice)
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ owner: 'alice', members: { alice: true, bob: true } }))
+  off()
 })

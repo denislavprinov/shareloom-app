@@ -253,9 +253,11 @@ Realtime Database (presence and head election, not durable):
 
 RTDB rules can't read Firestore, so `/acl` mirrors membership. Presence and head are readable and
 writable only by uids in `/acl/{loomId}/members` (or the owner), each machine writing only its own
-presence. The mirror is not atomic with Firestore: the owner's app retries the write, and every app
-reconciles `/acl` for looms it owns on launch. This is best-effort access control for live status, not
-a security invariant; peer connections are still checked against Firestore membership.
+presence. The mirror is not atomic with Firestore: the owner's app retries the write, every app
+reconciles `/acl` for looms it owns on launch, and the owner's running app watches `/acl` of its open
+looms against their members and repairs drift. This is best-effort access control for live status, not
+a security invariant; peer connections are still checked against Firestore membership. While a member
+can't read a loom's presence, the members table says "Unknown", not "Offline".
 
 ### Security invariants (Firestore rules, each covered by an emulator test)
 1. `users/**`: only that user.

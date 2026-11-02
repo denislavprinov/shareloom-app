@@ -455,8 +455,9 @@ h1:focus { outline: none; }
 .status--serving::before { background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.14); }
 .status--covering::before { background: rgba(11, 124, 118, 0.55); }
 .status--downloading::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
-.status--paused::before, .status--standby::before, .status--waiting::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
-.status--offline { color: var(--ink-3); }
+.status--paused::before, .status--standby::before, .status--waiting::before, .status--unknown::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.status--offline, .status--unknown { color: var(--ink-3); }
+.presence-note { margin: 0 0 10px; }
 .status-block { display: grid; gap: 3px; min-width: 0; }
 .status-block .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-block .meter { max-width: 120px; }
@@ -1235,6 +1236,7 @@ function statusOf(loom, member) {
       return { kind: 'covering', label: 'Covering', sub: `layers ${rangeText(r)}${covered ? ` for ${covered.you ? 'you' : first(covered.name)}` : ''}` };
     }
     case 'offline': return { kind: 'offline', label: 'Offline', sub: member.lastSeen ? `last seen ${member.lastSeen}` : '' };
+    case 'unknown': return { kind: 'unknown', label: 'Unknown', sub: '' };   // presence can't be read: see the note above the members table
     default: return { kind: 'waiting', label: 'Waiting for members', sub: `${memberCount(loom)} of ${loom.cap} joined` };
   }
 }
@@ -1748,6 +1750,7 @@ const TABS = {
         </dl>` : ''}
         <section>
           <div class="section-head"><h2>Members</h2><span class="hint num">${memberCount(loom)} of ${loom.cap}</span></div>
+          ${members.some((x) => x.status === 'unknown') ? `<p class="hint presence-note">Can’t read who’s online yet. ${owner ? 'Shareloom is fixing this.' : 'This clears once the owner’s Shareloom is open.'}</p>` : ''}
           <div class="table-wrap">
             <table class="members">
               <thead><tr><th scope="col">Member</th><th scope="col" class="col-city">City</th><th scope="col">Machine</th><th scope="col">${!split ? 'Requests' : 'Layers'}</th><th scope="col">Status</th>${owner ? '<th scope="col"><span class="sr">Actions</span></th>' : ''}</tr></thead>

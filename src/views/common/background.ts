@@ -1,14 +1,17 @@
 // Work that runs while signed in, whatever the view: the LAN beacon for the lan looms this machine holds, the full
 // desired runtime state for the core, a default config for each new membership here, and stale member node IDs;
-// then the runtime's presence, split-loom head election and hourly usage (src/runtime/hooks.ts).
+// then the runtime's presence, split-loom head election and hourly usage (src/runtime/hooks.ts), and the `/acl` repair
+// of the looms I own.
 import type { Unsubscribe } from 'firebase/firestore'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { aclDrifted, repairAcl, subscribeAcl, type AclEntry } from '../../data/acl'
 import { saveConfig } from '../../data/configs'
 import { isSplit } from '../../data/layout'
 import { subscribeMembers, updateMyMember } from '../../data/members'
 import { subscribeHead, subscribePresence } from '../../data/presence'
 import type { Head, Member, Presence, RuntimeLoom } from '../../data/types'
 import { lanAnnounce, runtimeSync, type AnnouncedLoom } from '../../ipc/commands'
+import { createAclRepairer, type AclRepairer } from '../../runtime/aclRepair'
 import { useHeadElection, usePresenceSync, useUsageWriter } from '../../runtime/hooks'
 import { useSession } from '../../shell/session'
 import { isUpdating, onUpdatingChange } from '../../update/updater'
@@ -268,6 +271,48 @@ export function useDefaultConfigs(held: HeldHere): void {
   }, [configsReady, mine, held, uid, machineId, usableGB])
 }
 
+/**
+ * Watches `/acl` of the open looms I own against their members and repairs drift while the app runs. Without this entry
+ * no member can read or write the loom's presence, so nobody can claim its head and the loom can't start.
+ */
+export function useAclRepair({ members }: Pick<LoomFeeds, 'members'>): void {
+  const { user } = useSession()
+  const { mine } = useLooms()
+  const uid = user.uid
+  const owned = mine.filter(({ loom, role }) => role === 'owner' && loom.status === 'open').map(({ loom }) => loom.id).join(' ')
+  const [acl, setAcl] = useState<Record<string, AclEntry | null>>({})
+  const repairer = useRef<AclRepairer | null>(null)
+
+  useEffect(() => {
+    if (!owned) return
+    const offs = owned.split(' ').map((loomId) => resubscribing((onError) => subscribeAcl(loomId, (entry) => {
+      setAcl((cur) => ({ ...cur, [loomId]: entry }))
+    }, { onError })))
+    return () => {
+      for (const off of offs) off()
+    }
+  }, [owned])
+
+  useEffect(() => {
+    const r = createAclRepairer({ repair: (loomId) => repairAcl(loomId, uid) })
+    repairer.current = r
+    return () => {
+      repairer.current = null
+      r.stop()
+    }
+  }, [uid])
+
+  const drifted = useMemo(() => new Set(owned ? owned.split(' ').filter((loomId) => {
+    const entry = acl[loomId]
+    const list = members[loomId]
+    return entry !== undefined && list !== undefined && aclDrifted(entry, uid, list.map((m) => m.uid))
+  }) : []), [owned, acl, members, uid])
+
+  useEffect(() => {
+    repairer.current?.update(drifted)
+  }, [drifted, uid])
+}
+
 /** The background hooks; mounted once inside the signed-in providers. */
 export function BackgroundSync(): null {
   const feeds = useLoomFeeds()
@@ -277,5 +322,6 @@ export function BackgroundSync(): null {
   usePresenceSync(feeds)
   useHeadElection(feeds)
   useUsageWriter()
+  useAclRepair(feeds)
   return null
 }

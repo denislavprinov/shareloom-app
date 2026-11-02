@@ -25,7 +25,7 @@ vi.mock('firebase/auth')
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.1.0' }))
 vi.mock('../lib/firebase', () => ({ auth: {} }))
 vi.mock('../data/users', () => ({ ensureUserDoc: vi.fn() }))
-vi.mock('../data/acl', () => ({ reconcileAcl: vi.fn() }))
+vi.mock('../data/acl', () => ({ reconcileAcl: vi.fn(), subscribeAcl: vi.fn(() => () => {}), aclDrifted: vi.fn(() => false), repairAcl: vi.fn() }))
 vi.mock('../data/looms', () => ({
   subscribeMyLooms: sub(1, []), subscribePublicLooms: sub(0, []), subscribeLoom: sub(1, null),
   getLoom: vi.fn(async () => null), createLoom: write(), updateLoom: write(), transferOwnership: write(), closeLoom: write(),

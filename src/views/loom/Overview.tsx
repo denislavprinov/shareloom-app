@@ -15,6 +15,9 @@ import { threadVar } from '../common/threads'
 
 type Range = [number, number]
 
+/** The loom's presence listener: no snapshot yet, snapshots coming, or refused (its `/acl` entry doesn't list me). */
+export type PresenceFeed = 'waiting' | 'live' | 'refused'
+
 const span = (r: Range) => r[1] - r[0] + 1
 const rangeText = (r: Range) => `${r[0]}–${r[1]}`
 const machines = (n: number) => `${n} ${n === 1 ? 'machine' : 'machines'}`
@@ -30,8 +33,8 @@ function servedToday(usage: UsageDoc[]) {
   return { served: (uid: string) => byUid.get(uid) ?? 0, total }
 }
 
-export function Overview({ loom, model, members, presence, usage, role }: {
-  loom: Loom; model: CatalogueModel; members: Member[]; presence: Record<string, Presence>; usage: UsageDoc[]; role: 'owner' | 'member'
+export function Overview({ loom, model, members, presence, presenceFeed, usage, role }: {
+  loom: Loom; model: CatalogueModel; members: Member[]; presence: Record<string, Presence>; presenceFeed: PresenceFeed; usage: UsageDoc[]; role: 'owner' | 'member'
 }) {
   const { user, identity } = useSession()
   const [removing, setRemoving] = useState<string | null>(null)
@@ -88,6 +91,9 @@ export function Overview({ loom, model, members, presence, usage, role }: {
       </dl>
       <section>
         <div className="section-head"><h2>Members</h2><span className="hint num">{loom.memberCount} of {loom.cap}</span></div>
+        {presenceFeed === 'refused' && (
+          <p className="hint presence-note">Can’t read who’s online yet. {owner ? 'Shareloom is fixing this.' : 'This clears once the owner’s Shareloom is open.'}</p>
+        )}
         <div className="table-wrap">
           <table className="members">
             <thead>
@@ -104,7 +110,7 @@ export function Overview({ loom, model, members, presence, usage, role }: {
               {sorted.map((m) => {
                 const me = m.uid === user.uid
                 const status = memberStatus({
-                  loom, presence: presence[m.machineId], layerCount: model.layers,
+                  loom, presence: presence[m.machineId], known: presenceFeed === 'live', layerCount: model.layers,
                   sharePct: !split && total > 0 ? pct(m.uid) : null,
                 })
                 return (

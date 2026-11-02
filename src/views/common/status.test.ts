@@ -60,10 +60,17 @@ describe('myStatus', () => {
 
 describe('memberStatus', () => {
   const member = (p: Presence | undefined, loom: Pick<LoomDoc, 'network' | 'layout'> = { network: 'internet', layout: 'copies' }, sharePct: number | null = null) =>
-    memberStatus({ loom, presence: p, layerCount: 62, sharePct })
+    memberStatus({ loom, presence: p, known: true, layerCount: 62, sharePct })
 
   it('member without presence is Offline', () => {
     expect(member(undefined)).toEqual({ kind: 'offline', label: 'Offline', sub: '', progress: null })
+  })
+
+  it('is Unknown while presence can’t be read, whatever was last seen', () => {
+    const unknown = { kind: 'unknown', label: 'Unknown', sub: '', progress: null }
+    const loom = { network: 'internet', layout: 'copies' } as const
+    expect(memberStatus({ loom, presence: undefined, known: false, layerCount: 62, sharePct: null })).toEqual(unknown)
+    expect(memberStatus({ loom, presence: presence({ state: 'serving' }), known: false, layerCount: 62, sharePct: null })).toEqual(unknown)
   })
 
   it('maps the presence state like this machine’s, without a meter', () => {

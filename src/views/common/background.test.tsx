@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
+import { repairAcl, subscribeAcl, type AclEntry } from '../../data/acl'
 import { saveConfig } from '../../data/configs'
 import { subscribeMembers, updateMyMember } from '../../data/members'
 import { claimHead, createPresenceWriter, releaseHead, subscribeHead, subscribePresence } from '../../data/presence'
@@ -16,6 +17,9 @@ import { MachineContext, type MachineState } from './MachineContext'
 import { defaultConfig } from './runtimeLooms'
 
 vi.mock('../../shell/session', () => ({ useSession: vi.fn() }))
+vi.mock('../../data/acl', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../data/acl')>(), subscribeAcl: vi.fn(), repairAcl: vi.fn(),
+}))
 vi.mock('../../data/configs', () => ({ subscribeConfigs: vi.fn(), saveConfig: vi.fn() }))
 vi.mock('../../data/members', () => ({ subscribeMembers: vi.fn(), updateMyMember: vi.fn() }))
 vi.mock('../../data/presence', () => ({
@@ -75,6 +79,7 @@ const feed = {} as {
   members: Record<string, (m: Member[]) => void>
   presence: Record<string, (p: Record<string, Presence>) => void>
   head: Record<string, (h: Head | null) => void>
+  acl: Record<string, (a: AclEntry | null) => void>
 }
 let unsubs: Mock[] = []
 const track = () => {
@@ -100,7 +105,7 @@ beforeEach(() => {
   updating.set(false)
   forgetLastRuntimeSync()
   unsubs = []
-  Object.assign(feed, { members: {}, presence: {}, head: {} })
+  Object.assign(feed, { members: {}, presence: {}, head: {}, acl: {} })
   vi.mocked(useSession).mockReturnValue({ user: { uid: mira.uid } as User, displayName: mira.displayName, identity: sampleIdentity })
   vi.mocked(subscribeMembers).mockImplementation((loomId, cb) => {
     feed.members[loomId] = cb
@@ -114,6 +119,11 @@ beforeEach(() => {
     feed.head[loomId] = cb
     return track()
   })
+  vi.mocked(subscribeAcl).mockImplementation((loomId, cb) => {
+    feed.acl[loomId] = cb
+    return track()
+  })
+  vi.mocked(repairAcl).mockResolvedValue('fixed')
   vi.mocked(saveConfig).mockResolvedValue(undefined)
   vi.mocked(updateMyMember).mockResolvedValue(undefined)
   vi.mocked(createPresenceWriter).mockImplementation(() => ({ write: vi.fn(), stop: vi.fn(async () => {}) }))
@@ -446,4 +456,62 @@ it('resubscribing backs off to its last delay and stops when unsubscribed', asyn
   vi.advanceTimersByTime(100)
   expect(subscribe).toHaveBeenCalledTimes(4)
   for (const u of unsubs) expect(u).toHaveBeenCalledTimes(1)
+})
+
+describe('useAclRepair', () => {
+  const REPAIR_AFTER_MS = 35_000
+  const owned = (loom: Loom): MyLoom => ({ ...my(loom), role: 'owner' })
+  const fullAcl = { owner: mira.uid, members: Object.fromEntries(members.map((m) => [m.uid, true as const])) }
+  const wait = (ms: number) => act(async () => {
+    vi.advanceTimersByTime(ms)
+  })
+
+  it('repairs a loom I own whose /acl is missing, after the mirror had its chance', async () => {
+    render(tree({ mine: [owned(internetPublic)] }))
+    act(() => feed.members[internetPublic.id](members))
+    act(() => feed.acl[internetPublic.id](null))
+    await wait(REPAIR_AFTER_MS - 1)
+    expect(repairAcl).not.toHaveBeenCalled()
+    await wait(1)
+    expect(vi.mocked(repairAcl).mock.calls).toEqual([[internetPublic.id, mira.uid]])
+  })
+
+  it('repairs a loom I own whose /acl misses a member', async () => {
+    render(tree({ mine: [owned(internetPublic)] }))
+    act(() => feed.members[internetPublic.id](members))
+    act(() => feed.acl[internetPublic.id]({ owner: mira.uid, members: { [mira.uid]: true } }))
+    await wait(REPAIR_AFTER_MS)
+    expect(repairAcl).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a loom whose /acl matches, and one that lands during the wait', async () => {
+    render(tree({ mine: [owned(internetPublic)] }))
+    act(() => feed.members[internetPublic.id](members))
+    act(() => feed.acl[internetPublic.id](null))
+    await wait(REPAIR_AFTER_MS - 1)
+    act(() => feed.acl[internetPublic.id](fullAcl))
+    await wait(REPAIR_AFTER_MS * 2)
+    expect(repairAcl).not.toHaveBeenCalled()
+  })
+
+  it('decides nothing before both the members and /acl are in', async () => {
+    render(tree({ mine: [owned(internetPublic)] }))
+    act(() => feed.acl[internetPublic.id](null))
+    await wait(REPAIR_AFTER_MS * 2)
+    expect(repairAcl).not.toHaveBeenCalled()
+  })
+
+  it('doesn’t watch /acl of a loom I only belong to, or one that closed', () => {
+    render(tree({ mine: [my(internetPublic), owned({ ...lanPublic, status: 'closed' })] }))
+    expect(subscribeAcl).not.toHaveBeenCalled()
+  })
+
+  it('stops watching and repairing on unmount', async () => {
+    const { unmount } = render(tree({ mine: [owned(internetPublic)] }))
+    act(() => feed.members[internetPublic.id](members))
+    act(() => feed.acl[internetPublic.id](null))
+    unmount()
+    await wait(REPAIR_AFTER_MS * 2)
+    expect(repairAcl).not.toHaveBeenCalled()
+  })
 })

@@ -60,6 +60,7 @@ const loomsState = (mine: MyLoom[], ready: boolean): LoomsState => ({
 })
 
 let pushPresence: (p: Record<string, Presence>) => void = () => {}
+let refusePresence: () => void = () => {}
 let pushUsage: (u: UsageDoc[]) => void = () => {}
 
 /** A deferred promise: the test settles it. */
@@ -75,7 +76,7 @@ function deferred() {
 
 function setup(o: {
   loom?: Loom; uid?: string; mine?: MyLoom[]; ready?: boolean; tab?: string
-  members?: Member[]; presence?: Record<string, Presence>; usage?: UsageDoc[]
+  members?: Member[]; presence?: Record<string, Presence>; presencePending?: boolean; usage?: UsageDoc[]
 } = {}) {
   const loom = o.loom ?? internetPublic
   vi.mocked(useSession).mockReturnValue({
@@ -94,10 +95,18 @@ function setup(o: {
   pushPresence = (p) => act(() => {
     for (const cb of presenceListeners) cb(p)
   })
-  vi.mocked(subscribePresence).mockImplementation((_id, cb) => {
+  const presenceRefusals = new Set<(e: Error) => void>()
+  refusePresence = () => act(() => {
+    for (const refuse of presenceRefusals) refuse(new Error('permission_denied at /presence: Client doesn\u2019t have permission'))
+  })
+  vi.mocked(subscribePresence).mockImplementation((_id, cb, opts) => {
     presenceListeners.add(cb)
-    cb(o.presence ?? {})
-    return () => presenceListeners.delete(cb)
+    if (opts?.onError) presenceRefusals.add(opts.onError)
+    if (!o.presencePending) cb(o.presence ?? {})
+    return () => {
+      presenceListeners.delete(cb)
+      if (opts?.onError) presenceRefusals.delete(opts.onError)
+    }
   })
   vi.mocked(subscribeUsageForDay).mockImplementation((_id, _day, cb) => {
     pushUsage = (u) => act(() => cb(u))
@@ -244,6 +253,40 @@ it('members do not see Requests or Settings tabs', async () => {
   await user.click(within(tabs()).getByRole('button', { name: 'Overview' }))
   expect(location.hash).toBe(`#loom/${ID}`)
   expect(screen.getByRole('heading', { level: 2, name: 'Members' })).toBeInTheDocument()
+})
+
+const CANT_READ = /Can’t read who’s online/
+
+it('shows members as Unknown, with a note, while presence is refused, until a retry gets through', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  setup({ presence: othersServe })
+  expect(rowOf(/^Sofia Marchetti/).cells[4]).toHaveTextContent('Serving')
+  expect(rowOf(/^Mira Lindqvist/).cells[4]).toHaveTextContent('Offline')
+  expect(screen.queryByText(CANT_READ)).not.toBeInTheDocument()
+
+  refusePresence()
+  for (const name of [/^Sofia Marchetti/, /^Mira Lindqvist/]) expect(rowOf(name).cells[4]).toHaveTextContent(/^Unknown$/)
+  expect(screen.getByText(CANT_READ)).toHaveTextContent('This clears once the owner’s Shareloom is open.')
+
+  // `resubscribing` tries again after a second.
+  expect(await within(rowOf(/^Sofia Marchetti/).cells[4]).findByText('Serving', {}, { timeout: 3000 })).toBeInTheDocument()
+  expect(rowOf(/^Mira Lindqvist/).cells[4]).toHaveTextContent('Offline')
+  expect(screen.queryByText(CANT_READ)).not.toBeInTheDocument()
+})
+
+it('tells the owner Shareloom is fixing refused presence', () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  setup({ uid: OWNER })
+  refusePresence()
+  expect(screen.getByText(CANT_READ)).toHaveTextContent('Shareloom is fixing this.')
+})
+
+it('shows Unknown without a note until the first presence snapshot', () => {
+  setup({ presencePending: true })
+  expect(rowOf(/^Sofia Marchetti/).cells[4]).toHaveTextContent('Unknown')
+  expect(screen.queryByText(CANT_READ)).not.toBeInTheDocument()
+  pushPresence({})
+  expect(rowOf(/^Sofia Marchetti/).cells[4]).toHaveTextContent('Offline')
 })
 
 it('lan overview draws the split from presence with You and hatching', async () => {
