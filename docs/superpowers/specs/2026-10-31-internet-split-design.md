@@ -1,7 +1,8 @@
 # Internet split looms: design
 
 Date: 2026-10-31. Status: approved for planning (the owner reviews the **[call]** items while the
-plan is written).
+plan is written). Amended 2026-11-02: Goal 5, the chosen set, sticky and head election (whole model
+first, link-aware).
 
 - Extends `docs/superpowers/specs/2026-10-30-looms-design.md` (the looms spec). Where this document
   and the looms spec disagree, this document wins, and the looms spec is updated to match as part of
@@ -38,16 +39,17 @@ and networks and see which works better.
 4. **Memory**: a split loom can run a model bigger than any one of its machines. No "Holds whole
    model" check and no memory floor at Create; Create shows the lan hint instead (`cap × minimum
    memory ≥ model memoryGB`, and the member count where the loom can start serving).
-5. **Fewest machines, at least two**: a split internet loom uses only as few online machines as it
-   needs to fit the model, biggest given memory first (unlike lan, which uses every online member),
-   because every extra machine adds network round trips to every token, **but at least two machines
-   whenever two can serve**, even if one would fit, so a split loom is always a real split and copies
-   and split can be compared on the same machines. The other online members **stand by**: they take
-   over when a chosen machine goes offline.
+5. **Fewest machines, the head alone when it can**: a split internet loom uses only as few online
+   machines as it needs to fit the model (unlike lan, which uses every online member), because every
+   extra machine adds network round trips to every token. When the head's given memory covers the
+   model's `memoryGB`, it serves alone. Copies and split are still compared on the same machines: the
+   two-machine script gives each machine less than the model. The other online members **stand by**:
+   they take over when a chosen machine goes offline.
 6. **Speed minimums stay** (download, upload, latency), as for copies.
 7. **UI**: Discover cards and the loom header show "Internet · Split"; the Overview shows the lan
    layer bar instead of "Full copy" rows, and "Standing by" for members outside the split; Create
-   has a short hint that answers are slower because every token crosses the internet.
+   has a short hint that answers are slower when the model is split, because every token then crosses
+   the internet.
 8. **Design source first**: `docs/design/shareloom-app-looms.html` gets the change before the app
    does (AGENTS.md).
 
@@ -92,8 +94,8 @@ and networks and see which works better.
 - **Copies**: unchanged (the internet memory floor and "Set minimum to N GB"). Its hint "Needs more
   than one machine" can point at Split.
 - **Split**: no memory floor; the lan hint (`cap × minimum memory ≥ model memoryGB`, with the member
-  count where the loom can start serving, never below 2); plus one short hint that answers are slower
-  because every token crosses the internet. The speed minimums stay as for copies.
+  count where the loom can start serving); plus one short hint that answers are slower when the model
+  is split, because every token then crosses the internet. The speed minimums stay as for copies.
 - The owner's machine still passes the loom's own check and becomes the first member.
 
 ### Discover, join check, request
@@ -109,8 +111,9 @@ and networks and see which works better.
 ### Loom detail
 - Header: "Internet · Split" for split looms.
 - **Overview** for split: the lan layer bar over the machines that hold layers; online members that
-  stand by show "Standing by" in the members table **[call: the label, and the table only]**. They
-  know it from a new presence field (below).
+  stand by show "Standing by" in the members table **[call: the label, and the table only]**, with
+  why under it, from presence `layers`: "One machine holds the model" or "Enough machines hold the
+  model". They know it from a new presence field (below).
 - **Use**: unchanged. The hint that the serving machine can read prompts stays; in a split loom the
   head serves.
 
@@ -118,25 +121,48 @@ and networks and see which works better.
 - Memory to give for a split internet loom follows the lan rule (not "at least the model's memory").
 - The loom's status shows the core's reason while idle ("Standing by", "Waiting for a head"); today
   `status.ts` `myStatus` drops `error` while idle, which is fixed for every loom.
+- Given memory is what a member promises: what this loom may use on this machine while it serves. A
+  standby holds none of it, only its GGUF on disk and an idle `rpc-server`. The default, for a new
+  member on a split internet loom: the whole model when this machine has 10% to spare, else the least
+  the loom needs; `Give N GB` offers it whenever it fits.
 
 ### Serving (split internet looms)
 - **Head election**: the lan rule on `/head/{loomId}` (claim only if empty or the holder is offline;
   the online member with the most given memory claims first, others wait 3 s; released by
-  `onDisconnect`). Election already skips `downloading` and `paused` members.
+  `onDisconnect`). Election already skips `downloading` and `paused` members. A split internet head
+  that doesn't cover the model hands over once per term when it isn't serving and a candidate member
+  gives more, or when idle if a member raises its given past the model, or when idle once the head it
+  took over from has been back 2 minutes and covers the model alone. A term ends only when another
+  machine holding the head has published `serving` after its claim. A machine whose term never
+  published it isn't handed to, until it's seen serving or its given changes. After a release the old
+  head waits 15 s before it claims back. A covering member that merely comes online doesn't move a
+  serving head.
 - **Who can be chosen** **[call]**: online members whose presence state is neither `downloading` nor
   `paused`. `RuntimeLoom.peers[]` gains `ready: boolean` for this (contract extension 8).
-- **The chosen set** **[call: the exact rule]**: the head counts itself first, then adds ready
-  members by given memory (largest first, ties by `machineId`) until the set's given memory reaches
-  the model's `memoryGB` **and** the set has at least two machines (when a second ready member
-  exists). Layers are split in proportion to given memory inside the set. If every ready member
-  together can't reach `memoryGB`, the loom waits the way a lan loom does. The memory check has the
-  lan rule's coarseness (KV cache and compute buffers don't divide exactly by given memory); accepted
-  as for lan **[call]**.
-- **Sticky** **[call]**: once the set is loaded, it changes only when a chosen machine goes offline
-  or pauses, or the head changes. A member that comes online later stands by. Only the chosen set
-  feeds the head's reload fingerprint, so a standby's config change doesn't reload the head.
+- **The chosen set** **[call: the exact rule]**: the head alone when its given memory reaches the
+  model's `memoryGB`, every other ready member standing by. Otherwise, at each reload, the head reads
+  its path to each ready member and adds them direct first, then relayed, then unknown; by RTT in
+  25 ms bands; by given memory (largest first); by exact RTT; by `machineId`, until the set's given
+  memory reaches `memoryGB`, dropping any worker it turns out not to need. When only relayed machines
+  can cover the model, it serves on them. Layers are split in proportion to given memory inside the
+  set. If every ready member together can't reach `memoryGB`, the loom waits the way a lan loom does.
+  The memory check has the lan rule's coarseness (KV cache and compute buffers don't divide exactly by
+  given memory); accepted as for lan **[call]**. A head alone that fails to load before it was ever
+  ready takes at least one worker at its next pick, and on every load after that, until its given
+  memory changes. With nobody ready it loads alone again, and a member that turns ready re-arms it.
+- **Sticky** **[call]**: once the set is loaded (a head alone is a loaded set), it changes when a
+  chosen machine pauses or its RPC connection closes, the head changes, or the head's given memory
+  crosses the model's. Presence going away alone doesn't end a worker whose RPC connection is open. A
+  worker whose RPC connection closed is skipped for one pick while the rest can serve, and goes to the
+  end of the standby list, so it can come back; when the rest can't serve, the pick keeps it and the
+  reload dials it again. A member that comes online later stands by. Any reload re-chooses. One exception: while idle (the
+  head's process ready for 2 minutes, no request in flight), at most once per load and once per 20
+  minutes, a relayed worker is swapped for a member with a direct path, when that leaves fewer relayed
+  workers, if that member was ready when the set loaded or dropped out of it; a member that newly
+  comes online never triggers this. Only the chosen set feeds the head's reload fingerprint, so a
+  standby's config change doesn't reload the head.
 - **A chosen worker that refuses** (paused, no `rpc-server` yet) is replaced by the next ready
-  standby by given memory, instead of the set going short **[call]**.
+  standby in the pick's order, instead of the set going short **[call]**.
 - **Standing by is told by the head** **[call]**: a worker can't compute the sticky set itself. The
   head tells each ready member outside the set that it stands by (for example a `Hello` with no
   layers). That member reports `idle` with the reason "Standing by" and publishes presence
@@ -199,8 +225,8 @@ and networks and see which works better.
 
 ## Testing
 
-- Rust: the chosen-set rule (fewest machines, at least two, ready only, ties, sticky, refusal
-  replacement), the cache pre-seed (hash and file names against the pinned engine; first load hits
+- Rust: the chosen-set rule (fewest machines, head alone when it fits, links, ready only, ties,
+  sticky, healing, refusal replacement), the cache pre-seed (hash and file names against the pinned engine; first load hits
   the cache), the lan-only rules still applying to lan looms while a split internet loom is synced,
   and a loopback test of a split internet loom through a local relay (head and worker on one
   machine, as the existing loopback lan tests do).
@@ -210,7 +236,9 @@ and networks and see which works better.
 - **Two-machine test script**: `docs/testing/` gets a split internet run on real machines and
   networks next to the copies run, on the same two machines and model, recording for both: tokens/s,
   time to the first token, the first-load time, and whether the path was direct or relay; plus a
-  third machine standing by and taking over.
+  third machine standing by and taking over. The split run gives each machine less than the model, so
+  the head can't serve alone. The script also runs the same pair with the head covering the model, and
+  a loom with one relayed member, for the gains.
 
 ## Docs to update
 
