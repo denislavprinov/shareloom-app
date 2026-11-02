@@ -6,7 +6,7 @@ import {
   initializeAuth,
   inMemoryPersistence,
 } from 'firebase/auth'
-import { connectDatabaseEmulator, getDatabase, goOffline } from 'firebase/database'
+import { connectDatabaseEmulator, forceWebSockets, getDatabase, goOffline } from 'firebase/database'
 import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore'
 import { setDataContext } from '../data/context'
 
@@ -46,6 +46,10 @@ export const auth = initializeAuth(app, {
 })
 auth.useDeviceLanguage()
 export const db = getFirestore(app)
+// WebSockets only. The SDK's long-polling fallback loads <script> tags from the database host, which
+// the CSP blocks, and it picks that fallback for good once any WebSocket closed before it was healthy
+// (`firebase:previous_websocket_failure` in localStorage): RTDB then never connects again.
+forceWebSockets()
 export const rtdb = getDatabase(app)
 
 if (usingEmulators) {
