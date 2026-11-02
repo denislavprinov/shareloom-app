@@ -58,7 +58,7 @@ use super::sidecar::{
 };
 use super::transport::{
     ALPN_HTTP, Allowlist, BiStream, HeadHold, Hello, Inbound, LocalTunnel, Mode, OpenError,
-    PeerAddr, SharedAllowlist, Transport, iroh_relay_url,
+    PeerAddr, PeerLink, SharedAllowlist, Transport, iroh_relay_url,
 };
 use super::types::{
     Layout, LoomState, LoomStatus, NetworkMode, RuntimeLoom, RuntimeStatus,
@@ -1413,6 +1413,28 @@ impl LanEnv for AppLanEnv {
 
     fn release_head(&self) {
         lock(&self.hold).take();
+    }
+
+    async fn dial(&self, peer: &PeerAddr) {
+        let dialled = match self.ctx.transport() {
+            Ok(transport) => transport.dial(self.mode, peer).await.map_err(Into::into),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = dialled {
+            log::debug!("loom {}: no dial to {}: {e:#}", self.loom_id, peer.node_id);
+        }
+    }
+
+    fn link(&self, node: &EndpointId) -> PeerLink {
+        self.ctx
+            .transport()
+            .map_or(PeerLink::Unknown, |t| t.link(self.mode, *node))
+    }
+
+    fn rpc_open(&self, node: &EndpointId) -> bool {
+        self.ctx
+            .transport()
+            .is_ok_and(|t| t.rpc_open(self.mode, *node))
     }
 
     /// Seeds, records the loom's hashes (while it still has a runner) and prunes, all under

@@ -24,8 +24,8 @@ use shareloom_app_lib::runtime::sidecar::{
     spawn_env,
 };
 use shareloom_app_lib::runtime::transport::{
-    Allowlist, BiStream, HeadHold, Hello, Inbound, LocalTunnel, Mode, PeerAddr, SharedAllowlist,
-    Transport,
+    Allowlist, BiStream, HeadHold, Hello, Inbound, LocalTunnel, Mode, PeerAddr, PeerLink,
+    SharedAllowlist, Transport,
 };
 use shareloom_app_lib::runtime::{LoomState, Peer, RuntimeLoom};
 use tokio::sync::mpsc;
@@ -164,6 +164,20 @@ impl LanEnv for Env {
 
     fn release_head(&self) {
         self.hold.lock().unwrap().take();
+    }
+
+    async fn dial(&self, peer: &PeerAddr) {
+        if let Err(e) = self.transport.dial(self.mode, peer).await {
+            log::debug!("{}: no dial to {}: {e}", self.machine_id, peer.node_id);
+        }
+    }
+
+    fn link(&self, node: &EndpointId) -> PeerLink {
+        self.transport.link(self.mode, *node)
+    }
+
+    fn rpc_open(&self, node: &EndpointId) -> bool {
+        self.transport.rpc_open(self.mode, *node)
     }
 }
 

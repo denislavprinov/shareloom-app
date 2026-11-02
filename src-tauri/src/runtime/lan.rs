@@ -36,7 +36,7 @@ use super::rpc_cache::{LayerSet, OutputTensor, device_layers, range_of};
 use super::sidecar::{
     self, LlamaServerArgs, Ngl, ProcEvent, RpcServerArgs, Supervised, free_loopback_port,
 };
-use super::transport::{BiStream, Hello, PeerAddr, accept_hello};
+use super::transport::{BiStream, Hello, PeerAddr, PeerLink, accept_hello};
 use super::types::{Layout, LoomState, NetworkMode, Peer, RuntimeLoom, reasons};
 
 /// A head reloads once its fingerprint has been stable this long.
@@ -91,6 +91,14 @@ fn head_gone_after(split_internet: bool) -> Duration {
 }
 /// Memory amounts are tenths of a GB; differences below this are rounding.
 const GB_EPSILON: f64 = 1e-6;
+/// How long a split internet head waits for its paths to settle before a pick, only when the choice
+/// is real. One measured hole-punch took under a second.
+const LINK_SETTLE: Duration = Duration::from_secs(10);
+/// How often a settling pick reads the paths again: a single reading isn't final.
+const LINK_READ_EVERY: Duration = Duration::from_secs(1);
+/// RTTs in one band rank alike. A band is about one direct worker's cost per token, so a smaller RTT
+/// never buys an extra machine, and Wi-Fi's flutter doesn't reorder anything.
+const RTT_BAND_MS: u32 = 25;
 
 /// One member of a split and the memory it gives the loom.
 #[derive(Debug, Clone, PartialEq)]
@@ -227,6 +235,28 @@ fn head_keeps_line(loom_id: &str, output: OutputTensor) -> String {
     )
 }
 
+/// What the log says about a reload's pick, each member with the link it read. Step 17 of
+/// `docs/testing/two-machine-internet-split.md` reads it.
+fn chose_line(loom_id: &str, workers: &[(&str, PeerLink)], standby: &[(&str, PeerLink)]) -> String {
+    let list = |members: &[(&str, PeerLink)]| {
+        let members: Vec<String> = members
+            .iter()
+            .map(|(id, link)| format!("{id} {link}"))
+            .collect();
+        members.join(", ")
+    };
+    let mut line = if workers.is_empty() {
+        format!("lan loom {loom_id}: chose the head alone")
+    } else {
+        format!("lan loom {loom_id}: chose {}", list(workers))
+    };
+    if !standby.is_empty() {
+        line.push_str("; standing by ");
+        line.push_str(&list(standby));
+    }
+    line
+}
+
 /// Largest remainder of `total × given / Σgiven` (equal shares when nothing is given; ties go to the
 /// earlier member). A member left at 0 then takes a layer from the member with the most, the later
 /// one on a tie.
@@ -279,11 +309,29 @@ pub struct LanWorker {
     pub given_gb: f64,
 }
 
+impl LanWorker {
+    fn candidate(&self, link: PeerLink) -> Candidate {
+        Candidate {
+            machine_id: self.machine_id.clone(),
+            given_gb: self.given_gb,
+            link,
+        }
+    }
+}
+
+/// The members of `ready` that `ids` names, in the order of `ids`.
+fn members_named(ready: &[LanWorker], ids: &[String]) -> Vec<LanWorker> {
+    ids.iter()
+        .filter_map(|id| ready.iter().find(|w| &w.machine_id == id).cloned())
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LanRole {
     /// This machine is the loom's head and has the model; `workers` are ordered by machine id. A split
-    /// internet loom's `standby` are the ready members outside the chosen set, by given memory (most
-    /// first), then machine id; a lan loom has none.
+    /// internet loom's `standby` are the ready members outside the chosen set, in `rank` order; a lan
+    /// loom has none. The role knows no links, so that order is by given memory (most first), then
+    /// machine id, until a reload's `pick_set` reads them.
     Head {
         workers: Vec<LanWorker>,
         standby: Vec<LanWorker>,
@@ -356,15 +404,18 @@ pub fn lan_role(loom: &RuntimeLoom, my_machine_id: &str, model_ready: bool) -> L
     }
 }
 
-/// A ready member a split internet loom's head may choose, and the memory it gives.
+/// A ready member a split internet loom's head may choose, the memory it gives and the path to it
+/// (`PeerLink::Unknown` where nobody read one: `apply`'s role never does, so the fingerprint never
+/// sees a path).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub machine_id: String,
     pub given_gb: f64,
+    pub link: PeerLink,
 }
 
-/// A split internet loom's chosen set besides the head: `workers` by machine id, `standby` by given
-/// memory (most first), then machine id. `short_gb` is set when every ready member together still
+/// A split internet loom's chosen set besides the head: `workers` by machine id, `standby` in `rank`
+/// order, the order a refill takes them in. `short_gb` is set when every ready member together still
 /// falls short of the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chosen {
@@ -373,11 +424,25 @@ pub struct Chosen {
     pub short_gb: Option<u32>,
 }
 
+/// The order a head takes its workers in: direct, relayed, unknown; then RTT in `RTT_BAND_MS` bands;
+/// then most given memory; then exact RTT; then machine id. With no links read it is most given memory,
+/// then machine id.
+fn rank(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    let key = |c: &Candidate| (c.link.class(), c.link.rtt_ms() / RTT_BAND_MS);
+    key(a)
+        .cmp(&key(b))
+        .then_with(|| b.given_gb.total_cmp(&a.given_gb))
+        .then_with(|| a.link.rtt_ms().cmp(&b.link.rtt_ms()))
+        .then_with(|| a.machine_id.cmp(&b.machine_id))
+}
+
 /// The head alone when its given memory covers the model and its alone load hasn't failed
-/// (`alone_ok`); otherwise the head, then the ready members with the most given memory (ties by
-/// machine id) until the set covers the model, and without `alone_ok` at least one of them when any
-/// is ready. The set loaded now (`current`, empty for the head alone) stays while all of it is ready
-/// and it covers the model, unless the head now covers it alone.
+/// (`alone_ok`); otherwise the head, then the ready members in `rank` order until the set covers the
+/// model, and without `alone_ok` at least one of them when any is ready. Direct-first can add a small
+/// worker before a large relayed one that alone would do, so whoever the rest cover the model without
+/// is then dropped, worst rank first. The set loaded now (`current`, empty for the head alone) stays
+/// while all of it is ready and it covers the model, whatever its links, unless the head now covers it
+/// alone.
 pub fn choose_set(
     model_gb: f64,
     head_gb: f64,
@@ -386,11 +451,7 @@ pub fn choose_set(
     alone_ok: bool,
 ) -> Chosen {
     let mut order: Vec<&Candidate> = ready.iter().collect();
-    order.sort_by(|a, b| {
-        b.given_gb
-            .total_cmp(&a.given_gb)
-            .then_with(|| a.machine_id.cmp(&b.machine_id))
-    });
+    order.sort_by(|a, b| rank(a, b));
     let standby_without = |set: &[String]| -> Vec<String> {
         order
             .iter()
@@ -428,27 +489,40 @@ pub fn choose_set(
             }
         }
     }
-    let mut givens = vec![head_gb];
-    let mut workers = Vec::new();
-    for c in &order {
-        if memory_short_gb(model_gb, &givens).is_none() && (alone_ok || !workers.is_empty()) {
+    let short_with = |set: &[&Candidate]| -> Option<u32> {
+        let givens: Vec<f64> = iter::once(head_gb)
+            .chain(set.iter().map(|c| c.given_gb))
+            .collect();
+        memory_short_gb(model_gb, &givens)
+    };
+    let mut set: Vec<&Candidate> = Vec::new();
+    for &c in &order {
+        if short_with(&set).is_none() && (alone_ok || !set.is_empty()) {
             break;
         }
-        givens.push(c.given_gb);
-        workers.push(c.machine_id.clone());
+        set.push(c);
     }
+    for i in (0..set.len()).rev() {
+        let mut rest = set.clone();
+        rest.remove(i);
+        if short_with(&rest).is_none() && (alone_ok || !rest.is_empty()) {
+            set = rest;
+        }
+    }
+    let mut workers: Vec<String> = set.iter().map(|c| c.machine_id.clone()).collect();
     workers.sort();
     Chosen {
         standby: standby_without(&workers),
-        short_gb: memory_short_gb(model_gb, &givens),
+        short_gb: short_with(&set),
         workers,
     }
 }
 
 /// This machine's part in a split internet loom: as `lan_role`, except that the head chooses its
 /// workers from the ready members (`choose_set`, sticky to `current`; `alone_ok` is false once its
-/// alone load failed) and lists the other ready ones as `standby`. A memory shortfall doesn't change
-/// the role; the reload reports it.
+/// alone load failed) and lists the other ready ones as `standby`. It reads no links, so the role and
+/// the fingerprint never depend on a path: a reload's `pick_set` does. A memory shortfall doesn't
+/// change the role; the reload reports it.
 pub fn split_role(
     loom: &RuntimeLoom,
     my_machine_id: &str,
@@ -467,10 +541,7 @@ pub fn split_role(
     let ready = members_of(loom, |p| p.online && p.ready);
     let candidates: Vec<Candidate> = ready
         .iter()
-        .map(|w| Candidate {
-            machine_id: w.machine_id.clone(),
-            given_gb: w.given_gb,
-        })
+        .map(|w| w.candidate(PeerLink::Unknown))
         .collect();
     let chosen = choose_set(
         model_gb,
@@ -479,14 +550,9 @@ pub fn split_role(
         current,
         alone_ok,
     );
-    let pick = |ids: &[String]| -> Vec<LanWorker> {
-        ids.iter()
-            .filter_map(|id| ready.iter().find(|w| &w.machine_id == id).cloned())
-            .collect()
-    };
     LanRole::Head {
-        workers: pick(&chosen.workers),
-        standby: pick(&chosen.standby),
+        workers: members_named(&ready, &chosen.workers),
+        standby: members_named(&ready, &chosen.standby),
     }
 }
 
@@ -529,26 +595,17 @@ pub fn fingerprint(loom: &RuntimeLoom, role: &LanRole) -> u64 {
 
 /// A split internet head's fingerprint while no loaded set covers the model (it is short, or not
 /// loaded yet): its standbys count too, with their given memory rounded as the workers', so a member
-/// that becomes ready (or gives more) re-arms the reload, which refills the set from them. Without
-/// standbys it is `head_print`.
+/// that becomes ready (or gives more) re-arms the reload, which refills the set from them. Workers and
+/// standbys hash as one sorted list: a reload's pick splits them by link and `apply`'s role can't, and
+/// a print that saw the difference would re-arm on every `apply`. Without standbys it is `head_print`.
 fn unloaded_print(
     head: &SplitMember,
     workers: &[LanWorker],
     standby: &[LanWorker],
     model_id: &str,
 ) -> u64 {
-    let print = head_print(head, workers, model_id);
-    if standby.is_empty() {
-        return print;
-    }
-    let mut members: Vec<(&str, i64)> = standby
-        .iter()
-        .map(|w| (w.machine_id.as_str(), half_gb(w.given_gb)))
-        .collect();
-    members.sort_unstable();
-    let mut hasher = DefaultHasher::new();
-    (print, members).hash(&mut hasher);
-    hasher.finish()
+    let members: Vec<LanWorker> = workers.iter().chain(standby).cloned().collect();
+    head_print(head, &members, model_id)
 }
 
 /// A head's fingerprint for the split of `head` and `workers`.
@@ -616,6 +673,13 @@ pub trait LanEnv: Send + Sync {
     fn hold_head(&self, head: &PeerAddr);
     /// Drops the hold `hold_head` started.
     fn release_head(&self);
+    /// Dials `peer` on the RPC ALPN with no stream, so `link` can read a path before any tunnel opens.
+    /// A failure only logs: that member then reads `PeerLink::Unknown`.
+    fn dial(&self, peer: &PeerAddr) -> impl Future<Output = ()> + Send;
+    /// The selected path of this machine's RPC connection to `node`, as it reads right now.
+    fn link(&self, node: &EndpointId) -> PeerLink;
+    /// This machine's RPC connection to `node` is open.
+    fn rpc_open(&self, node: &EndpointId) -> bool;
 }
 
 /// Each port's RPC device name: the first device named `RPC<i>` whose description is
@@ -841,6 +905,9 @@ struct State {
     chosen: Option<Vec<String>>,
     /// Split internet: the fingerprint of the set the head loaded, for the next `apply` to adopt.
     loaded_print: Option<u64>,
+    /// Split internet: the role's workers and standby as the last `apply` saw them, what a reload
+    /// picks from.
+    ready: Vec<LanWorker>,
     /// Split internet: the standby members told so since the head loaded.
     told: HashSet<String>,
     /// Split internet: the head's `half_gb` when its alone load failed (a crash before the process
@@ -908,6 +975,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 model: None,
                 chosen: None,
                 loaded_print: None,
+                ready: Vec::new(),
                 told: HashSet::new(),
                 alone_failed: None,
             })),
@@ -995,6 +1063,9 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 self.release_hold();
                 let worker = lock(&self.state).worker.take();
                 stop_worker(worker).await;
+                if split_internet {
+                    lock(&self.state).ready = workers.iter().chain(&standby).cloned().collect();
+                }
                 if self.armed != Some(print) {
                     self.arm(print, loom, model, workers, standby.clone(), split_internet);
                 }
@@ -1304,13 +1375,14 @@ impl<E: LanEnv + 'static> LanRunner<E> {
     }
 }
 
-/// What a head reload splits, as it was when armed.
+/// What a head reload splits, as it was when armed; a split internet loom's `pick_set` replaces
+/// `workers` and `standby` before each reload.
 struct Reload {
     loom_id: String,
     head: SplitMember,
     workers: Vec<LanWorker>,
-    /// The ready members outside the chosen set, by given memory (most first), then machine id: they
-    /// refill the set when a worker refuses or the head's alone load fails. Empty for a lan loom.
+    /// The ready members outside the chosen set, in `rank` order: they refill the set when a worker
+    /// refuses. Empty for a lan loom.
     standby: Vec<LanWorker>,
     /// False once the head's alone load failed: it takes a worker even when it covers the model.
     alone_ok: bool,
@@ -1409,7 +1481,9 @@ impl Reload {
 /// head alone whose process crashes before it was ever ready couldn't load the model: it takes a
 /// worker on that reload, and any later crash is supervision's. And one runs at once when a worker the
 /// last reload left out accepts a probe (after 30 s, doubling up to 8 min); a worker that keeps
-/// refusing never stops the running head.
+/// refusing never stops the running head. A split internet loom picks its set again before each of
+/// these (`pick_set`). Everything here runs in the task `LanRunner.reload` holds, so an arm, a pause, a
+/// stop or leaving the head ends a wait at once, the debounce and the settle alike.
 async fn head_loop<E: LanEnv + 'static>(
     env: Arc<E>,
     state: Shared,
@@ -1425,6 +1499,9 @@ async fn head_loop<E: LanEnv + 'static>(
     loop {
         if debounce {
             tokio::time::sleep(DEBOUNCE).await;
+        }
+        if job.split_internet {
+            pick_set(&env, &state, &mut job).await;
         }
         let (head, left_out) = match reload(&env, &state, epoch, &job, &meter).await {
             Reloaded::Superseded => return,
@@ -1478,11 +1555,8 @@ async fn head_loop<E: LanEnv + 'static>(
                         state.alone_failed = Some(half_gb(job.head.given_gb));
                         state.chosen = None;
                         drop(state);
+                        // The next pick takes a worker.
                         job.alone_ok = false;
-                        // The set starts with the first standby: a refill only follows a refusal.
-                        if !job.standby.is_empty() {
-                            job.workers.push(job.standby.remove(0));
-                        }
                         log::info!(
                             "lan loom {}: the head couldn't load the model alone, splitting",
                             job.loom_id
@@ -1514,6 +1588,77 @@ async fn head_loop<E: LanEnv + 'static>(
             return;
         }
     }
+}
+
+/// Each of `ids` with the link `read` holds for it.
+fn linked<'a>(read: &[Candidate], ids: &'a [String]) -> Vec<(&'a str, PeerLink)> {
+    ids.iter()
+        .filter_map(|id| {
+            let found = read.iter().find(|c| &c.machine_id == id)?;
+            Some((id.as_str(), found.link))
+        })
+        .collect()
+}
+
+/// Chooses a split internet loom's workers for the coming reload from who is ready now, by their
+/// links, and logs the pick. With no real choice (no worker needed, or nobody spare) it dials nobody
+/// and doesn't wait. Otherwise it dials each ready member on the key the tunnels reuse and, for at most
+/// `LINK_SETTLE`, reads the paths again each `LINK_READ_EVERY` and whenever the dials end, until every
+/// worker it would pick reads direct: a relayed member that may never go direct, or a dial that hangs,
+/// doesn't hold up a pick that doesn't need it. Any reading can be momentary, and a member that refuses
+/// can read direct for an instant: the tunnels find that out, and the standbys refill the set.
+///
+/// The dials live in this future, so they end when it returns, before `reload` opens a tunnel that
+/// could race one for the connection (`Transport::connection` has no per-key lock, and `link` reads the
+/// later one), and also when the task is aborted.
+async fn pick_set<E: LanEnv + 'static>(env: &Arc<E>, state: &Shared, job: &mut Reload) {
+    let ready = lock(state).ready.clone();
+    let (model_gb, head_gb, alone_ok) = (job.model.memory_gb, job.head.given_gb, job.alone_ok);
+    let choose = |read: &[Candidate]| choose_set(model_gb, head_gb, read, None, alone_ok);
+    let read_links = || -> Vec<Candidate> {
+        ready
+            .iter()
+            .map(|w| w.candidate(env.link(&w.peer.node_id)))
+            .collect()
+    };
+    let unread: Vec<Candidate> = ready
+        .iter()
+        .map(|w| w.candidate(PeerLink::Unknown))
+        .collect();
+    let mut pick = choose(&unread);
+    // What the log names, also for a member this pick doesn't dial: its connection may be open.
+    let mut read = read_links();
+    if !pick.workers.is_empty() && !pick.standby.is_empty() {
+        let deadline = Instant::now() + LINK_SETTLE;
+        let dials = join_all(ready.iter().map(|w| env.dial(&w.peer)));
+        tokio::pin!(dials);
+        let mut dialing = true;
+        loop {
+            let wait = LINK_READ_EVERY.min(deadline.saturating_duration_since(Instant::now()));
+            tokio::select! {
+                _ = &mut dials, if dialing => dialing = false,
+                () = tokio::time::sleep(wait) => {}
+            }
+            read = read_links();
+            pick = choose(&read);
+            let all_direct = linked(&read, &pick.workers)
+                .iter()
+                .all(|(_, link)| matches!(link, PeerLink::Direct { .. }));
+            if all_direct || Instant::now() >= deadline {
+                break;
+            }
+        }
+    }
+    log::info!(
+        "{}",
+        chose_line(
+            &job.loom_id,
+            &linked(&read, &pick.workers),
+            &linked(&read, &pick.standby),
+        )
+    );
+    job.workers = members_named(&ready, &pick.workers);
+    job.standby = members_named(&ready, &pick.standby);
 }
 
 /// How a reload ended.
@@ -1653,8 +1798,8 @@ async fn reload<E: LanEnv + 'static>(
         if job.split_internet {
             if workers.is_empty() && guard.alone_failed.is_some() {
                 // A head that failed alone and still has nobody isn't a loaded set: an arrival re-arms
-                // it through `unloaded_print`, here the armed set's with its standbys, as the next
-                // `apply` computes it, or members that refuse would reload it on every `apply`.
+                // it through `unloaded_print`, here over every ready member, as the next `apply`
+                // computes it, or members that refuse would reload it on every `apply`.
                 guard.chosen = None;
                 guard.loaded_print = Some(unloaded_print(
                     &job.head,
@@ -2089,7 +2234,7 @@ fn launch_key() -> String {
 mod tests {
     use super::*;
 
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::net::SocketAddr;
     use std::sync::atomic::AtomicU16;
 
@@ -2204,12 +2349,38 @@ mod tests {
         /// While set, `spawn_head` binds no listener: the process never reads as ready, so a test can
         /// kill it before it was.
         heads_unready: bool,
+        /// Each member's path; a member not listed reads `Direct { rtt_ms: 10 }`.
+        links: HashMap<EndpointId, PeerLink>,
+        /// Every dial, in order.
+        dials: Vec<EndpointId>,
+        /// The members whose dials never finish.
+        dials_hang: HashSet<EndpointId>,
+        /// The hanging dials still running: one the runner dropped no longer counts.
+        hanging: usize,
+        /// The members whose RPC connection closed.
+        rpc_closed: HashSet<EndpointId>,
     }
 
     type SharedCalls = Arc<Mutex<Calls>>;
 
     fn calls(c: &SharedCalls) -> MutexGuard<'_, Calls> {
         c.lock().unwrap()
+    }
+
+    /// A hanging dial, counted in `Calls.hanging` until the runner drops it.
+    struct HangingDial(SharedCalls);
+
+    impl HangingDial {
+        fn new(log: SharedCalls) -> HangingDial {
+            calls(&log).hanging += 1;
+            HangingDial(log)
+        }
+    }
+
+    impl Drop for HangingDial {
+        fn drop(&mut self) {
+            calls(&self.0).hanging -= 1;
+        }
     }
 
     /// Records what the runner asks for. Tunnels get made-up ports; processes are real and harmless.
@@ -2359,6 +2530,30 @@ mod tests {
 
         fn release_head(&self) {
             calls(&self.calls).releases += 1;
+        }
+
+        async fn dial(&self, peer: &PeerAddr) {
+            let hangs = {
+                let mut calls = calls(&self.calls);
+                calls.dials.push(peer.node_id);
+                calls.dials_hang.contains(&peer.node_id)
+            };
+            if hangs {
+                let _running = HangingDial::new(self.calls.clone());
+                std::future::pending::<()>().await;
+            }
+        }
+
+        fn link(&self, node: &EndpointId) -> PeerLink {
+            calls(&self.calls)
+                .links
+                .get(node)
+                .copied()
+                .unwrap_or(PeerLink::Direct { rtt_ms: 10 })
+        }
+
+        fn rpc_open(&self, node: &EndpointId) -> bool {
+            !calls(&self.calls).rpc_closed.contains(node)
         }
     }
 
@@ -2744,10 +2939,23 @@ mod tests {
     }
 
     fn c(machine_id: &str, gb: u32) -> Candidate {
+        l(machine_id, f64::from(gb), PeerLink::Unknown)
+    }
+
+    fn l(machine_id: &str, given_gb: f64, link: PeerLink) -> Candidate {
         Candidate {
             machine_id: machine_id.into(),
-            given_gb: f64::from(gb),
+            given_gb,
+            link,
         }
+    }
+
+    fn d(rtt_ms: u32) -> PeerLink {
+        PeerLink::Direct { rtt_ms }
+    }
+
+    fn r(rtt_ms: u32) -> PeerLink {
+        PeerLink::Relay { rtt_ms }
     }
 
     fn chosen(workers: &[&str], standby: &[&str], short_gb: Option<u32>) -> Chosen {
@@ -2877,6 +3085,124 @@ mod tests {
                 "row {i}"
             );
         }
+    }
+
+    #[test]
+    fn choose_set_ranks_links() {
+        // model, head, ready, current → workers, standby
+        type Row = (f64, f64, Vec<Candidate>, Option<Vec<String>>, Chosen);
+        let rows: [Row; 11] = [
+            // the real loom, a tie the machine ID used to decide
+            (
+                22.2,
+                16.0,
+                vec![l("a-m3", 9.6, r(130)), l("z-m5", 9.6, d(8))],
+                None,
+                chosen(&["z-m5"], &["a-m3"], None),
+            ),
+            // direct first even with more machines
+            (
+                20.0,
+                8.0,
+                vec![l("a", 8.0, d(9)), l("c", 8.0, d(9)), l("b", 16.0, r(130))],
+                None,
+                chosen(&["a", "c"], &["b"], None),
+            ),
+            // a worker the set turns out not to need is dropped
+            (
+                20.0,
+                8.0,
+                vec![l("a", 8.0, d(9)), l("b", 16.0, r(130))],
+                None,
+                chosen(&["b"], &["a"], None),
+            ),
+            // every worker the set doesn't need is dropped; standby keeps rank order
+            (
+                20.0,
+                8.0,
+                vec![l("s", 2.0, d(8)), l("t", 2.0, d(9)), l("b", 16.0, r(130))],
+                None,
+                chosen(&["b"], &["s", "t"], None),
+            ),
+            // the worst rank goes first: t, not s, though either would do
+            (
+                21.0,
+                8.0,
+                vec![l("s", 6.0, d(8)), l("t", 6.0, d(9)), l("b", 8.0, r(130))],
+                None,
+                chosen(&["b", "s"], &["t"], None),
+            ),
+            // inside a 25 ms band, more memory first: fewest machines
+            (
+                20.0,
+                16.0,
+                vec![l("x", 4.0, d(8)), l("y", 16.0, d(19))],
+                None,
+                chosen(&["y"], &["x"], None),
+            ),
+            // across bands, lower RTT first
+            (
+                20.0,
+                16.0,
+                vec![l("x", 4.0, d(8)), l("y", 16.0, d(40))],
+                None,
+                chosen(&["x"], &["y"], None),
+            ),
+            // a tie goes to the lower RTT before the machine ID
+            (
+                20.0,
+                16.0,
+                vec![l("a", 8.0, d(9)), l("z", 8.0, d(7))],
+                None,
+                chosen(&["z"], &["a"], None),
+            ),
+            // a known relay before an unknown path
+            (
+                20.0,
+                16.0,
+                vec![l("u", 16.0, PeerLink::Unknown), l("r", 4.0, r(130))],
+                None,
+                chosen(&["r"], &["u"], None),
+            ),
+            // only relayed machines can cover: they serve
+            (
+                20.0,
+                16.0,
+                vec![l("r", 8.0, r(130))],
+                None,
+                chosen(&["r"], &[], None),
+            ),
+            // sticky ignores links: a better one doesn't move a loaded set
+            (
+                20.0,
+                16.0,
+                vec![l("a", 8.0, d(8)), l("b", 8.0, r(130))],
+                Some(ids(&["b"])),
+                chosen(&["b"], &["a"], None),
+            ),
+        ];
+        for (i, (model_gb, head_gb, ready, current, expected)) in rows.iter().enumerate() {
+            assert_eq!(
+                choose_set(*model_gb, *head_gb, ready, current.as_deref(), true),
+                *expected,
+                "row {i}"
+            );
+        }
+    }
+
+    /// Dropping what the rest covers without never empties the set of a head whose alone load failed.
+    #[test]
+    fn choose_set_after_a_failed_alone_load_keeps_a_worker_it_ranks_first() {
+        assert_eq!(
+            choose_set(
+                20.0,
+                24.0,
+                &[l("a", 8.0, d(9)), l("b", 16.0, r(130))],
+                None,
+                false
+            ),
+            chosen(&["a"], &["b"], None)
+        );
     }
 
     /// `alone_ok` false, and a head that covers the model.
@@ -3841,6 +4167,554 @@ mod tests {
         assert!(eventually(|| calls(&log).heads.len() == 3).await);
         assert_eq!(calls(&log).heads[2].rpc.len(), 1);
         runner.stop().await;
+    }
+
+    /// As above, with links that rank the members against largest-first, the order the role in `apply`
+    /// knows: `pick_set`'s order must not reach the print, or every `apply` reloads this head.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_that_failed_alone_doesnt_reload_whatever_the_link_order() {
+        let (mut runner, log, mut peers) = split_head_alone_with(true).await;
+        let model = model(36, 10.0);
+        calls(&log).links = [(node("machine-b"), r(130)), (node("machine-c"), d(8))].into();
+        calls(&log).refuse = [node("machine-b"), node("machine-c")].into();
+        kill_head(&runner).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(calls(&log).heads[1].rpc.is_empty(), "alone again");
+        assert_eq!(lock(&runner.state).chosen, None);
+        {
+            let calls = calls(&log);
+            let tried: Vec<EndpointId> = calls
+                .tunnels
+                .iter()
+                .filter(|(_, hello, _)| !hello.standby)
+                .map(|(n, _, _)| *n)
+                .collect();
+            assert_eq!(
+                tried,
+                [node("machine-c"), node("machine-b")],
+                "the link order, not largest-first"
+            );
+        }
+
+        for _ in 0..3 {
+            runner
+                .apply(
+                    &split_loom(Some(ME), peers.clone()),
+                    &model,
+                    &Gate::Run,
+                    true,
+                )
+                .await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            settle().await;
+        }
+        assert_eq!(calls(&log).heads.len(), 2, "no reload for the same members");
+
+        // An arrival still re-arms it.
+        calls(&log).refuse.clear();
+        peers.push(peer("machine-d", Some(8.0), true));
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        assert_eq!(calls(&log).heads[2].rpc.len(), 1);
+        runner.stop().await;
+    }
+
+    /// A split internet loom headed here, this machine giving 16 GB of a 36-layer 20 GB model, with
+    /// `members`' given memory and paths. Doesn't wait out the 5 s debounce.
+    async fn split_head_with_links(
+        members: &[(&str, f64, PeerLink)],
+    ) -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).links = members
+            .iter()
+            .map(|&(m, _, link)| (node(m), link))
+            .collect();
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let peers: Vec<Peer> = members
+            .iter()
+            .map(|&(m, gb, _)| peer(m, Some(gb), true))
+            .collect();
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        (runner, log, peers)
+    }
+
+    /// The port of `machine_id`'s latest tunnel, which isn't a standby notice.
+    fn assigned_port(calls: &Calls, machine_id: &str) -> u16 {
+        let ((_, layers, _, standby), port) = last_tunnel(calls, machine_id);
+        assert!(layers.is_some() && !standby, "{machine_id} is assigned");
+        port
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_prefers_a_direct_member_over_a_relayed_tie() {
+        let (mut runner, log, _) =
+            split_head_with_links(&[("machine-a", 8.0, r(130)), ("machine-z", 8.0, d(8))]).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-z")]);
+            let dialled: HashSet<EndpointId> = calls.dials.iter().copied().collect();
+            assert_eq!(dialled, [node("machine-a"), node("machine-z")].into());
+        }
+        assert!(eventually(|| notices(&log, "machine-a").len() == 1).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_waits_for_a_path_to_settle() {
+        let (mut runner, log, _) = split_head_with_links(&[
+            ("machine-b", 16.0, PeerLink::Unknown),
+            ("machine-c", 8.0, r(130)),
+        ])
+        .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(
+            calls(&log).heads.is_empty(),
+            "the relay may still go direct"
+        );
+
+        calls(&log).links.insert(node("machine-c"), d(8));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-c")]);
+        }
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_takes_the_relay_when_nothing_settles() {
+        let (mut runner, log, _) = split_head_with_links(&[
+            ("machine-b", 16.0, PeerLink::Unknown),
+            ("machine-c", 8.0, r(130)),
+        ])
+        .await;
+        tokio::time::sleep(Duration::from_millis(14_900)).await;
+        settle().await;
+        assert!(calls(&log).heads.is_empty(), "10 s after the debounce");
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-c")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-c"])));
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_doesnt_wait_without_a_choice() {
+        let (mut runner, log, _) = split_head_with_links(&[("machine-b", 8.0, r(130))]).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-b")]);
+            assert!(calls.dials.is_empty(), "{:?}", calls.dials);
+        }
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_never_dials() {
+        let (mut runner, log, _) = split_head_alone().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert!(calls.dials.is_empty(), "{:?}", calls.dials);
+        }
+        runner.stop().await;
+    }
+
+    /// `split_head_with_links` where machine-b, 16 GB, reads unknown because its dial never finishes,
+    /// and machine-c, 8 GB, reads `c_link`.
+    async fn split_head_b_hanging(
+        c_link: PeerLink,
+    ) -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let started = split_head_with_links(&[
+            ("machine-b", 16.0, PeerLink::Unknown),
+            ("machine-c", 8.0, c_link),
+        ])
+        .await;
+        calls(&started.1).dials_hang.insert(node("machine-b"));
+        started
+    }
+
+    /// A dial that hangs doesn't hold up a pick that doesn't need it, and doesn't run on into the
+    /// reload, whose tunnel to that member could race it for the connection `link` reads.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_doesnt_wait_for_a_dial_it_doesnt_need() {
+        let (mut runner, log, _) = split_head_b_hanging(d(8)).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert_eq!(
+            calls(&log).hanging,
+            1,
+            "still dialling b until the first read"
+        );
+        assert!(calls(&log).heads.is_empty());
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-c")]);
+            assert_eq!(calls.hanging, 0, "no dial runs on into the reload");
+        }
+        runner.stop().await;
+    }
+
+    /// The settle ends at 10 s with a dial still hanging: that dial is dropped too.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_settle_ends_with_a_dial_that_hangs() {
+        let (mut runner, log, _) = split_head_b_hanging(r(130)).await;
+        tokio::time::sleep(Duration::from_millis(15_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-c")]);
+            assert_eq!(calls.hanging, 0);
+        }
+        runner.stop().await;
+    }
+
+    /// Mid-settle, 6 s after the arm: b's dial hangs and c is relayed.
+    async fn split_head_settling() -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let started = split_head_b_hanging(r(130)).await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        settle().await;
+        assert!(calls(&started.1).heads.is_empty());
+        assert_eq!(calls(&started.1).hanging, 1);
+        started
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_leaving_the_head_ends_the_settle_at_once() {
+        let (mut runner, log, peers) = split_head_settling().await;
+        runner
+            .apply(
+                &split_loom(Some("machine-b"), peers),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        settle().await;
+        assert_eq!(calls(&log).hanging, 0, "the dials end with the settle");
+        assert!(eventually(|| runner.status().0 != LoomState::Loading).await);
+        assert_eq!(calls(&log).workers.len(), 1);
+
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        settle().await;
+        assert!(calls(&log).heads.is_empty(), "this machine isn't the head");
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_stop_ends_the_settle_at_once() {
+        let (mut runner, log, _) = split_head_settling().await;
+        runner.stop().await;
+        settle().await;
+        assert_eq!(calls(&log).hanging, 0, "the dials end with the settle");
+
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        settle().await;
+        assert!(calls(&log).heads.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_new_arm_replaces_the_settle_at_once() {
+        let (mut runner, log, peers) = split_head_settling().await;
+        // Now it covers the model: the new arm has no choice to make and doesn't wait for the old one.
+        runner
+            .apply(
+                &split_loom_giving(24.0, peers),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        settle().await;
+        assert_eq!(calls(&log).hanging, 0, "the dials end with the settle");
+
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1, "6 s + 5 s, inside the old 15 s");
+            assert!(calls.heads[0].rpc.is_empty());
+        }
+        runner.stop().await;
+    }
+
+    /// `machine-a` relayed at 130 ms and `machine-z` at 140 ms, 8 GB each: a is chosen after the 10 s
+    /// settle, and serves.
+    async fn split_head_on_two_relays() -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let (runner, log, peers) =
+            split_head_with_links(&[("machine-a", 8.0, r(130)), ("machine-z", 8.0, r(140))]).await;
+        tokio::time::sleep(Duration::from_millis(15_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-a")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-a"])));
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        (runner, log, peers)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_rechooses_on_any_reload() {
+        let (mut runner, log, peers) = split_head_on_two_relays().await;
+        calls(&log).links.insert(node("machine-z"), d(8));
+        let model = model(36, 20.0);
+
+        // A better link alone moves nothing.
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1, "sticky");
+
+        runner
+            .apply(
+                &split_loom_giving(16.5, peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-z")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        assert!(eventually(|| notices(&log, "machine-a").len() == 1).await);
+
+        // The next apply adopts the pick: its link-free role keeps z, sticky, and nothing re-arms.
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner
+            .apply(&split_loom_giving(16.5, peers), &model, &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_rechooses_after_a_crash() {
+        let (mut runner, log, _) = split_head_on_two_relays().await;
+        calls(&log).links.insert(node("machine-z"), d(8));
+        kill_head(&runner).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-z")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    /// A member that came online during the debounce re-arms nothing, and the pick still sees it.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_picks_from_who_is_ready_at_the_reload() {
+        let (mut runner, log, mut peers) = split_head_on_two_relays().await;
+        let model = model(36, 20.0);
+        runner
+            .apply(
+                &split_loom_giving(16.5, peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        calls(&log).links.insert(node("machine-d"), d(8));
+        peers.push(peer("machine-d", Some(8.0), true));
+        runner
+            .apply(&split_loom_giving(16.5, peers), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-d")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-d"])));
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lan_head_never_dials() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = lan_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+        runner
+            .apply(&loom, &model(36, 20.0), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert!(calls.dials.is_empty(), "{:?}", calls.dials);
+            assert_eq!(calls.heads[0].rpc, [assigned_port(&calls, "machine-b")]);
+        }
+        runner.stop().await;
+    }
+
+    /// Every test's log lines; each test reads its own loom's.
+    struct CapturedLog(Mutex<Vec<String>>);
+
+    impl log::Log for CapturedLog {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            let mut lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            lines.push(record.args().to_string());
+        }
+
+        fn flush(&self) {}
+    }
+
+    static CAPTURED_LOG: CapturedLog = CapturedLog(Mutex::new(Vec::new()));
+
+    /// Sends this test binary's log to `CAPTURED_LOG`. No other test here sets a logger.
+    fn capture_log() {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            log::set_logger(&CAPTURED_LOG).unwrap();
+            log::set_max_level(log::LevelFilter::Info);
+        });
+    }
+
+    /// The `chose` lines of `loom_id`, in order.
+    fn chose_lines(loom_id: &str) -> Vec<String> {
+        let prefix = format!("lan loom {loom_id}: chose ");
+        let lines = CAPTURED_LOG
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        lines
+            .iter()
+            .filter(|l| l.starts_with(&prefix))
+            .cloned()
+            .collect()
+    }
+
+    /// The log names the path each member read, also when there was no choice and the head dialled
+    /// nobody: step 19 of the script reads `chose <M3> relay` with the M3 the only member ready.
+    #[tokio::test(start_paused = true)]
+    async fn the_log_names_the_links_read_with_or_without_a_choice() {
+        capture_log();
+        let loom_id = "LM-CHOSE-LINE";
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).links = [(node("machine-a"), r(130)), (node("machine-z"), d(8))].into();
+        let mut runner = LanRunner::new(loom_id.into(), env);
+        let model = model(36, 20.0);
+        let mut peers = vec![
+            peer("machine-a", Some(8.0), true),
+            peer("machine-z", Some(8.0), true),
+        ];
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert_eq!(
+            chose_lines(loom_id),
+            [
+                "lan loom LM-CHOSE-LINE: chose machine-z direct 8 ms; standing by machine-a relay 130 ms"
+            ]
+        );
+        assert_eq!(calls(&log).dials.len(), 2);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        peers[1].online = false;
+        runner
+            .apply(&split_loom(Some(ME), peers), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(
+            chose_lines(loom_id)[1],
+            "lan loom LM-CHOSE-LINE: chose machine-a relay 130 ms"
+        );
+        assert_eq!(calls(&log).dials.len(), 2, "no choice: no dial");
+        runner.stop().await;
+    }
+
+    /// Step 17 of `docs/testing/two-machine-internet-split.md` reads this line.
+    #[test]
+    fn chose_line_names_what_the_owner_step_reads() {
+        assert_eq!(
+            chose_line(
+                "LM-X",
+                &[("z", PeerLink::Direct { rtt_ms: 8 })],
+                &[("a", PeerLink::Relay { rtt_ms: 130 })]
+            ),
+            "lan loom LM-X: chose z direct 8 ms; standing by a relay 130 ms"
+        );
+        assert_eq!(
+            chose_line(
+                "LM-X",
+                &[("a", d(9)), ("c", PeerLink::Unknown)],
+                &[("b", r(130)), ("e", r(140))]
+            ),
+            "lan loom LM-X: chose a direct 9 ms, c unknown; standing by b relay 130 ms, e relay 140 ms"
+        );
+        assert_eq!(
+            chose_line("LM-X", &[("a", PeerLink::Unknown)], &[]),
+            "lan loom LM-X: chose a unknown"
+        );
+        assert_eq!(
+            chose_line("LM-X", &[], &[("a", PeerLink::Unknown)]),
+            "lan loom LM-X: chose the head alone; standing by a unknown"
+        );
+        assert_eq!(
+            chose_line("LM-X", &[], &[]),
+            "lan loom LM-X: chose the head alone"
+        );
     }
 
     #[tokio::test(start_paused = true)]
