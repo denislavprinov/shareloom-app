@@ -5,6 +5,7 @@ import { Timestamp } from 'firebase/firestore'
 import { claimHead, createPresenceWriter, releaseHead, type PresenceInput } from '../data/presence'
 import type { Head, Loom, ModelConfig, Presence, RuntimeStatus } from '../data/types'
 import { writeUsage } from '../data/usage'
+import { modelById } from '../catalogue/catalogue'
 import { clearMocks, mockCommands, sampleIdentity } from '../ipc/mocks'
 import { useSession } from '../shell/session'
 import type { LoomFeeds } from '../views/common/background'
@@ -192,4 +193,121 @@ it('writes no presence and claims no head for a loom held by another machine', a
   expect(vi.mocked(createPresenceWriter).mock.calls.map((c) => c[0])).toEqual([lanPublic.id])
   expect(writers[lanPublic.id].write).toHaveBeenCalled()
   expect(vi.mocked(claimHead).mock.calls).toEqual([[lanPublic.id, ME, mira.uid]])
+})
+
+// This machine gives 9.6 GB on a 13.6 GB model; 'm-big' at 16 GB covers it.
+const giving9 = { ...my(splitPublic, { ...config, memoryGB: 9.6 }), model: modelById('gpt-oss-20b-mxfp4') }
+const splitTree = (head: Head | null, presence: Record<string, Presence>, status: Partial<LoomStatus>) => tree(
+  { mine: [giving9], runtimeStatus: { nodeAddr: null, looms: [st(splitPublic.id, status)] } },
+  feedsOf([splitPublic.id], { presence: { [splitPublic.id]: presence }, head: { [splitPublic.id]: head } }),
+)
+const iHold: Head = { machineId: ME, uid: mira.uid, since: 2 }
+const bigHolds: Head = { machineId: 'm-big', uid: sofia.uid, since: 2 }
+const big = online(16, sofia.uid)
+const idleNow = { state: 'idle', load: 0 } as const
+
+it('a head that can’t hold the model hands over once', async () => {
+  const both = { [ME]: online(9.6), 'm-big': big }
+  const { rerender } = renderView(splitTree(iHold, both, idleNow))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)
+  expect(releaseHead).toHaveBeenCalledWith(splitPublic.id, ME)
+  rerender(splitTree(iHold, both, idleNow))   // the head feed hasn't fired yet
+  await advance(5000)
+  rerender(splitTree(iHold, both, idleNow))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)
+
+  rerender(splitTree(null, both, idleNow))
+  await advance(14_999)
+  expect(claimHead).not.toHaveBeenCalled()
+  await advance(1)
+  expect(claimHead).toHaveBeenCalledTimes(1)     // the phantom never claimed
+  expect(claimHead).toHaveBeenCalledWith(splitPublic.id, ME, mira.uid)
+
+  rerender(splitTree(iHold, both, idleNow))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)   // once per term: this time it loads
+
+  rerender(splitTree(bigHolds, both, idleNow))
+  await advance(0)
+  rerender(splitTree(iHold, both, idleNow))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(2)   // another machine held it: a new term
+})
+
+it('a serving head stands firm when a covering member arrives, and hands over when one raises', async () => {
+  const me = online(9.6)
+  const serving = (load: number) => ({ state: 'serving', load }) as const
+  const { rerender } = renderView(splitTree(iHold, { [ME]: me }, serving(0)))
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving(0)))
+  await advance(300_000)
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving(0)))
+  await advance(0)
+  expect(releaseHead).not.toHaveBeenCalled()
+
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': online(9.6, sofia.uid) }, serving(0)))
+  await advance(0)
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving(0.5)))
+  await advance(0)
+  expect(releaseHead).not.toHaveBeenCalled()
+
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving(0)))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)
+})
+
+it('a head hands back to the head it took over from, 2 minutes after it returns, while idle', async () => {
+  const me = online(9.6)
+  const serving = { state: 'serving', load: 0 } as const
+  const { rerender } = renderView(splitTree(bigHolds, { [ME]: me, 'm-big': big }, idleNow))
+  await advance(0)
+  rerender(splitTree(bigHolds, { [ME]: me }, idleNow))   // it goes offline
+  await advance(0)
+  rerender(splitTree(iHold, { [ME]: me }, serving))
+  await advance(0)
+
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving))
+  await advance(119_000)
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving))   // the core's heartbeat
+  await advance(0)
+  expect(releaseHead).not.toHaveBeenCalled()
+
+  await advance(1000)
+  rerender(splitTree(iHold, { [ME]: me, 'm-big': big }, serving))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)
+})
+
+it('a hand-over skipped while a claim is in flight isn’t counted as done', async () => {
+  let landed = () => {}
+  vi.mocked(claimHead).mockImplementation(() => new Promise((resolve) => {
+    landed = () => resolve(true)
+  }))
+  const both = { [ME]: online(9.6), 'm-big': big }
+  const { rerender } = renderView(splitTree(null, both, idleNow))
+  await advance(3000)
+  expect(claimHead).toHaveBeenCalledTimes(1)
+
+  rerender(splitTree(iHold, both, idleNow))   // the head feed fires before the claim's promise ends
+  await advance(0)
+  expect(releaseHead).not.toHaveBeenCalled()
+
+  await act(async () => landed())
+  rerender(splitTree(iHold, both, { state: 'loading', load: 0 }))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)
+})
+
+it('a loom that leaves forgets its hand-over', async () => {
+  const both = { [ME]: online(9.6), 'm-big': big }
+  const { rerender } = renderView(splitTree(iHold, both, idleNow))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(1)
+
+  rerender(tree({ mine: [], runtimeStatus: { nodeAddr: null, looms: [] } }, feedsOf([])))
+  await advance(0)
+  rerender(splitTree(iHold, both, idleNow))
+  await advance(0)
+  expect(releaseHead).toHaveBeenCalledTimes(2)
 })

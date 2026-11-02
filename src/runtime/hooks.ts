@@ -7,7 +7,7 @@ import { writeUsage } from '../data/usage'
 import { useSession } from '../shell/session'
 import type { LoomFeeds } from '../views/common/background'
 import { useLooms } from '../views/common/LoomsContext'
-import { decideHead } from './headElection'
+import { decideHead, formerIsBack, NEW_HEAD_MEMORY, observeHead, type HeadMemory } from './headElection'
 import { presenceFromStatus } from './presenceFromStatus'
 import { startUsageWriter } from './usageWriter'
 
@@ -56,12 +56,13 @@ export function usePresenceSync({ held }: LoomFeeds): void {
   }, [held, mine, runtimeStatus, uid, machineId])
 }
 
-type HeadInput = Parameters<typeof decideHead>[0]
+type HeadInput = Omit<Parameters<typeof decideHead>[0], 'handedOver' | 'raisedPast' | 'formerBack' | 'failedHeads'>
 
 /**
  * Elects the head of each split loom (lan, or split internet) this machine holds, from the presence and head feeds, on
  * every change; copies looms have no head. A claim
- * that must wait 3 s is decided again when the wait ends; a lost claim needs no retry, since the head feed fires.
+ * that must wait is decided again when the wait ends; a lost claim needs no retry, since the head feed fires. The core's
+ * heartbeat renews the status every 10 s while a loom serves, so a former head's 2 minutes end without a timer here.
  */
 export function useHeadElection(feeds: LoomFeeds): void {
   const { user, identity } = useSession()
@@ -73,13 +74,16 @@ export function useHeadElection(feeds: LoomFeeds): void {
   const inputs = useMemo(() => {
     const out = new Map<string, HeadInput>()
     if (machineId === null) return out
-    for (const { loom, config } of mine) {
+    for (const { loom, config, model } of mine) {
       if (!isSplit(loom) || !feeds.held.looms.has(loom.id)) continue
       const head = feeds.head[loom.id]
       const presence = feeds.presence[loom.id]
       if (head === undefined || presence === undefined) continue
-      const myState = runtimeStatus?.looms.find((r) => r.loomId === loom.id)?.state ?? null
-      out.set(loom.id, { loom, machineId, myState, myGivenGB: config?.memoryGB ?? 0, head, presence })
+      const status = runtimeStatus?.looms.find((r) => r.loomId === loom.id)
+      out.set(loom.id, {
+        loom, machineId, myState: status?.state ?? null, myLoad: status?.load ?? 0, myGivenGB: config?.memoryGB ?? 0,
+        modelMemoryGB: model?.memoryGB ?? null, head, presence,
+      })
     }
     return out
   }, [mine, runtimeStatus, feeds.held, feeds.head, feeds.presence, machineId])
@@ -89,9 +93,9 @@ export function useHeadElection(feeds: LoomFeeds): void {
     latest.current = inputs
   }, [inputs])
 
-  const state = useRef<{ timers: Map<string, ReturnType<typeof setTimeout>>; busy: Set<string> } | null>(null)
+  const state = useRef<{ timers: Map<string, ReturnType<typeof setTimeout>>; busy: Set<string>; memory: Map<string, HeadMemory> } | null>(null)
   useEffect(() => {
-    const s = { timers: new Map<string, ReturnType<typeof setTimeout>>(), busy: new Set<string>() }
+    const s = { timers: new Map<string, ReturnType<typeof setTimeout>>(), busy: new Set<string>(), memory: new Map<string, HeadMemory>() }
     state.current = s
     return () => {
       state.current = null
@@ -109,26 +113,39 @@ export function useHeadElection(feeds: LoomFeeds): void {
       op().catch(warn(what)).finally(() => s.busy.delete(loomId))
     }
     const claim = (loomId: string) => run(loomId, () => claimHead(loomId, machineId, uid), 'Claiming the head')
+    const release = (loomId: string) => run(loomId, () => releaseHead(loomId, machineId), 'Releasing the head')
     const cancel = (loomId: string) => {
       clearTimeout(s.timers.get(loomId))
       s.timers.delete(loomId)
     }
+    const decide = (loomId: string, input: HeadInput) => {
+      const at = Date.now()
+      const mem = observeHead(s.memory.get(loomId) ?? NEW_HEAD_MEMORY, input, at)
+      s.memory.set(loomId, mem)
+      return decideHead({ ...input, handedOver: mem.handedOver, raisedPast: mem.raised, formerBack: formerIsBack(mem, at), failedHeads: mem.failed })
+    }
     for (const loomId of s.timers.keys()) if (!inputs.has(loomId)) cancel(loomId)
+    for (const loomId of s.memory.keys()) if (!inputs.has(loomId)) s.memory.delete(loomId)
     for (const [loomId, input] of inputs) {
-      const action = decideHead(input)
+      const action = decide(loomId, input)
       if (action.kind === 'claim-after') {
         if (s.timers.has(loomId)) continue   // already waiting: new snapshots don't restart the wait
         s.timers.set(loomId, setTimeout(() => {
           s.timers.delete(loomId)
           const now = latest.current.get(loomId)
-          const again = now === undefined ? null : decideHead(now).kind
+          const again = now === undefined ? null : decide(loomId, now).kind
           if (again === 'claim' || again === 'claim-after') claim(loomId)
         }, action.ms))
         continue
       }
       cancel(loomId)
       if (action.kind === 'claim') claim(loomId)
-      else if (action.kind === 'release') run(loomId, () => releaseHead(loomId, machineId), 'Releasing the head')
+      else if (action.kind === 'release') release(loomId)
+      else if (action.kind === 'hand-over' && !s.busy.has(loomId)) {
+        // Stored only when the release runs: a skipped one isn't done.
+        s.memory.set(loomId, { ...(s.memory.get(loomId) ?? NEW_HEAD_MEMORY), handedOver: true })
+        release(loomId)
+      }
     }
   }, [inputs, uid, machineId])
 }
