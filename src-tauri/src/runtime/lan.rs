@@ -99,6 +99,14 @@ const LINK_READ_EVERY: Duration = Duration::from_secs(1);
 /// RTTs in one band rank alike. A band is about one direct worker's cost per token, so a smaller RTT
 /// never buys an extra machine, and Wi-Fi's flutter doesn't reorder anything.
 const RTT_BAND_MS: u32 = 25;
+/// How often a split internet head with workers looks at its set: a closed connection, and a heal.
+const SET_TICK: Duration = Duration::from_secs(15);
+/// No heal this soon after a load.
+const HEAL_AFTER: Duration = Duration::from_secs(2 * 60);
+/// A heal is due for this many ticks in a row, longer than the 0–34 s a path was measured to flip.
+const HEAL_TICKS: u32 = 4;
+/// At most one heal in this long, because a 556 s flip was measured.
+const HEAL_GAP: Duration = Duration::from_secs(20 * 60);
 
 /// One member of a split and the memory it gives the loom.
 #[derive(Debug, Clone, PartialEq)]
@@ -520,9 +528,10 @@ pub fn choose_set(
 
 /// This machine's part in a split internet loom: as `lan_role`, except that the head chooses its
 /// workers from the ready members (`choose_set`, sticky to `current`; `alone_ok` is false once its
-/// alone load failed) and lists the other ready ones as `standby`. It reads no links, so the role and
-/// the fingerprint never depend on a path: a reload's `pick_set` does. A memory shortfall doesn't
-/// change the role; the reload reports it.
+/// alone load failed) and lists the other ready ones as `standby`. `held` count as ready too: chosen
+/// workers whose presence went while their RPC connection holds, with the given they loaded with. It
+/// reads no links, so the role and the fingerprint never depend on a path: a reload's `pick_set` does.
+/// A memory shortfall doesn't change the role; the reload reports it.
 pub fn split_role(
     loom: &RuntimeLoom,
     my_machine_id: &str,
@@ -530,6 +539,7 @@ pub fn split_role(
     model_gb: f64,
     current: Option<&[String]>,
     alone_ok: bool,
+    held: &[LanWorker],
 ) -> LanRole {
     let heads_here = loom
         .head
@@ -538,7 +548,8 @@ pub fn split_role(
     if !heads_here || !model_ready {
         return lan_role(loom, my_machine_id, model_ready);
     }
-    let ready = members_of(loom, |p| p.online && p.ready);
+    let mut ready = members_of(loom, |p| p.online && p.ready);
+    ready.extend_from_slice(held);
     let candidates: Vec<Candidate> = ready
         .iter()
         .map(|w| w.candidate(PeerLink::Unknown))
@@ -554,6 +565,24 @@ pub fn split_role(
         workers: members_named(&ready, &chosen.workers),
         standby: members_named(&ready, &chosen.standby),
     }
+}
+
+/// Whether a head with `loaded` could run on fewer relayed workers, choosing among `eligible` as a
+/// reload would. New members aren't in `eligible`, so an arrival can't make this true.
+pub fn heal_due(
+    model_gb: f64,
+    head_gb: f64,
+    alone_ok: bool,
+    loaded: &[Candidate],
+    eligible: &[Candidate],
+) -> bool {
+    let relayed = |c: &Candidate| matches!(c.link, PeerLink::Relay { .. });
+    let pick = choose_set(model_gb, head_gb, eligible, None, alone_ok);
+    let after = eligible
+        .iter()
+        .filter(|c| relayed(c) && pick.workers.contains(&c.machine_id))
+        .count();
+    after < loaded.iter().filter(|c| relayed(c)).count()
 }
 
 /// Given memory in half GBs, as the fingerprint rounds it.
@@ -903,16 +932,24 @@ struct State {
     /// Split internet: the machine ids of the workers the head loaded (empty: the head alone), while
     /// they cover the model. `None` while nothing is loaded yet, or the head is short.
     chosen: Option<Vec<String>>,
-    /// Split internet: the fingerprint of the set the head loaded, for the next `apply` to adopt.
+    /// Split internet: the fingerprint of the set the head loaded, for the next `apply` to adopt (or
+    /// `rearm_for_anyone`'s).
     loaded_print: Option<u64>,
     /// Split internet: the role's workers and standby as the last `apply` saw them, what a reload
-    /// picks from.
+    /// picks from. A tick takes out a chosen worker whose connection closed, until the next `apply`.
     ready: Vec<LanWorker>,
     /// Split internet: the standby members told so since the head loaded.
     told: HashSet<String>,
     /// Split internet: the head's `half_gb` when its alone load failed (a crash before the process
     /// was ever ready). Until its given memory changes it takes workers, across head terms too.
     alone_failed: Option<i64>,
+    /// Split internet: who may heal the loaded set away (`heal_due`): whoever was ready at the load,
+    /// refused it or dropped out of the set, never a member that came online since. Empty after a heal.
+    heal_from: HashSet<String>,
+    /// Split internet: when the head last spawned.
+    loaded_at: Option<Instant>,
+    /// Split internet: the last heal, across reloads and head terms.
+    last_heal: Option<Instant>,
 }
 
 impl State {
@@ -926,7 +963,49 @@ impl State {
         self.chosen = None;
         self.loaded_print = None;
         self.told.clear();
+        self.heal_from.clear();
     }
+
+    /// A split internet head is about to load `loaded`, with `chosen` still the set before it. Whoever
+    /// refused stays eligible: `open_split_internet` writes such a member off for the load and nothing
+    /// probes it, so this is its only way back.
+    fn note_load(&mut self, job: &Reload, loaded: &[LanWorker]) {
+        self.loaded_at = Some(Instant::now());
+        if job.healing {
+            self.heal_from.clear();
+            return;
+        }
+        let was_chosen = self.chosen.iter().flatten().cloned();
+        let armed = job.workers.iter().chain(&job.standby);
+        self.heal_from = was_chosen
+            .chain(armed.map(|w| w.machine_id.clone()))
+            .filter(|id| !loaded.iter().any(|w| &w.machine_id == id))
+            .collect();
+    }
+}
+
+/// The chosen workers whose presence went while their RPC connection holds: they keep their place,
+/// with no timer of their own (QUIC's 60 s idle timeout is the timer). Their given is the one the set
+/// loaded with, so the head's print doesn't move and nothing re-arms. A pause (online, not ready) ends
+/// this at once, and a member gone from `loom.peers` is no peer: `revalidate` closes its connection.
+/// Only a split internet head has a `chosen` set, so a lan loom has none.
+fn held_workers<E: LanEnv>(state: &State, loom: &RuntimeLoom, env: &E) -> Vec<LanWorker> {
+    let Some(chosen) = &state.chosen else {
+        return Vec::new();
+    };
+    state
+        .ready
+        .iter()
+        .filter(|w| {
+            chosen.contains(&w.machine_id)
+                && loom
+                    .peers
+                    .iter()
+                    .any(|p| p.machine_id == w.machine_id && !p.online)
+                && env.rpc_open(&w.peer.node_id)
+        })
+        .cloned()
+        .collect()
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -978,6 +1057,9 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 ready: Vec::new(),
                 told: HashSet::new(),
                 alone_failed: None,
+                heal_from: HashSet::new(),
+                loaded_at: None,
+                last_heal: None,
             })),
             armed: None,
             reload: None,
@@ -996,7 +1078,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
         model_ready: bool,
     ) {
         let split_internet = loom.network == NetworkMode::Internet && loom.layout == Layout::Split;
-        let (chosen, alone_ok) = {
+        let (chosen, alone_ok, held) = {
             let mut state = lock(&self.state);
             state.split_internet = split_internet;
             state.model = Some(model.clone());
@@ -1014,7 +1096,8 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             if state.alone_failed != Some(half_gb(loom.config.memory_gb)) {
                 state.alone_failed = None;
             }
-            (state.chosen.clone(), state.alone_failed.is_none())
+            let held = held_workers(&state, loom, self.env.as_ref());
+            (state.chosen.clone(), state.alone_failed.is_none(), held)
         };
         if matches!(gate, Gate::Pause { .. }) {
             self.halt(Current::Paused).await;
@@ -1029,6 +1112,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 model.memory_gb,
                 chosen.as_deref(),
                 alone_ok,
+                &held,
             )
         } else {
             lan_role(loom, me, model_ready)
@@ -1309,6 +1393,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             split_internet,
             model: model.clone(),
             output: None,
+            healing: false,
         };
         // Replacing the handle aborts the reload armed before.
         let task = tokio::spawn(head_loop(
@@ -1392,6 +1477,8 @@ struct Reload {
     model: CatalogueModel,
     /// The tensor the head keeps, read at the top of `head_loop`; `None` leaves it on the last worker.
     output: Option<OutputTensor>,
+    /// This reload is a heal: nobody may heal what it loads, so the worst case is one wasted reload.
+    healing: bool,
 }
 
 impl Reload {
@@ -1481,9 +1568,10 @@ impl Reload {
 /// head alone whose process crashes before it was ever ready couldn't load the model: it takes a
 /// worker on that reload, and any later crash is supervision's. And one runs at once when a worker the
 /// last reload left out accepts a probe (after 30 s, doubling up to 8 min); a worker that keeps
-/// refusing never stops the running head. A split internet loom picks its set again before each of
-/// these (`pick_set`). Everything here runs in the task `LanRunner.reload` holds, so an arm, a pause, a
-/// stop or leaving the head ends a wait at once, the debounce and the settle alike.
+/// refusing never stops the running head. A split internet head with workers also looks at its set
+/// every `SET_TICK` (`check_set`). It picks its set again before each of these (`pick_set`). Everything
+/// here runs in the task `LanRunner.reload` holds, so an arm, a pause, a stop or leaving the head ends
+/// a wait at once, the debounce and the settle alike.
 async fn head_loop<E: LanEnv + 'static>(
     env: Arc<E>,
     state: Shared,
@@ -1496,6 +1584,8 @@ async fn head_loop<E: LanEnv + 'static>(
     let mut debounce = true;
     let mut retry = RETRY_FIRST;
     let mut crash_resplits = 0;
+    // This reload follows a chosen worker's closed connection.
+    let mut closed = false;
     loop {
         if debounce {
             tokio::time::sleep(DEBOUNCE).await;
@@ -1511,9 +1601,16 @@ async fn head_loop<E: LanEnv + 'static>(
                 debounce = false;
                 continue;
             }
-            Reloaded::Short { left_out } => (None, left_out),
+            Reloaded::Short { left_out } => {
+                if closed {
+                    rearm_for_anyone(&state, epoch, &job);
+                }
+                (None, left_out)
+            }
             Reloaded::Spawned { id, lost, left_out } => (Some((id, lost)), left_out),
         };
+        job.healing = false;
+        closed = false;
         if left_out.is_empty() {
             retry = RETRY_FIRST;
             // Nobody to probe, and no head to watch (a lan head alone, or short with every worker):
@@ -1522,6 +1619,12 @@ async fn head_loop<E: LanEnv + 'static>(
                 return;
             }
         }
+        // Off with a probe to run, which only a short head has: the probe's sleep below starts over on
+        // every turn of this loop, so a tick beside it would stop it ever firing. The tick's own
+        // deadline outlives the turns, so a crash that stays in this loop doesn't push it back.
+        let ticking = job.split_internet && head.is_some() && !job.workers.is_empty();
+        let mut next_tick = Instant::now() + SET_TICK;
+        let mut due_ticks: u32 = 0;
         loop {
             let crashed = async {
                 match &head {
@@ -1582,11 +1685,111 @@ async fn head_loop<E: LanEnv + 'static>(
                         break;
                     }
                 }
+                () = tokio::time::sleep_until(next_tick), if ticking => {
+                    next_tick = Instant::now() + SET_TICK;
+                    match check_set(env.as_ref(), &state, epoch, &job, &meter, &mut due_ticks) {
+                        SetCheck::Keep => {}
+                        SetCheck::Closed => {
+                            closed = true;
+                            debounce = false;
+                            break;
+                        }
+                        SetCheck::Heal => {
+                            job.healing = true;
+                            debounce = false;
+                            break;
+                        }
+                    }
+                }
             }
         }
         if !begin_resplit(&state, epoch) {
             return;
         }
+    }
+}
+
+/// What a `SET_TICK` found.
+enum SetCheck {
+    Keep,
+    /// A chosen worker's connection closed: that `llama-server` has already lost the device, so this
+    /// reload runs at once, even mid-request.
+    Closed,
+    /// A relayed worker can go, and the loom is idle: the reload picks among everyone ready, since it
+    /// is already paid.
+    Heal,
+}
+
+/// One tick of a split internet head with workers. `due_ticks` counts the ticks in a row `heal_due`
+/// held. A chosen worker whose connection closed leaves `ready` for the coming pick when the rest can
+/// serve without it. When they can't, the pick dials it again: going short here would leave nothing to
+/// wake the head if its presence never changed, because only a change brings the next `apply`.
+fn check_set<E: LanEnv>(
+    env: &E,
+    state: &Mutex<State>,
+    epoch: u64,
+    job: &Reload,
+    meter: &LoadMeter,
+    due_ticks: &mut u32,
+) -> SetCheck {
+    let mut guard = lock(state);
+    let state = &mut *guard;
+    if state.epoch != epoch || state.reloading {
+        return SetCheck::Keep;
+    }
+    let Some(chosen) = state.chosen.as_ref().filter(|c| !c.is_empty()) else {
+        return SetCheck::Keep;
+    };
+    let (closed, rest): (Vec<LanWorker>, Vec<LanWorker>) = state
+        .ready
+        .iter()
+        .cloned()
+        .partition(|w| chosen.contains(&w.machine_id) && !env.rpc_open(&w.peer.node_id));
+    if !closed.is_empty() {
+        let names: Vec<&str> = closed.iter().map(|w| w.machine_id.as_str()).collect();
+        log::info!(
+            "lan loom {}: the RPC connection to {} closed, splitting again",
+            job.loom_id,
+            names.join(", ")
+        );
+        if job.short(&rest).is_none() && (job.alone_ok || !rest.is_empty()) {
+            state.ready = rest;
+        }
+        return SetCheck::Closed;
+    }
+    let read = |w: &LanWorker| w.candidate(env.link(&w.peer.node_id));
+    let loaded: Vec<Candidate> = members_named(&rest, chosen).iter().map(read).collect();
+    let others = rest
+        .iter()
+        .filter(|w| state.heal_from.contains(&w.machine_id));
+    let eligible: Vec<Candidate> = loaded.iter().cloned().chain(others.map(read)).collect();
+    let (model_gb, head_gb) = (job.model.memory_gb, job.head.given_gb);
+    *due_ticks = if heal_due(model_gb, head_gb, job.alone_ok, &loaded, &eligible) {
+        *due_ticks + 1
+    } else {
+        0
+    };
+    let settled = state.loaded_at.is_some_and(|at| at.elapsed() >= HEAL_AFTER);
+    let spaced = state.last_heal.is_none_or(|at| at.elapsed() >= HEAL_GAP);
+    if *due_ticks < HEAL_TICKS || !settled || !spaced || meter.in_flight() > 0 {
+        return SetCheck::Keep;
+    }
+    state.last_heal = Some(Instant::now());
+    log::info!(
+        "lan loom {}: a member can take over from a relayed worker, choosing again",
+        job.loom_id
+    );
+    SetCheck::Heal
+}
+
+/// A reload that followed a closed connection went short. The worker it lost may be the one thing that
+/// makes the set whole, and its print is the one `armed` already holds, so its return wouldn't re-arm
+/// anything: it would wait for a probe, up to `RETRY_MAX`. This has the next `apply` re-arm for any
+/// ready member, and do nothing while nobody is, so the probes go on.
+fn rearm_for_anyone(state: &Mutex<State>, epoch: u64, job: &Reload) {
+    let mut state = lock(state);
+    if state.epoch == epoch {
+        state.loaded_print = Some(head_print(&job.head, &[], &job.model.id));
     }
 }
 
@@ -1796,6 +1999,7 @@ async fn reload<E: LanEnv + 'static>(
         });
         guard.reloading = false;
         if job.split_internet {
+            guard.note_load(job, &workers);
             if workers.is_empty() && guard.alone_failed.is_some() {
                 // A head that failed alone and still has nobody isn't a loaded set: an arrival re-arms
                 // it through `unloaded_print`, here over every ready member, as the next `apply`
@@ -2465,7 +2669,14 @@ mod tests {
             } else {
                 self.next_port.fetch_add(1, Ordering::SeqCst)
             };
-            calls(&self.calls).tunnels.push((peer.node_id, hello, port));
+            {
+                let mut calls = calls(&self.calls);
+                calls.tunnels.push((peer.node_id, hello, port));
+                // A tunnel that opens re-dials a closed connection, as `Transport::connection` does.
+                if !refused {
+                    calls.rpc_closed.remove(&peer.node_id);
+                }
+            }
             if refused {
                 return Err(OpenError::Refused(reasons::NOT_SERVING.into()).into());
             }
@@ -3235,6 +3446,71 @@ mod tests {
         }
     }
 
+    /// m3 and m6 are relayed, m5 direct.
+    #[test]
+    fn heal_due_rule() {
+        let m3 = |gb| l("m3", gb, r(130));
+        let m5 = |gb| l("m5", gb, d(8));
+        let m6 = |gb| l("m6", gb, r(135));
+        type Row = (f64, f64, bool, Vec<Candidate>, Vec<Candidate>, bool);
+        let rows: [Row; 6] = [
+            // fewer relayed
+            (
+                22.2,
+                16.0,
+                true,
+                vec![m3(9.6)],
+                vec![m3(9.6), m5(9.6)],
+                true,
+            ),
+            // already direct
+            (
+                22.2,
+                16.0,
+                true,
+                vec![m5(9.6)],
+                vec![m5(9.6), m3(9.6)],
+                false,
+            ),
+            // relayed either way
+            (
+                22.2,
+                16.0,
+                true,
+                vec![m3(9.6)],
+                vec![m3(9.6), m6(9.6)],
+                false,
+            ),
+            // m5 alone falls short, so m3 stays
+            (
+                30.0,
+                16.0,
+                true,
+                vec![m3(14.0)],
+                vec![m3(14.0), m5(9.6)],
+                false,
+            ),
+            // a head that failed alone keeps a worker
+            (
+                20.0,
+                24.0,
+                false,
+                vec![m3(9.6)],
+                vec![m3(9.6), m5(9.6)],
+                true,
+            ),
+            // nobody else eligible
+            (22.2, 16.0, true, vec![m3(9.6)], vec![m3(9.6)], false),
+        ];
+        for (i, (model_gb, head_gb, alone_ok, loaded, eligible, due)) in rows.iter().enumerate() {
+            assert_eq!(
+                heal_due(*model_gb, *head_gb, *alone_ok, loaded, eligible),
+                *due,
+                "row {i}"
+            );
+        }
+    }
+
     #[test]
     fn split_role_uses_ready_members_only() {
         let b = peer("machine-b", Some(16.0), true);
@@ -3242,7 +3518,7 @@ mod tests {
         c.ready = false;
         let loom = split_loom(Some(ME), vec![b.clone(), c]);
         assert_eq!(
-            split_role(&loom, ME, true, 20.0, None, true),
+            split_role(&loom, ME, true, 20.0, None, true, &[]),
             LanRole::Head {
                 workers: vec![LanWorker {
                     machine_id: "machine-b".into(),
@@ -3258,7 +3534,7 @@ mod tests {
         head.ready = false;
         let loom = split_loom(Some("machine-head"), vec![head.clone()]);
         assert_eq!(
-            split_role(&loom, ME, false, 20.0, None, true),
+            split_role(&loom, ME, false, 20.0, None, true, &[]),
             LanRole::Worker {
                 head: PeerAddr::from_peer(&head).unwrap()
             }
@@ -3272,13 +3548,73 @@ mod tests {
                 peer("machine-b", Some(16.0), true),
             ],
         );
-        let LanRole::Head { workers, standby } = split_role(&loom, ME, true, 16.0, None, true)
+        let LanRole::Head { workers, standby } = split_role(&loom, ME, true, 16.0, None, true, &[])
         else {
             panic!("head is me");
         };
         assert!(workers.is_empty(), "{workers:?}");
         let standby: Vec<&str> = standby.iter().map(|w| w.machine_id.as_str()).collect();
         assert_eq!(standby, ["machine-b", "machine-c"]);
+    }
+
+    /// As presence reads a member whose presence went away.
+    fn gone(peer: &mut Peer) {
+        peer.online = false;
+        peer.ready = false;
+        peer.given_memory_gb = None;
+    }
+
+    /// A held worker stays in the set with the given it loaded with, so the print doesn't move.
+    #[test]
+    fn split_role_keeps_a_held_worker_in_its_set() {
+        let b = peer("machine-b", Some(16.0), true);
+        let c = peer("machine-c", Some(8.0), true);
+        let held = LanWorker {
+            machine_id: "machine-b".into(),
+            peer: PeerAddr::from_peer(&b).unwrap(),
+            given_gb: 16.0,
+        };
+        let standby = LanWorker {
+            machine_id: "machine-c".into(),
+            peer: PeerAddr::from_peer(&c).unwrap(),
+            given_gb: 8.0,
+        };
+        let mut away = b.clone();
+        gone(&mut away);
+        let loom = split_loom(Some(ME), vec![away, c]);
+        let current = ids(&["machine-b"]);
+
+        let role = split_role(
+            &loom,
+            ME,
+            true,
+            20.0,
+            Some(&current),
+            true,
+            std::slice::from_ref(&held),
+        );
+        assert_eq!(
+            role,
+            LanRole::Head {
+                workers: vec![held.clone()],
+                standby: vec![standby.clone()],
+            }
+        );
+        let head = member(ME, 16.0);
+        assert_eq!(
+            fingerprint(&loom, &role),
+            head_print(&head, std::slice::from_ref(&held), &loom.model_id),
+            "the print the set loaded with"
+        );
+
+        // Nothing held: the set moves on.
+        assert_eq!(
+            split_role(&loom, ME, true, 20.0, Some(&current), true, &[]),
+            LanRole::Head {
+                workers: vec![standby],
+                standby: Vec::new(),
+            }
+        );
     }
 
     #[test]
@@ -4597,6 +4933,631 @@ mod tests {
         runner.stop().await;
     }
 
+    /// Applies `peers` to a split internet loom headed here, this machine giving 16 GB of a 36-layer
+    /// 20 GB model.
+    async fn apply_peers(runner: &mut LanRunner<FakeEnv>, peers: &[Peer]) {
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.to_vec()),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+    }
+
+    /// Review Focus 3: a worker's Wi-Fi or RTDB blip. Presence goes while QUIC survives: nothing
+    /// reloads and nobody tells b it stands by, past any tick and across applies.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_keeps_a_worker_whose_presence_blips_while_its_connection_holds() {
+        let (mut runner, log, mut peers) = split_head_b_c().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        let b = peers[0].clone();
+
+        gone(&mut peers[0]);
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1, "no reload for a blip");
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+        assert!(notices(&log, "machine-b").is_empty(), "b keeps its layers");
+
+        // No timer of its own: only the connection ends it.
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+
+        peers[0] = b;
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(
+            calls(&log).heads.len(),
+            1,
+            "nothing re-arms when it returns"
+        );
+        assert!(notices(&log, "machine-b").is_empty());
+        runner.stop().await;
+    }
+
+    /// Review Focus 3: when the connection does close, the head reloads by itself within 15 s, with
+    /// no apply to tell it, instead of failing the next request.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_replaces_a_worker_whose_connection_closed() {
+        let (mut runner, log, mut peers) = split_head_b_c().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        gone(&mut peers[0]);
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+
+        let closed_at = Instant::now();
+        calls(&log).rpc_closed.insert(node("machine-b"));
+        tokio::time::sleep(SET_TICK).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-c")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-c"])));
+        // The tick, plus at most the old process's 5 s stop.
+        let loaded_at = lock(&runner.state).loaded_at.unwrap();
+        assert!(loaded_at.duration_since(closed_at) <= SET_TICK + DEBOUNCE);
+
+        // The next apply adopts the set: b is gone, and nothing re-arms.
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+        runner.stop().await;
+    }
+
+    /// A worker that goes while its connection is already closed has no grace at all.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_doesnt_hold_a_worker_whose_connection_is_closed() {
+        let (mut runner, log, mut peers) = split_head_b_c().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        calls(&log).rpc_closed.insert(node("machine-b"));
+        gone(&mut peers[0]);
+        apply_peers(&mut runner, &peers).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-c"])));
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_drops_a_paused_worker_at_once() {
+        let (mut runner, log, mut peers) = split_head_b_c().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        peers[0].ready = false;
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-c")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-c"])));
+        runner.stop().await;
+    }
+
+    /// A member gone from the loom is no peer: `revalidate` closes its connection, so there is nothing
+    /// to hold, even if this fake still reads it open.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_doesnt_hold_a_worker_gone_from_the_members() {
+        let (mut runner, log, mut peers) = split_head_b_c().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        peers.remove(0);
+        apply_peers(&mut runner, &peers).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-c"])));
+        runner.stop().await;
+    }
+
+    /// `machine-b`, 16 GB, is the only other member and serves with this head.
+    async fn split_head_b_only() -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let peers = vec![peer("machine-b", Some(16.0), true)];
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        (runner, log, peers)
+    }
+
+    /// Nobody can replace it, and no apply is coming (its presence never changed): the reload dials it
+    /// again rather than go short with nothing left to wake it.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_redials_a_closed_worker_nobody_can_replace() {
+        let (mut runner, log, _) = split_head_b_only().await;
+        calls(&log).rpc_closed.insert(node("machine-b"));
+        tokio::time::sleep(SET_TICK).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-b")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2, "the new connection holds");
+        runner.stop().await;
+    }
+
+    /// `split_head_b_only`, then b's presence goes, its connection closes and it refuses the re-dial:
+    /// the head is short.
+    async fn split_head_short_after_b_closed() -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let (mut runner, log, mut peers) = split_head_b_only().await;
+        gone(&mut peers[0]);
+        apply_peers(&mut runner, &peers).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1, "held");
+        {
+            let mut calls = calls(&log);
+            calls.rpc_closed.insert(node("machine-b"));
+            calls.refuse.insert(node("machine-b"));
+        }
+        tokio::time::sleep(SET_TICK).await;
+        assert!(eventually(|| runner.status().0 == LoomState::Idle).await);
+        assert_eq!(
+            runner.status(),
+            (
+                LoomState::Idle,
+                None,
+                true,
+                Some("Needs 4 GB more online".into())
+            )
+        );
+        (runner, log, peers)
+    }
+
+    /// While short, a member that becomes ready re-arms the reload. The worker the print still names
+    /// (it never left the set by presence) does too, rather than wait up to 8 min for a probe.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_short_after_a_closed_connection_rearms_when_the_worker_returns() {
+        let (mut runner, log, mut peers) = split_head_short_after_b_closed().await;
+        calls(&log).refuse.clear();
+        peers[0] = peer("machine-b", Some(16.0), true);
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-b")]);
+        }
+        assert!(probes(&log, "machine-b").is_empty(), "no probe was needed");
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        // Adopted: the next apply re-arms nothing.
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+        runner.stop().await;
+    }
+
+    /// No apply at all: the probe brings it back. The tick stays off while short, or its turns would
+    /// restart the probe's sleep for ever.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_short_after_a_closed_connection_keeps_probing() {
+        let (mut runner, log, _) = split_head_short_after_b_closed().await;
+        tokio::time::sleep(RETRY_FIRST + Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(probes(&log, "machine-b"), [0], "refused after 30 s");
+
+        calls(&log).refuse.clear();
+        tokio::time::sleep(RETRY_FIRST * 2).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-b")]);
+        }
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    /// While short, an apply that finds nobody ready doesn't re-arm the reload, so the probe goes on.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_short_after_a_closed_connection_stays_armed_with_nobody_ready() {
+        let (mut runner, log, peers) = split_head_short_after_b_closed().await;
+        let opened = calls(&log).tunnels.len();
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(calls(&log).tunnels.len(), opened, "nothing to reload for");
+        assert_eq!(runner.status().0, LoomState::Idle);
+        runner.stop().await;
+    }
+
+    /// A head that failed alone keeps a worker: with nobody else it re-dials its closed one, rather
+    /// than run alone again, which it already can't.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_that_failed_alone_redials_a_closed_worker() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).heads_unready = true;
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let model = model(36, 10.0);
+        let loom = split_loom(Some(ME), vec![peer("machine-b", Some(8.0), true)]);
+        runner.apply(&loom, &model, &Gate::Run, true).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(calls(&log).heads[0].rpc.is_empty(), "alone");
+        kill_head(&runner).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+
+        calls(&log).rpc_closed.insert(node("machine-b"));
+        tokio::time::sleep(SET_TICK).await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[2].rpc, [assigned_port(&calls, "machine-b")]);
+        }
+        runner.stop().await;
+    }
+
+    /// The tick keeps its deadline across the inner loop's other turns: a crash supervision keeps (no
+    /// re-split left) doesn't push it back.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_tick_keeps_its_time_across_a_crash() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).heads_unready = true;
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let peers = vec![
+            peer("machine-b", Some(16.0), true),
+            peer("machine-c", Some(8.0), true),
+        ];
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        for heads in 2..=1 + CRASH_RESPLITS as usize {
+            kill_head(&runner).await;
+            assert!(eventually(|| calls(&log).heads.len() == heads).await);
+        }
+        let loaded_at = lock(&runner.state).loaded_at.unwrap();
+
+        tokio::time::sleep_until(loaded_at + Duration::from_secs(10)).await;
+        assert_eq!(calls(&log).heads.len(), 3);
+        calls(&log).rpc_closed.insert(node("machine-b"));
+        // Supervision has this crash: no re-split left.
+        let pid = kill_head(&runner).await;
+        assert!(eventually(|| head_pid(&runner).is_some_and(|new| new != pid)).await);
+
+        tokio::time::sleep_until(loaded_at + SET_TICK).await;
+        assert!(eventually(|| calls(&log).heads.len() == 4).await);
+        // Restarted by the crash, the tick would come at 25 s; the old process's stop takes at most 5 s.
+        let reloaded_at = lock(&runner.state).loaded_at.unwrap();
+        assert!(reloaded_at.duration_since(loaded_at) < Duration::from_secs(25));
+        runner.stop().await;
+    }
+
+    /// `machine-a` relayed at 130 ms and `machine-z` direct at 8 ms, 8 GB each: z is chosen, and serves.
+    async fn split_head_a_relayed_z_direct() -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let (runner, log, peers) =
+            split_head_with_links(&[("machine-a", 8.0, r(130)), ("machine-z", 8.0, d(8))]).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        (runner, log, peers)
+    }
+
+    /// z (`peers[1]`) goes offline with its connection closed, so a loads, serves, and z returns and
+    /// is told it stands by. Ends with the relayed a chosen, one head more.
+    async fn z_leaves_and_returns(
+        runner: &mut LanRunner<FakeEnv>,
+        log: &SharedCalls,
+        peers: &mut [Peer],
+    ) {
+        let heads = calls(log).heads.len();
+        gone(&mut peers[1]);
+        calls(log).rpc_closed.insert(node("machine-z"));
+        apply_peers(runner, peers).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        assert!(eventually(|| calls(log).heads.len() == heads + 1).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-a"])));
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        let told = notices(log, "machine-z").len();
+        calls(log).rpc_closed.clear();
+        peers[1] = peer("machine-z", Some(8.0), true);
+        apply_peers(runner, peers).await;
+        assert!(eventually(|| notices(log, "machine-z").len() == told + 1).await);
+        assert_eq!(calls(log).heads.len(), heads + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_moves_back_to_a_direct_worker_that_returns() {
+        let (mut runner, log, mut peers) = split_head_a_relayed_z_direct().await;
+        z_leaves_and_returns(&mut runner, &log, &mut peers).await;
+        let told_a = notices(&log, "machine-a").len();
+        let loaded_at = lock(&runner.state).loaded_at.unwrap();
+
+        // Due for several ticks by now, and it still waits out the 2 minutes after the load.
+        tokio::time::sleep_until(loaded_at + Duration::from_secs(110)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+
+        tokio::time::sleep_until(loaded_at + Duration::from_secs(190)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 3);
+            assert_eq!(calls.heads[2].rpc, [assigned_port(&calls, "machine-z")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        assert!(eventually(|| notices(&log, "machine-a").len() > told_a).await);
+
+        // The next apply adopts it, and a stands by: nothing moves.
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 3);
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_heal_waits_for_idle() {
+        let (mut runner, log, mut peers) = split_head_a_relayed_z_direct().await;
+        z_leaves_and_returns(&mut runner, &log, &mut peers).await;
+
+        let request = runner.meter.begin(Instant::now());
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2, "a request is in flight");
+
+        drop(request);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 3);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    /// The anti-goal: a member that comes online never reshuffles a set that serves, whatever its link.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_stays_on_a_relayed_set_when_a_direct_member_arrives() {
+        let (mut runner, log, mut peers) =
+            split_head_with_links(&[("machine-a", 8.0, r(130))]).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        calls(&log).links.insert(node("machine-z"), d(8));
+        peers.push(peer("machine-z", Some(8.0), true));
+        apply_peers(&mut runner, &peers).await;
+        assert!(eventually(|| notices(&log, "machine-z").len() == 1).await);
+
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-a"])));
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_moves_to_a_standby_that_went_direct() {
+        let (mut runner, log, _) =
+            split_head_with_links(&[("machine-a", 8.0, r(130)), ("machine-b", 8.0, r(135))]).await;
+        tokio::time::sleep(Duration::from_millis(15_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-a"])));
+
+        calls(&log).links.insert(node("machine-b"), d(8));
+        tokio::time::sleep(Duration::from_secs(190)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 2);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-b")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+        runner.stop().await;
+    }
+
+    /// Review Focus 5: a direct pair reading "relay" for half a minute, which this Mac's log shows 11
+    /// times in two days, doesn't move the set.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_relay_flip_doesnt_move_the_set() {
+        let (mut runner, log, _) =
+            split_head_with_links(&[("machine-z", 8.0, d(8)), ("machine-a", 8.0, d(20))]).await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+
+        tokio::time::sleep(Duration::from_secs(130)).await;
+        calls(&log).links.insert(node("machine-z"), r(130));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        calls(&log).links.insert(node("machine-z"), d(8));
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    /// A false reading resets the count: a candidate has to read direct for all of the 4 ticks.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_heal_counts_its_readings_in_a_row() {
+        let (mut runner, log, _) = split_head_on_two_relays().await;
+        tokio::time::sleep(Duration::from_secs(125)).await;
+
+        // At most 3 ticks in 40 s, twice over, with a relayed reading between.
+        calls(&log).links.insert(node("machine-z"), d(8));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        calls(&log).links.insert(node("machine-z"), r(140));
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        calls(&log).links.insert(node("machine-z"), d(8));
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2, "4 in a row by now");
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    /// Once per load, also past the 20 minutes: a heal that z refuses ends on a again, with nobody
+    /// left to heal to. The worst case is this one wasted reload.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_heals_once_per_load() {
+        let (mut runner, log, mut peers) = split_head_a_relayed_z_direct().await;
+        z_leaves_and_returns(&mut runner, &log, &mut peers).await;
+        let loaded_at = lock(&runner.state).loaded_at.unwrap();
+
+        tokio::time::sleep_until(loaded_at + Duration::from_secs(110)).await;
+        calls(&log).refuse.insert(node("machine-z"));
+        tokio::time::sleep_until(loaded_at + Duration::from_secs(150)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 3);
+            assert_eq!(calls.heads[2].rpc, [assigned_port(&calls, "machine-a")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-a"])));
+        assert!(lock(&runner.state).heal_from.is_empty());
+
+        // z would accept now.
+        calls(&log).refuse.clear();
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 3);
+        tokio::time::sleep(HEAL_GAP).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 3);
+        runner.stop().await;
+    }
+
+    /// A refusal can be the member's view of the head lagging: it stays eligible, since the probes
+    /// never look at it and this is its only way back.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_heals_back_a_worker_that_refused_at_the_load() {
+        let (mut runner, log, _) =
+            split_head_with_links(&[("machine-a", 8.0, r(130)), ("machine-z", 8.0, d(8))]).await;
+        calls(&log).refuse.insert(node("machine-z"));
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-a"])));
+
+        calls(&log).refuse.clear();
+        tokio::time::sleep(Duration::from_secs(190)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 2);
+            assert_eq!(calls.heads[1].rpc, [assigned_port(&calls, "machine-z")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    /// A 556 s flip was measured, so a pair can't chain heals: a load that isn't a heal makes z
+    /// eligible again, and it waits out the 20 minutes.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_heals_at_most_every_20_minutes() {
+        let (mut runner, log, mut peers) = split_head_a_relayed_z_direct().await;
+        z_leaves_and_returns(&mut runner, &log, &mut peers).await;
+        tokio::time::sleep(Duration::from_secs(190)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 3);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        let healed_at = lock(&runner.state).last_heal.unwrap();
+
+        // A load, not a heal.
+        z_leaves_and_returns(&mut runner, &log, &mut peers).await;
+        assert_eq!(calls(&log).heads.len(), 4);
+        assert_eq!(lock(&runner.state).last_heal, Some(healed_at));
+
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 4);
+        tokio::time::sleep_until(healed_at + HEAL_GAP - Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 4);
+
+        tokio::time::sleep_until(healed_at + HEAL_GAP + SET_TICK).await;
+        assert!(eventually(|| calls(&log).heads.len() == 5).await);
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads[4].rpc, [assigned_port(&calls, "machine-z")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-z"])));
+        runner.stop().await;
+    }
+
+    /// A heal's reload is already paid: it picks among everyone ready now, even one that couldn't have
+    /// triggered it.
+    #[tokio::test(start_paused = true)]
+    async fn split_head_heal_chooses_among_everyone_ready() {
+        let (mut runner, log, mut peers) = split_head_a_relayed_z_direct().await;
+        z_leaves_and_returns(&mut runner, &log, &mut peers).await;
+        {
+            let mut calls = calls(&log);
+            calls.links.insert(node("machine-z"), d(30));
+            calls.links.insert(node("machine-d"), d(8));
+        }
+        peers.push(peer("machine-d", Some(8.0), true));
+        apply_peers(&mut runner, &peers).await;
+        tokio::time::sleep(Duration::from_secs(190)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 3);
+            assert_eq!(calls.heads[2].rpc, [assigned_port(&calls, "machine-d")]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-d"])));
+        runner.stop().await;
+    }
+
+    /// A lan loom has neither the grace nor the tick.
+    #[tokio::test(start_paused = true)]
+    async fn lan_head_has_no_tick_and_no_grace() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let mut peers = vec![
+            peer("machine-b", Some(16.0), true),
+            peer("machine-c", Some(16.0), true),
+        ];
+        let model = model(36, 20.0);
+        runner
+            .apply(&lan_loom(Some(ME), peers.clone()), &model, &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(calls(&log).heads[0].rpc.len(), 2);
+
+        calls(&log).rpc_closed.insert(node("machine-b"));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1, "no tick");
+
+        // The connection reads open, and presence still ends it.
+        calls(&log).rpc_closed.clear();
+        peers[1].online = false;
+        runner
+            .apply(&lan_loom(Some(ME), peers), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(calls(&log).heads[1].rpc.len(), 1, "no grace");
+        runner.stop().await;
+    }
+
     /// Every test's log lines; each test reads its own loom's.
     struct CapturedLog(Mutex<Vec<String>>);
 
@@ -4671,6 +5632,7 @@ mod tests {
         assert_eq!(calls(&log).dials.len(), 2);
         assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
 
+        calls(&log).rpc_closed.insert(node("machine-z"));
         peers[1].online = false;
         runner
             .apply(&split_loom(Some(ME), peers), &model, &Gate::Run, true)
@@ -4926,7 +5888,8 @@ mod tests {
             "a standby's memory never reloads"
         );
 
-        // The chosen worker leaves: the standby takes its place.
+        // The chosen worker leaves, its connection with it: the standby takes its place.
+        calls(&log).rpc_closed.insert(node("machine-b"));
         peers[0].online = false;
         runner
             .apply(
