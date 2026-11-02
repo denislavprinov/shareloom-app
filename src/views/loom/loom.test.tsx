@@ -177,6 +177,7 @@ const stat = (label: string) => screen.getByText(label, { selector: '.stats dt' 
 
 beforeEach(() => {
   mockCommands()
+  localStorage.clear()
 })
 afterEach(() => {
   cleanup()
@@ -557,6 +558,83 @@ it('sends a message and renders the streamed reply', async () => {
   await screen.findByRole('button', { name: 'Send' })
   expect(chatItems()).toEqual(['YouHello', `${SMALL}Hi there.`, 'YouCount to 3', `${SMALL}1, 2, 3`])
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+it('the Thinking switch is on by default on a copies loom and off on a split internet loom', async () => {
+  const { unmount } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  expect(screen.getByRole('switch', { name: 'Thinking' })).toBeChecked()
+  expect(screen.getByRole('button', { name: 'About thinking' })).toHaveAccessibleDescription('Off answers sooner. On reasons first: better on maths and code.')
+  unmount()
+  setup({ tab: 'use', presence: othersServe, loom: { ...splitPublic, modelId: models[0].id } })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  expect(screen.getByRole('switch', { name: 'Thinking' })).not.toBeChecked()
+})
+
+it('the Thinking switch applies to the next message and is remembered per loom', async () => {
+  const first = chatStream()
+  const second = chatStream()
+  const fetch = stubFetch(first.response, second.response)
+  const { user } = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  const sw = screen.getByRole('switch', { name: 'Thinking' })
+  await user.click(sw) // off
+  expect(localStorage.getItem(`shareloom.thinking.${ID}`)).toBe('off')
+  await user.type(chatInput(), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    model: ID, messages: [{ role: 'user', content: 'Hello' }], stream: true, return_progress: true,
+    chat_template_kwargs: { enable_thinking: false },
+  })
+  await first.push(sseDelta('Hi') + SSE_DONE)
+  await first.close()
+  await screen.findByRole('button', { name: 'Send' })
+  await user.click(sw) // on again, mid-chat
+  await user.type(chatInput(), 'More')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).not.toHaveProperty('chat_template_kwargs')
+})
+
+it('the Thinking switch comes back as it was left on this loom', async () => {
+  const first = setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await first.user.click(screen.getByRole('switch', { name: 'Thinking' }))
+  first.unmount()
+  setup({ tab: 'use', presence: othersServe })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  expect(screen.getByRole('switch', { name: 'Thinking' })).not.toBeChecked()
+})
+
+it('gpt-oss gets the low-effort fields and its own hint', async () => {
+  const first = chatStream()
+  const fetch = stubFetch(first.response)
+  const { user } = setup({ tab: 'use', presence: othersServe, loom: { ...internetPublic, modelId: 'gpt-oss-20b-mxfp4' } })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  expect(screen.getByRole('button', { name: 'About thinking' })).toHaveAccessibleDescription('gpt-oss always thinks a little. Off thinks less.')
+  await user.click(screen.getByRole('switch', { name: 'Thinking' }))
+  await user.type(screen.getByRole('textbox', { name: /^Message / }), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).reasoning_effort).toBe('low')
+})
+
+it('no switch for a model that always answers directly', async () => {
+  setup({ tab: 'use', presence: othersServe, loom: { ...internetPublic, modelId: 'ministral-3-14b-q4km' } })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  expect(screen.queryByRole('switch', { name: 'Thinking' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'About thinking' })).not.toBeInTheDocument()
+})
+
+it('a split internet loom on a model that always answers directly sends the plain body', async () => {
+  const first = chatStream()
+  const fetch = stubFetch(first.response)
+  const loom = { ...splitPublic, modelId: 'ministral-3-14b-q4km' }
+  const { user } = setup({ tab: 'use', presence: othersServe, loom })
+  await screen.findByRole('textbox', { name: 'Endpoint' })
+  await user.type(screen.getByRole('textbox', { name: /^Message / }), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    model: loom.id, messages: [{ role: 'user', content: 'Hello' }], stream: true, return_progress: true,
+  })
 })
 
 it('shows the wait for the first word, then the reply alone', async () => {
