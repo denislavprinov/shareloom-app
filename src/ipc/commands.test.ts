@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
-  endpointInfo, googleSignIn, isIpcError, lanAnnounce, lanScan, machineIdentity, machineProbe, modelDelete, modelDiskUsage,
+  endpointInfo, googleSignIn, isIpcError, lanAnnounce, lanScan, logToFile, machineIdentity, machineProbe, modelDelete, modelDiskUsage,
   onModelProgress, onRuntimeStatus, runtimeStatus, runtimeSync, speedTest, toIpcError,
 } from './commands'
 import { clearMocks, emitMockEvent, mockCommands, sampleEndpoint, sampleIdentity, sampleProbe, sampleSpeed } from './mocks'
@@ -18,6 +18,8 @@ it.each([
   [() => endpointInfo(), 'endpoint_info', {}],
   [() => modelDiskUsage(), 'model_disk_usage', {}],
   [() => modelDelete('qwen3-8b-q4km'), 'model_delete', { modelId: 'qwen3-8b-q4km' }],
+  [() => logToFile('warn', 'm'), 'plugin:log|log', { level: 4, message: 'm' }],
+  [() => logToFile('error', 'm'), 'plugin:log|log', { level: 5, message: 'm' }],
 ])('%#: calls %s with camelCase args', async (call, cmd, args) => {
   const { calls } = mockCommands()
   await call()

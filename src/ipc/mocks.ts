@@ -46,6 +46,7 @@ const defaults: Required<Handlers> = {
   google_sign_in: () => Promise.reject({ code: 'google/not-configured', message: 'Google sign-in isn’t configured in this build.' }),
   model_disk_usage: () => [],
   model_delete: () => undefined,
+  'plugin:log|log': () => undefined,
 }
 
 // Installs the mock core. `handlers` override the defaults per command; an unknown command throws.

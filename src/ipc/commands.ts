@@ -34,6 +34,7 @@ export interface Commands {
   google_sign_in: { args: NoArgs; result: GoogleIdToken }
   model_disk_usage: { args: NoArgs; result: ModelFile[] }
   model_delete: { args: { modelId: string }; result: void }   // rejects `model/in-use` while a synced loom uses it
+  'plugin:log|log': { args: { level: 4 | 5; message: string }; result: void }   // the log plugin's: one record in the app log
 }
 export type CommandName = keyof Commands
 
@@ -77,6 +78,9 @@ export const endpointInfo = () => call('endpoint_info')
 export const googleSignIn = () => call('google_sign_in')
 export const modelDiskUsage = () => call('model_disk_usage')
 export const modelDelete = (modelId: string) => call('model_delete', { modelId })
+// The plugin's `LogLevel` serialises as a number: 4 is Warn, 5 is Error. The record's target is `webview`.
+export const logToFile = (level: 'warn' | 'error', message: string) =>
+  call('plugin:log|log', { level: level === 'warn' ? 4 : 5, message })
 
 function on<K extends keyof Events>(name: K, cb: (payload: Events[K]) => void): Promise<UnlistenFn> {
   return listen<Events[K]>(name, (e) => cb(e.payload))
