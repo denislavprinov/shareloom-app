@@ -10,6 +10,8 @@ export type CatalogueModel = {
   layers: number
   memoryGB: number
   license: string
+  // The request fields that turn thinking off; absent when the model never thinks.
+  thinkingOff?: Record<string, unknown>
 }
 
 export const catalogue = models as CatalogueModel[]
@@ -34,7 +36,7 @@ export function validateCatalogue(models: unknown): string[] {
       problems.push(`model ${i}: must be an object`)
       return
     }
-    const { id, name, family, ggufUrl, sha256, sizeGB, layers, memoryGB, license } = entry as Record<string, unknown>
+    const { id, name, family, ggufUrl, sha256, sizeGB, layers, memoryGB, license, thinkingOff } = entry as Record<string, unknown>
     const at = `model ${i}`
     if (typeof id !== 'string' || !ID_RE.test(id)) problems.push(`${at}: id must match ${ID_RE}`)
     else if (seen.has(id)) problems.push(`${at}: id ${id} is a duplicate`)
@@ -47,6 +49,9 @@ export function validateCatalogue(models: unknown): string[] {
     if (!isText(name)) problems.push(`${at}: name must not be empty`)
     if (!isText(family)) problems.push(`${at}: family must not be empty`)
     if (!isText(license)) problems.push(`${at}: license must not be empty`)
+    if (thinkingOff !== undefined && (typeof thinkingOff !== 'object' || thinkingOff === null || Array.isArray(thinkingOff))) {
+      problems.push(`${at}: thinkingOff must be an object`)
+    }
   })
   return problems
 }

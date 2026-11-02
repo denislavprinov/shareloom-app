@@ -8,7 +8,8 @@
     "sizeGB": 5.0,
     "layers": 36,
     "memoryGB": 7.3,
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "thinkingOff": { "chat_template_kwargs": { "enable_thinking": false } }
   },
   {
     "id": "ministral-3-14b-q4km",
@@ -30,7 +31,8 @@
     "sizeGB": 12.1,
     "layers": 24,
     "memoryGB": 13.6,
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "thinkingOff": { "reasoning_effort": "low" }
   },
   {
     "id": "qwen3.8-27b-q4km",
@@ -41,7 +43,8 @@
     "sizeGB": 19.0,
     "layers": 64,
     "memoryGB": 22.2,
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "thinkingOff": { "chat_template_kwargs": { "enable_thinking": false } }
   },
   {
     "id": "mistral-small-3.2-24b-q8",
@@ -63,6 +66,7 @@
     "sizeGB": 34.8,
     "layers": 64,
     "memoryGB": 38.0,
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "thinkingOff": { "chat_template_kwargs": { "enable_thinking": false } }
   }
 ]
