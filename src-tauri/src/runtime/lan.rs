@@ -83,9 +83,9 @@ pub fn traffic_window(split_internet: bool) -> Duration {
 }
 
 /// A worker whose assignment's pipes all stayed closed this long isn't used by its head (it went
-/// short, ran alone, or split without it): long enough for a head's reload between two
-/// `llama-server`s, i.e. the debounce, the tunnels and the device listing (45 s on a lan, 9 min 5 s
-/// for a split internet loom).
+/// short or split without it, or the notice that this worker stands by was lost): long enough for a
+/// head's reload between two `llama-server`s, i.e. the debounce, the tunnels and the device listing
+/// (45 s on a lan, 9 min 5 s for a split internet loom).
 fn head_gone_after(split_internet: bool) -> Duration {
     DEBOUNCE + tunnel_timeout(split_internet) + rpc_list_timeout(split_internet)
 }
@@ -189,6 +189,21 @@ pub fn output_on_head_args(
 pub fn no_state_saves_args(split_internet: bool, has_workers: bool) -> Vec<String> {
     if split_internet && has_workers {
         ["--ctx-checkpoints", "0", "--cache-ram", "0"]
+            .map(str::to_owned)
+            .into()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The flags that keep a split internet head alone's host state near what it promised: `--cache-ram`
+/// defaults to 8192 MiB and `--ctx-checkpoints` to 32, and on Qwen3.8 a checkpoint holds about 150 MiB
+/// of recurrent state. Four checkpoints are enough for a follow-up: a request makes at most 4, and a
+/// new one evicts only older ones. The cost: going back to another chat decodes it again. With
+/// workers `no_state_saves_args` turns both off, and a lan head doesn't change.
+pub fn alone_cache_args(split_internet: bool, has_workers: bool) -> Vec<String> {
+    if split_internet && !has_workers {
+        ["--cache-ram", "0", "--ctx-checkpoints", "4"]
             .map(str::to_owned)
             .into()
     } else {
@@ -358,15 +373,17 @@ pub struct Chosen {
     pub short_gb: Option<u32>,
 }
 
-/// The fewest machines, at least two: the head, then the ready members with the most given memory
-/// (ties by machine id) until the set covers the model, and at least one of them when any is ready.
-/// The set loaded now (`current`) stays while all of it is still ready and it still covers the model;
-/// a head serving alone takes the first ready member all the same.
+/// The head alone when its given memory covers the model and its alone load hasn't failed
+/// (`alone_ok`); otherwise the head, then the ready members with the most given memory (ties by
+/// machine id) until the set covers the model, and without `alone_ok` at least one of them when any
+/// is ready. The set loaded now (`current`, empty for the head alone) stays while all of it is ready
+/// and it covers the model, unless the head now covers it alone.
 pub fn choose_set(
     model_gb: f64,
     head_gb: f64,
     ready: &[Candidate],
     current: Option<&[String]>,
+    alone_ok: bool,
 ) -> Chosen {
     let mut order: Vec<&Candidate> = ready.iter().collect();
     order.sort_by(|a, b| {
@@ -381,7 +398,14 @@ pub fn choose_set(
             .map(|c| c.machine_id.clone())
             .collect()
     };
-    if let Some(current) = current.filter(|c| !c.is_empty() || ready.is_empty()) {
+    if alone_ok && memory_short_gb(model_gb, &[head_gb]).is_none() {
+        return Chosen {
+            workers: Vec::new(),
+            standby: standby_without(&[]),
+            short_gb: None,
+        };
+    }
+    if let Some(current) = current.filter(|c| alone_ok || !c.is_empty()) {
         let givens: Option<Vec<f64>> = current
             .iter()
             .map(|id| {
@@ -407,7 +431,7 @@ pub fn choose_set(
     let mut givens = vec![head_gb];
     let mut workers = Vec::new();
     for c in &order {
-        if memory_short_gb(model_gb, &givens).is_none() && !workers.is_empty() {
+        if memory_short_gb(model_gb, &givens).is_none() && (alone_ok || !workers.is_empty()) {
             break;
         }
         givens.push(c.given_gb);
@@ -422,14 +446,16 @@ pub fn choose_set(
 }
 
 /// This machine's part in a split internet loom: as `lan_role`, except that the head chooses its
-/// workers from the ready members (`choose_set`, sticky to `current`) and lists the other ready ones
-/// as `standby`. A memory shortfall doesn't change the role; the reload reports it.
+/// workers from the ready members (`choose_set`, sticky to `current`; `alone_ok` is false once its
+/// alone load failed) and lists the other ready ones as `standby`. A memory shortfall doesn't change
+/// the role; the reload reports it.
 pub fn split_role(
     loom: &RuntimeLoom,
     my_machine_id: &str,
     model_ready: bool,
     model_gb: f64,
     current: Option<&[String]>,
+    alone_ok: bool,
 ) -> LanRole {
     let heads_here = loom
         .head
@@ -446,7 +472,13 @@ pub fn split_role(
             given_gb: w.given_gb,
         })
         .collect();
-    let chosen = choose_set(model_gb, loom.config.memory_gb, &candidates, current);
+    let chosen = choose_set(
+        model_gb,
+        loom.config.memory_gb,
+        &candidates,
+        current,
+        alone_ok,
+    );
     let pick = |ids: &[String]| -> Vec<LanWorker> {
         ids.iter()
             .filter_map(|id| ready.iter().find(|w| &w.machine_id == id).cloned())
@@ -495,10 +527,10 @@ pub fn fingerprint(loom: &RuntimeLoom, role: &LanRole) -> u64 {
     hasher.finish()
 }
 
-/// A split internet head's fingerprint while no loaded set covers the model (it is short, or runs
-/// alone after a refusal): its standbys count too, with their given memory rounded as the workers',
-/// so a member that becomes ready (or gives more) re-arms the reload, which refills the set from
-/// them. Without standbys it is `head_print`.
+/// A split internet head's fingerprint while no loaded set covers the model (it is short, or not
+/// loaded yet): its standbys count too, with their given memory rounded as the workers', so a member
+/// that becomes ready (or gives more) re-arms the reload, which refills the set from them. Without
+/// standbys it is `head_print`.
 fn unloaded_print(
     head: &SplitMember,
     workers: &[LanWorker],
@@ -727,7 +759,8 @@ struct WorkerProc {
 /// How many of a worker's assignment streams (a `Hello` with layers or the output layer) are open,
 /// and when the last one closed. A serving head's `llama-server` holds its RPC sockets for as long as
 /// it lives, so pipes that stay closed mean the head let this worker go: nothing tells a worker so
-/// (a lan connection closed with 451 can't, and a head that went short or alone doesn't).
+/// (a lan connection closed with 451 can't, and a head that went short doesn't), and a head alone's
+/// standby notice can be lost.
 #[derive(Default)]
 struct Pipes(Mutex<(usize, Option<Instant>)>);
 
@@ -803,12 +836,16 @@ struct State {
     split_internet: bool,
     /// The loom's model, as `apply` saw it last.
     model: Option<CatalogueModel>,
-    /// Split internet: the machine ids of the workers the head loaded, while they cover the model.
+    /// Split internet: the machine ids of the workers the head loaded (empty: the head alone), while
+    /// they cover the model. `None` while nothing is loaded yet, or the head is short.
     chosen: Option<Vec<String>>,
     /// Split internet: the fingerprint of the set the head loaded, for the next `apply` to adopt.
     loaded_print: Option<u64>,
     /// Split internet: the standby members told so since the head loaded.
     told: HashSet<String>,
+    /// Split internet: the head's `half_gb` when its alone load failed (a crash before the process
+    /// was ever ready). Until its given memory changes it takes workers, across head terms too.
+    alone_failed: Option<i64>,
 }
 
 impl State {
@@ -872,6 +909,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 chosen: None,
                 loaded_print: None,
                 told: HashSet::new(),
+                alone_failed: None,
             })),
             armed: None,
             reload: None,
@@ -890,7 +928,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
         model_ready: bool,
     ) {
         let split_internet = loom.network == NetworkMode::Internet && loom.layout == Layout::Split;
-        let chosen = {
+        let (chosen, alone_ok) = {
             let mut state = lock(&self.state);
             state.split_internet = split_internet;
             state.model = Some(model.clone());
@@ -904,7 +942,11 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                     .throttle()
                     .set(state.cap_pct, self.meter.in_flight() > 0);
             }
-            state.chosen.clone()
+            // A new given tries alone again.
+            if state.alone_failed != Some(half_gb(loom.config.memory_gb)) {
+                state.alone_failed = None;
+            }
+            (state.chosen.clone(), state.alone_failed.is_none())
         };
         if matches!(gate, Gate::Pause { .. }) {
             self.halt(Current::Paused).await;
@@ -912,13 +954,20 @@ impl<E: LanEnv + 'static> LanRunner<E> {
         }
         let me = self.env.machine_id();
         let role = if split_internet {
-            split_role(loom, me, model_ready, model.memory_gb, chosen.as_deref())
+            split_role(
+                loom,
+                me,
+                model_ready,
+                model.memory_gb,
+                chosen.as_deref(),
+                alone_ok,
+            )
         } else {
             lan_role(loom, me, model_ready)
         };
         let print = match &role {
-            // Short, or alone after a refusal: a member that becomes ready later must re-arm, or
-            // the head keeps probing only the members it armed with.
+            // Short, or not loaded yet: a member that becomes ready later must re-arm, or the head
+            // keeps probing only the members it armed with.
             LanRole::Head { workers, standby } if split_internet && chosen.is_none() => {
                 let head = SplitMember {
                     machine_id: me.to_owned(),
@@ -1169,13 +1218,13 @@ impl<E: LanEnv + 'static> LanRunner<E> {
         split_internet: bool,
     ) {
         self.armed = Some(print);
-        let epoch = {
+        let (epoch, alone_ok) = {
             let mut state = lock(&self.state);
             state.epoch += 1;
             state.current = Current::Head;
             state.reloading = true;
             state.short = None;
-            state.epoch
+            (state.epoch, state.alone_failed.is_none())
         };
         let job = Reload {
             loom_id: self.loom_id.clone(),
@@ -1185,6 +1234,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             },
             workers,
             standby,
+            alone_ok,
             split_internet,
             model: model.clone(),
             output: None,
@@ -1260,8 +1310,10 @@ struct Reload {
     head: SplitMember,
     workers: Vec<LanWorker>,
     /// The ready members outside the chosen set, by given memory (most first), then machine id: they
-    /// refill the set when a worker refuses. Empty for a lan loom.
+    /// refill the set when a worker refuses or the head's alone load fails. Empty for a lan loom.
     standby: Vec<LanWorker>,
+    /// False once the head's alone load failed: it takes a worker even when it covers the model.
+    alone_ok: bool,
     /// An internet loom with the split layout (not `loom.is_split()`, which a lan loom is too): its
     /// workers get llama.cpp's exact layers and are refilled from `standby`.
     split_internet: bool,
@@ -1303,13 +1355,14 @@ impl Reload {
         }
     }
 
-    /// The workers to probe after a load: a split internet loom's only when the load came out alone
-    /// or short, so a set that covers the model stays as it is.
+    /// The workers to probe after a load: none on a split internet loom, whose load covers the model,
+    /// so its set stays as it is.
     fn probe_after(&self, loaded: &[LanWorker]) -> Vec<LanWorker> {
-        if self.split_internet && !loaded.is_empty() && self.short(loaded).is_none() {
-            return Vec::new();
+        if self.split_internet {
+            Vec::new()
+        } else {
+            self.left_out(loaded)
         }
-        self.left_out(loaded)
     }
 
     fn givens(&self, workers: &[LanWorker]) -> Vec<f64> {
@@ -1352,9 +1405,11 @@ impl Reload {
 
 /// A head's reloads, until the next arm, pause or stop. The first runs after the 5 s debounce. Another
 /// follows (debounced too) when the head's process crashes while it has workers: a worker that paused
-/// or left takes its RPC device with it, and the head's fingerprint can't see a pause. And one runs at
-/// once when a worker the last reload left out accepts a probe (after 30 s, doubling up to 8 min); a
-/// worker that keeps refusing never stops the running head.
+/// or left takes its RPC device with it, and the head's fingerprint can't see a pause. A split internet
+/// head alone whose process crashes before it was ever ready couldn't load the model: it takes a
+/// worker on that reload, and any later crash is supervision's. And one runs at once when a worker the
+/// last reload left out accepts a probe (after 30 s, doubling up to 8 min); a worker that keeps
+/// refusing never stops the running head.
 async fn head_loop<E: LanEnv + 'static>(
     env: Arc<E>,
     state: Shared,
@@ -1384,8 +1439,8 @@ async fn head_loop<E: LanEnv + 'static>(
         };
         if left_out.is_empty() {
             retry = RETRY_FIRST;
-            // Nobody to probe, and no head with workers to watch (alone, or short with every
-            // worker): only a new fingerprint changes anything.
+            // Nobody to probe, and no head to watch (a lan head alone, or short with every worker):
+            // only a new fingerprint changes anything.
             if !matches!(head, Some((_, Some(_)))) {
                 return;
             }
@@ -1414,6 +1469,27 @@ async fn head_loop<E: LanEnv + 'static>(
                             None => return,
                         }
                     };
+                    if job.split_internet && job.workers.is_empty() {
+                        let mut state = lock(&state);
+                        // A crash after it was ready, or a second failure: supervision has it.
+                        if was_ready || state.alone_failed.is_some() {
+                            continue;
+                        }
+                        state.alone_failed = Some(half_gb(job.head.given_gb));
+                        state.chosen = None;
+                        drop(state);
+                        job.alone_ok = false;
+                        // The set starts with the first standby: a refill only follows a refusal.
+                        if !job.standby.is_empty() {
+                            job.workers.push(job.standby.remove(0));
+                        }
+                        log::info!(
+                            "lan loom {}: the head couldn't load the model alone, splitting",
+                            job.loom_id
+                        );
+                        debounce = true;
+                        break;
+                    }
                     if was_ready {
                         crash_resplits = 0;
                     }
@@ -1444,8 +1520,8 @@ async fn head_loop<E: LanEnv + 'static>(
 enum Reloaded {
     /// A newer arm, a pause or a stop took over.
     Superseded,
-    /// The head runs as `id`. `lost` (only with workers) is notified when its process crashes;
-    /// `left_out` are the armed workers it couldn't reach.
+    /// The head runs as `id`. `lost` (with workers, or on a split internet loom) is notified when its
+    /// process crashes; `left_out` are the armed workers it couldn't reach.
     Spawned {
         id: u64,
         lost: Option<Arc<Notify>>,
@@ -1536,6 +1612,10 @@ async fn reload<E: LanEnv + 'static>(
         job.split_internet,
         !tunnels.ports.is_empty(),
     ));
+    extra.extend(alone_cache_args(
+        job.split_internet,
+        !tunnels.ports.is_empty(),
+    ));
     let args = LlamaServerArgs {
         model: env.model_path(&job.model),
         port,
@@ -1549,7 +1629,7 @@ async fn reload<E: LanEnv + 'static>(
     let (events, rx) = mpsc::channel(16);
     // Before the first `set`, so no request start or end is missed.
     let busy = meter.watch();
-    let lost = (!workers.is_empty()).then(|| Arc::new(Notify::new()));
+    let lost = (!workers.is_empty() || job.split_internet).then(|| Arc::new(Notify::new()));
     let id = {
         let mut guard = lock(state);
         if guard.epoch != epoch {
@@ -1571,13 +1651,10 @@ async fn reload<E: LanEnv + 'static>(
         });
         guard.reloading = false;
         if job.split_internet {
-            if !workers.is_empty() && job.short(&workers).is_none() {
-                guard.chosen = Some(workers.iter().map(|w| w.machine_id.clone()).collect());
-                guard.loaded_print = Some(head_print(&job.head, &workers, &job.model.id));
-            } else {
-                // Alone (or without RPC devices) nothing is chosen: the print stays the armed set's
-                // with its standbys (as the next `apply` computes it, whatever the arm saw), and
-                // the probes bring the left-out workers back.
+            if workers.is_empty() && guard.alone_failed.is_some() {
+                // A head that failed alone and still has nobody isn't a loaded set: an arrival re-arms
+                // it through `unloaded_print`, here the armed set's with its standbys, as the next
+                // `apply` computes it, or members that refuse would reload it on every `apply`.
                 guard.chosen = None;
                 guard.loaded_print = Some(unloaded_print(
                     &job.head,
@@ -1585,6 +1662,9 @@ async fn reload<E: LanEnv + 'static>(
                     &job.standby,
                     &job.model.id,
                 ));
+            } else {
+                guard.chosen = Some(workers.iter().map(|w| w.machine_id.clone()).collect());
+                guard.loaded_print = Some(head_print(&job.head, &workers, &job.model.id));
             }
             guard.told.clear();
         }
@@ -1747,9 +1827,9 @@ async fn open_split<E: LanEnv + 'static>(
 /// A split internet loom's steps 1–2: every round opens the tunnels of its whole set with that set's
 /// plan, so each worker's `Hello` carries the layers llama.cpp will give it (it pre-seeds them). After
 /// a round in which some worker refused, the survivors are refilled from the standbys in order while
-/// the set falls short of the model or is empty, and split again in machine-id order; a set still
-/// short is returned without tunnels. Every round drops a refusing worker and each standby is used
-/// once, so the rounds end; an empty set runs alone.
+/// the set falls short of the model, or is empty after a failed alone load, and split again in
+/// machine-id order; a set still short is returned without tunnels. Every round drops a refusing
+/// worker and each standby is used once, so the rounds end; an empty set runs alone.
 async fn open_split_internet<E: LanEnv + 'static>(
     env: &Arc<E>,
     job: &Reload,
@@ -1769,7 +1849,7 @@ async fn open_split_internet<E: LanEnv + 'static>(
         // This round's tunnels close here.
         drop(tunnels);
         workers = open;
-        while job.short(&workers).is_some() || workers.is_empty() {
+        while job.short(&workers).is_some() || (workers.is_empty() && !job.alone_ok) {
             let Some(next) = standby.next() else { break };
             workers.push(next.clone());
         }
@@ -2121,6 +2201,9 @@ mod tests {
         /// Every head held, in order.
         holds: Vec<EndpointId>,
         releases: usize,
+        /// While set, `spawn_head` binds no listener: the process never reads as ready, so a test can
+        /// kill it before it was.
+        heads_unready: bool,
     }
 
     type SharedCalls = Arc<Mutex<Calls>>;
@@ -2172,6 +2255,11 @@ mod tests {
                     });
                 }
             });
+            self.unready_process(port, events)
+        }
+
+        /// `process` with nothing listening on `port`.
+        fn unready_process(&self, port: u16, events: mpsc::Sender<ProcEvent>) -> Supervised {
             let (program, args) = long_running();
             let spec = ProcSpec {
                 program,
@@ -2224,8 +2312,16 @@ mod tests {
 
         fn spawn_head(&self, args: LlamaServerArgs, events: mpsc::Sender<ProcEvent>) -> Supervised {
             let port = args.port;
-            calls(&self.calls).heads.push(args);
-            self.process(port, events)
+            let unready = {
+                let mut calls = calls(&self.calls);
+                calls.heads.push(args);
+                calls.heads_unready
+            };
+            if unready {
+                self.unready_process(port, events)
+            } else {
+                self.process(port, events)
+            }
         }
 
         fn spawn_worker(&self, args: RpcServerArgs, events: mpsc::Sender<ProcEvent>) -> Supervised {
@@ -2530,6 +2626,16 @@ mod tests {
     }
 
     #[test]
+    fn alone_cache_args_only_for_a_split_internet_head_alone() {
+        assert_eq!(
+            alone_cache_args(true, false),
+            ["--cache-ram", "0", "--ctx-checkpoints", "4"]
+        );
+        assert!(alone_cache_args(true, true).is_empty(), "with workers");
+        assert!(alone_cache_args(false, false).is_empty(), "lan");
+    }
+
+    #[test]
     fn output_on_worker_override_is_any_non_empty_value() {
         for (value, expected) in [
             (None, false),
@@ -2637,17 +2743,26 @@ mod tests {
         );
     }
 
+    fn c(machine_id: &str, gb: u32) -> Candidate {
+        Candidate {
+            machine_id: machine_id.into(),
+            given_gb: f64::from(gb),
+        }
+    }
+
+    fn chosen(workers: &[&str], standby: &[&str], short_gb: Option<u32>) -> Chosen {
+        Chosen {
+            workers: ids(workers),
+            standby: ids(standby),
+            short_gb,
+        }
+    }
+
     #[test]
     fn choose_set_rule() {
-        fn c(machine_id: &str, gb: u32) -> Candidate {
-            Candidate {
-                machine_id: machine_id.into(),
-                given_gb: f64::from(gb),
-            }
-        }
         // model, head, ready, current → workers, standby, short
         type Row = (f64, f64, Vec<Candidate>, Option<Vec<String>>, Chosen);
-        let rows: [Row; 10] = [
+        let rows: [Row; 15] = [
             // fits with two machines
             (
                 20.0,
@@ -2656,8 +2771,8 @@ mod tests {
                 None,
                 chosen(&["b"], &["c", "d"], None),
             ),
-            // at least two
-            (20.0, 24.0, vec![c("c", 8)], None, chosen(&["c"], &[], None)),
+            // a head that covers the model runs alone
+            (20.0, 24.0, vec![c("c", 8)], None, chosen(&[], &["c"], None)),
             // alone when nobody else is ready
             (20.0, 24.0, vec![], None, chosen(&[], &[], None)),
             (
@@ -2706,25 +2821,88 @@ mod tests {
                 Some(ids(&["c"])),
                 chosen(&["b"], &["c"], None),
             ),
-            // head served alone: at least two wins over sticky
+            // alone stays alone
             (
                 20.0,
                 24.0,
                 vec![c("c", 8)],
                 Some(ids(&[])),
-                chosen(&["c"], &[], None),
+                chosen(&[], &["c"], None),
+            ),
+            // exactly the model's memory covers
+            (
+                20.0,
+                20.0,
+                vec![c("b", 16)],
+                None,
+                chosen(&[], &["b"], None),
+            ),
+            // the head rose past the model while split: alone outranks sticky
+            (
+                20.0,
+                24.0,
+                vec![c("b", 16), c("c", 8)],
+                Some(ids(&["b"])),
+                chosen(&[], &["b", "c"], None),
+            ),
+            // the head fell below the model while alone
+            (
+                20.0,
+                16.0,
+                vec![c("b", 16), c("c", 8)],
+                Some(ids(&[])),
+                chosen(&["b"], &["c"], None),
+            ),
+            // the same with nobody ready: short
+            (
+                20.0,
+                16.0,
+                vec![],
+                Some(ids(&[])),
+                chosen(&[], &[], Some(4)),
+            ),
+            // a standby that could hold the model alone doesn't move a loaded set
+            (
+                20.0,
+                8.0,
+                vec![c("b", 24), c("c", 16)],
+                Some(ids(&["c"])),
+                chosen(&["c"], &["b"], None),
             ),
         ];
-        fn chosen(workers: &[&str], standby: &[&str], short_gb: Option<u32>) -> Chosen {
-            Chosen {
-                workers: ids(workers),
-                standby: ids(standby),
-                short_gb,
-            }
-        }
         for (i, (model_gb, head_gb, ready, current, expected)) in rows.iter().enumerate() {
             assert_eq!(
-                choose_set(*model_gb, *head_gb, ready, current.as_deref()),
+                choose_set(*model_gb, *head_gb, ready, current.as_deref(), true),
+                *expected,
+                "row {i}"
+            );
+        }
+    }
+
+    /// `alone_ok` false, and a head that covers the model.
+    #[test]
+    fn choose_set_after_a_failed_alone_load_takes_a_worker() {
+        type Row = (Vec<Candidate>, Option<Vec<String>>, Chosen);
+        let rows: [Row; 4] = [
+            (vec![c("c", 8)], None, chosen(&["c"], &[], None)),
+            // an empty current isn't kept
+            (
+                vec![c("b", 16), c("c", 8)],
+                Some(ids(&[])),
+                chosen(&["b"], &["c"], None),
+            ),
+            // sticky
+            (
+                vec![c("b", 16), c("c", 8)],
+                Some(ids(&["c"])),
+                chosen(&["c"], &["b"], None),
+            ),
+            // nobody to take
+            (vec![], None, chosen(&[], &[], None)),
+        ];
+        for (i, (ready, current, expected)) in rows.iter().enumerate() {
+            assert_eq!(
+                choose_set(20.0, 24.0, ready, current.as_deref(), false),
                 *expected,
                 "row {i}"
             );
@@ -2738,7 +2916,7 @@ mod tests {
         c.ready = false;
         let loom = split_loom(Some(ME), vec![b.clone(), c]);
         assert_eq!(
-            split_role(&loom, ME, true, 20.0, None),
+            split_role(&loom, ME, true, 20.0, None, true),
             LanRole::Head {
                 workers: vec![LanWorker {
                     machine_id: "machine-b".into(),
@@ -2754,11 +2932,27 @@ mod tests {
         head.ready = false;
         let loom = split_loom(Some("machine-head"), vec![head.clone()]);
         assert_eq!(
-            split_role(&loom, ME, false, 20.0, None),
+            split_role(&loom, ME, false, 20.0, None, true),
             LanRole::Worker {
                 head: PeerAddr::from_peer(&head).unwrap()
             }
         );
+
+        // A head giving exactly the model's memory runs alone; the ready members stand by, most first.
+        let loom = split_loom(
+            Some(ME),
+            vec![
+                peer("machine-c", Some(8.0), true),
+                peer("machine-b", Some(16.0), true),
+            ],
+        );
+        let LanRole::Head { workers, standby } = split_role(&loom, ME, true, 16.0, None, true)
+        else {
+            panic!("head is me");
+        };
+        assert!(workers.is_empty(), "{workers:?}");
+        let standby: Vec<&str> = standby.iter().map(|w| w.machine_id.as_str()).collect();
+        assert_eq!(standby, ["machine-b", "machine-c"]);
     }
 
     #[test]
@@ -3245,6 +3439,430 @@ mod tests {
         (runner, log, peers)
     }
 
+    /// A split internet loom headed here that covers the model alone: this machine and b give 16 GB,
+    /// c 8 GB, on a 36-layer 10 GB model. Returns after the 5 s debounce.
+    async fn split_head_alone() -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        split_head_alone_with(false).await
+    }
+
+    /// `split_head_alone`, with `Calls.heads_unready` as given.
+    async fn split_head_alone_with(
+        heads_unready: bool,
+    ) -> (LanRunner<FakeEnv>, SharedCalls, Vec<Peer>) {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).heads_unready = heads_unready;
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let peers = vec![
+            peer("machine-b", Some(16.0), true),
+            peer("machine-c", Some(8.0), true),
+        ];
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model(36, 10.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        (runner, log, peers)
+    }
+
+    /// `split_loom` headed here, this machine giving `memory_gb`.
+    fn split_loom_giving(memory_gb: f64, peers: Vec<Peer>) -> RuntimeLoom {
+        let mut loom = split_loom(Some(ME), peers);
+        loom.config.memory_gb = memory_gb;
+        loom
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_that_fits_serves_alone_and_tells_everyone() {
+        let (mut runner, log, _) = split_head_alone().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert!(calls.heads[0].rpc.is_empty(), "{:?}", calls.heads[0].rpc);
+            assert_eq!(
+                calls.heads[0].extra,
+                ["--cache-ram", "0", "--ctx-checkpoints", "4"]
+            );
+            assert!(
+                calls
+                    .tunnels
+                    .iter()
+                    .all(|(_, h, _)| h.layers.is_none() && h.standby),
+                "{:?}",
+                opened(&calls)
+            );
+            assert!(calls.preseeded.is_empty());
+            assert!(calls.holds.is_empty());
+        }
+        assert!(
+            eventually(
+                || notices(&log, "machine-b").len() == 1 && notices(&log, "machine-c").len() == 1
+            )
+            .await
+        );
+        assert_eq!(lock(&runner.state).chosen, Some(Vec::new()));
+        assert!(
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 35]), true, None)).await
+        );
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_raising_memory_past_the_model_drops_its_worker() {
+        let (mut runner, log, peers) = split_head_b_c().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        runner
+            .apply(
+                &split_loom_giving(24.0, peers),
+                &model(36, 20.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(calls(&log).heads[1].rpc.is_empty());
+        assert_eq!(lock(&runner.state).chosen, Some(Vec::new()));
+        assert!(eventually(|| notices(&log, "machine-b").len() == 1).await);
+        assert!(
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 35]), true, None)).await
+        );
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_lowering_memory_below_the_model_takes_a_worker() {
+        let (mut runner, log, peers) = split_head_alone().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        runner
+            .apply(
+                &split_loom_giving(8.0, peers),
+                &model(36, 10.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        {
+            let calls = calls(&log);
+            let ((_, layers, _, standby), port) = last_tunnel(&calls, "machine-b");
+            assert!(layers.is_some() && !standby, "b is assigned");
+            assert_eq!(calls.heads[1].rpc, [port]);
+        }
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_lowering_with_nobody_ready_goes_short_then_refills() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let model = model(36, 10.0);
+        runner
+            .apply(&split_loom(Some(ME), Vec::new()), &model, &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        runner
+            .apply(
+                &split_loom_giving(8.0, Vec::new()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        // The old head's stop takes real time.
+        let short = (
+            LoomState::Idle,
+            None,
+            true,
+            Some("Needs 2 GB more online".to_owned()),
+        );
+        assert!(
+            eventually(|| runner.status() == short).await,
+            "{:?}",
+            runner.status()
+        );
+
+        runner
+            .apply(
+                &split_loom_giving(8.0, vec![peer("machine-b", Some(8.0), true)]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(calls(&log).heads[1].rpc.len(), 1);
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_changing_memory_reloads_alone() {
+        let (mut runner, log, peers) = split_head_alone().await;
+        let model = model(36, 10.0);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        // Inside the half GB the fingerprint rounds to.
+        runner
+            .apply(
+                &split_loom_giving(16.2, peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+
+        runner
+            .apply(&split_loom_giving(24.0, peers), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(calls(&log).heads[1].rpc.is_empty());
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn split_cpu_head_serves_alone() {
+        let (env, log) = FakeEnv::new(None, &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = split_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+        runner
+            .apply(&loom, &model(36, 10.0), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            assert_eq!(calls.heads[0].ngl, Ngl::Layers(0));
+            assert!(calls.heads[0].devices.is_empty());
+            assert!(calls.heads[0].tensor_split.is_empty());
+            assert!(calls.heads[0].rpc.is_empty());
+        }
+        assert!(
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 35]), true, None)).await
+        );
+        runner.stop().await;
+    }
+
+    /// The running head's pid.
+    #[cfg(unix)]
+    fn head_pid(runner: &LanRunner<FakeEnv>) -> Option<u32> {
+        head_proc(runner).and_then(|(pid, _)| pid)
+    }
+
+    /// Kills the running head's process as a crash would, and returns its pid.
+    #[cfg(unix)]
+    async fn kill_head(runner: &LanRunner<FakeEnv>) -> u32 {
+        assert!(eventually(|| head_pid(runner).is_some()).await);
+        let pid = head_pid(runner).unwrap();
+        let raw = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+        nix::sys::signal::kill(raw, nix::sys::signal::Signal::SIGKILL).unwrap();
+        pid
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_restarts_itself_after_a_crash() {
+        let (mut runner, log, _) = split_head_alone().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        let pid = kill_head(&runner).await;
+        assert!(
+            eventually(|| head_pid(&runner).is_some_and(|new| new != pid)).await,
+            "supervision restarts it"
+        );
+        assert!(
+            eventually(|| runner.status() == (LoomState::Serving, Some([0, 35]), true, None)).await
+        );
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1, "no re-split");
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    /// Review Focus 2: the Metal limit's likeliest failure. Its re-split takes a worker within one
+    /// debounce, and it stays split until its given memory changes, across head terms too.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_that_fails_to_load_takes_a_worker() {
+        let (mut runner, log, peers) = split_head_alone_with(true).await;
+        let model = model(36, 10.0);
+        assert_eq!(runner.status().0, LoomState::Loading);
+        assert!(calls(&log).heads[0].rpc.is_empty(), "alone first");
+
+        kill_head(&runner).await;
+        calls(&log).heads_unready = false;
+        let killed = Instant::now();
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(
+            killed.elapsed() < Duration::from_secs(8),
+            "one debounce: {:?}",
+            killed.elapsed()
+        );
+        assert_eq!(calls(&log).heads[1].rpc.len(), 1);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        // No way back to alone.
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+
+        // Nor through another head's term.
+        runner
+            .apply(
+                &split_loom(Some("machine-b"), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        assert_eq!(calls(&log).heads[2].rpc.len(), 1);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        // A new given tries alone again.
+        runner
+            .apply(&split_loom_giving(24.0, peers), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 4).await);
+        assert!(calls(&log).heads[3].rpc.is_empty());
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_that_fails_with_nobody_ready_takes_a_late_member() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).heads_unready = true;
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let model = model(36, 10.0);
+        runner
+            .apply(&split_loom(Some(ME), Vec::new()), &model, &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+
+        kill_head(&runner).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(calls(&log).heads[1].rpc.is_empty(), "alone again");
+        assert_eq!(lock(&runner.state).chosen, None);
+
+        // Supervision has it now.
+        let pid = kill_head(&runner).await;
+        assert!(eventually(|| head_pid(&runner).is_some_and(|new| new != pid)).await);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2, "no re-split");
+
+        calls(&log).heads_unready = false;
+        runner
+            .apply(
+                &split_loom(Some(ME), vec![peer("machine-b", Some(8.0), true)]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        assert_eq!(calls(&log).heads[2].rpc.len(), 1);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    /// Every ready member refuses the re-split of a failed alone load, so the head runs alone again:
+    /// the next applies don't reload it for those same members, or supervision would never give up.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_that_failed_alone_doesnt_reload_for_members_that_refuse() {
+        let (mut runner, log, mut peers) = split_head_alone_with(true).await;
+        let model = model(36, 10.0);
+        calls(&log).refuse = [node("machine-b"), node("machine-c")].into();
+        kill_head(&runner).await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(calls(&log).heads[1].rpc.is_empty(), "alone again");
+        assert_eq!(lock(&runner.state).chosen, None);
+
+        for _ in 0..3 {
+            runner
+                .apply(
+                    &split_loom(Some(ME), peers.clone()),
+                    &model,
+                    &Gate::Run,
+                    true,
+                )
+                .await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            settle().await;
+        }
+        assert_eq!(calls(&log).heads.len(), 2, "no reload for the same members");
+
+        // An arrival re-arms it, and it tries them all again.
+        calls(&log).refuse.clear();
+        peers.push(peer("machine-d", Some(8.0), true));
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        assert_eq!(calls(&log).heads[2].rpc.len(), 1);
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lan_head_that_fits_still_uses_every_online_member() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = lan_loom(Some(ME), vec![peer("machine-b", Some(8.0), true)]);
+        runner
+            .apply(&loom, &model(36, 10.0), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        {
+            let calls = calls(&log);
+            assert_eq!(calls.heads.len(), 1);
+            let ((_, layers, _, standby), port) = last_tunnel(&calls, "machine-b");
+            assert!(layers.is_some() && !standby, "b has layers");
+            assert_eq!(calls.heads[0].rpc, [port]);
+        }
+        runner.stop().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn split_head_tells_standby_members_and_sends_exact_ranges() {
         let (mut runner, log, _) = split_head_b_c().await;
@@ -3320,7 +3938,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn head_alone_has_no_output_flag() {
         type Loom = fn(Option<&str>, Vec<Peer>) -> RuntimeLoom;
-        for loom in [lan_loom as Loom, split_loom] {
+        for (loom, extra) in [
+            (lan_loom as Loom, Vec::new()),
+            (split_loom, alone_cache_args(true, false)),
+        ] {
             let b = vec![peer("machine-b", Some(16.0), true)];
             let cases: [(&str, Vec<Peer>, &[&str], bool); 3] = [
                 ("no workers", Vec::new(), &[], false),
@@ -3340,7 +3961,7 @@ mod tests {
                 {
                     let calls = calls(&log);
                     assert_eq!(calls.heads.len(), 1, "{case}");
-                    assert_eq!(calls.heads[0].extra, Vec::<String>::new(), "{case}");
+                    assert_eq!(calls.heads[0].extra, extra, "{case}");
                     assert_eq!(calls.heads[0].tensor_split, [36], "{case}");
                 }
                 runner.stop().await;
@@ -3672,31 +4293,14 @@ mod tests {
         runner.stop().await;
     }
 
-    /// The same when the model fits the head, which runs alone after the refusal: the late member
-    /// joins, so the set has two machines.
+    /// A head alone doesn't move for its standbys: none of them reloads it, whatever it gives.
     #[tokio::test(start_paused = true)]
-    async fn split_head_alone_after_a_refusal_takes_a_late_ready_member() {
-        let (env, log) = FakeEnv::new(Some("MTL0"), &["machine-b"]);
-        let mut runner = LanRunner::new(LOOM.into(), env);
+    async fn split_head_alone_stays_when_members_change() {
+        let (mut runner, log, mut peers) = split_head_alone().await;
         let model = model(36, 10.0);
-        let mut peers = vec![peer("machine-b", Some(16.0), true)];
-        runner
-            .apply(
-                &split_loom(Some(ME), peers.clone()),
-                &model,
-                &Gate::Run,
-                true,
-            )
-            .await;
-        tokio::time::sleep(Duration::from_millis(5_100)).await;
-        settle().await;
-        assert_eq!(calls(&log).heads.len(), 1);
-        assert!(calls(&log).heads[0].rpc.is_empty(), "alone");
-        assert!(
-            eventually(|| runner.status() == (LoomState::Serving, Some([0, 35]), true, None)).await
-        );
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
 
-        peers.push(peer("machine-d", Some(8.0), true));
+        peers.push(peer("machine-d", Some(32.0), true));
         runner
             .apply(
                 &split_loom(Some(ME), peers.clone()),
@@ -3705,14 +4309,48 @@ mod tests {
                 true,
             )
             .await;
-        assert!(eventually(|| calls(&log).heads.len() == 2).await);
-        {
-            let calls = calls(&log);
-            let ((_, layers, output, standby), port) = last_tunnel(&calls, "machine-d");
-            assert!(layers.is_some() && !output && !standby, "d is assigned");
-            assert_eq!(calls.heads[1].rpc, [port]);
-        }
-        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-d"])));
+        assert!(eventually(|| notices(&log, "machine-d").len() == 1).await);
+
+        peers[0].given_memory_gb = Some(64.0);
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+
+        peers[1].online = false;
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        peers[1].online = true;
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(
+            calls(&log).heads.len(),
+            1,
+            "a standby never reloads a head alone"
+        );
+        assert!(
+            eventually(|| notices(&log, "machine-c").len() == 2).await,
+            "told again after it came back"
+        );
         runner.stop().await;
     }
 
@@ -3935,6 +4573,40 @@ mod tests {
             runner.status(),
             (LoomState::Idle, None, false, Some("Standing by".into()))
         );
+        assert_eq!(calls(&log).holds.len(), 1);
+        assert_eq!(calls(&log).releases, 0);
+        runner.stop().await;
+    }
+
+    /// A worker whose head went alone: the notice wins over its assignment's closed pipes, for as long
+    /// as `head_gone_after` and past it, and its hold stays.
+    #[tokio::test]
+    async fn former_worker_stands_by_when_told_and_keeps_its_hold() {
+        let (mut runner, log) = split_worker().await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link.stream(Some([3, 5])).await;
+        let served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        end_pipe(head_side, served).await;
+
+        let (mut head_side, hello, worker_side) = link
+            .stream_with(Hello {
+                layers: None,
+                standby: true,
+                ..test_hello()
+            })
+            .await;
+        let _served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        let standing_by = (LoomState::Idle, None, false, Some("Standing by".into()));
+        assert_eq!(runner.status(), standing_by);
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(546)).await;
+        assert_eq!(runner.status(), standing_by);
+        tokio::time::resume();
         assert_eq!(calls(&log).holds.len(), 1);
         assert_eq!(calls(&log).releases, 0);
         runner.stop().await;
