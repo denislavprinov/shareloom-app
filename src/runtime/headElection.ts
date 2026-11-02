@@ -52,15 +52,16 @@ export interface HeadMemory {
   raised: boolean                       // one of them has since covered it, and someone still does
   former: string | null                 // the last other machine to hold the head
   formerHolds: boolean                  // it holds it now; `formerGiven` and `formerServed` are for this term
+  formerSince: number                   // when it claimed, in the server's time, as `Presence.lastSeen` is
   formerGiven: number
-  formerServed: boolean                 // it showed `serving` in this term
+  formerServed: boolean                 // it published `serving` after that claim
   backSince: number | null              // since when it, no longer holding, covers the model alone
   handedOver: boolean                   // this machine released once in this term
-  failed: ReadonlyMap<string, number>   // machines whose term never showed `serving`, with the given they had then
+  failed: ReadonlyMap<string, number>   // machines whose term never published `serving`, with the given they had then
 }
 
 export const NEW_HEAD_MEMORY: HeadMemory = {
-  below: new Set(), raised: false, former: null, formerHolds: false, formerGiven: 0, formerServed: false,
+  below: new Set(), raised: false, former: null, formerHolds: false, formerSince: 0, formerGiven: 0, formerServed: false,
   backSince: null, handedOver: false, failed: new Map(),
 }
 
@@ -70,16 +71,21 @@ export function observeHead(
   now: number,
 ): HeadMemory {
   const model = i.modelMemoryGB
-  const holder = i.head !== null && i.head.machineId !== i.machineId ? i.head.machineId : null
+  const holding = i.head !== null && i.head.machineId !== i.machineId ? i.head : null
+  const holder = holding?.machineId ?? null
   const seen = holder === null ? undefined : i.presence[holder]
   const sameTerm = mem.formerHolds && mem.former === holder
-  const formerServed = (sameTerm && mem.formerServed) || seen?.state === 'serving'
+  const formerSince = holding?.since ?? mem.formerSince
+  // A worker that claims still shows its worker `serving` until its next write, up to a minute on (`presence.ts`), so
+  // only one published after the claim counts. A missed read only skips a hand-over.
+  const served = (p: Presence) => p.state === 'serving' && p.lastSeen >= formerSince
+  const formerServed = (sameTerm && mem.formerServed) || (seen !== undefined && served(seen))
 
   const failed = new Map(mem.failed)
   if (mem.former !== null && mem.formerHolds && !sameTerm && !mem.formerServed) failed.set(mem.former, mem.formerGiven)
   for (const [machineId, given] of failed) {
     const p = i.presence[machineId]
-    if (p !== undefined && (p.state === 'serving' || p.givenMemoryGB !== given)) failed.delete(machineId)
+    if (p !== undefined && (served(p) || p.givenMemoryGB !== given)) failed.delete(machineId)
   }
 
   const covers = (machineId: string) => {
@@ -95,6 +101,7 @@ export function observeHead(
     raised: mayMove && (mem.raised || [...mem.below].some(covers)) && others.some(covers),
     former,
     formerHolds: holder !== null,
+    formerSince,
     formerGiven: seen?.givenMemoryGB ?? (sameTerm ? mem.formerGiven : 0),
     formerServed,
     backSince: mayMove && former !== null && covers(former) ? mem.backSince ?? now : null,

@@ -202,7 +202,7 @@ const splitTree = (head: Head | null, presence: Record<string, Presence>, status
   feedsOf([splitPublic.id], { presence: { [splitPublic.id]: presence }, head: { [splitPublic.id]: head } }),
 )
 const iHold: Head = { machineId: ME, uid: mira.uid, since: 2 }
-const bigHolds: Head = { machineId: 'm-big', uid: sofia.uid, since: 2 }
+const bigHolds: Head = { machineId: 'm-big', uid: sofia.uid, since: 1 }   // `online`'s `serving` is published after this claim
 const big = online(16, sofia.uid)
 const idleNow = { state: 'idle', load: 0 } as const
 

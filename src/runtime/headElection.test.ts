@@ -195,41 +195,88 @@ describe('observeHead', () => {
     expect(loading.handedOver).toBe(true)
     expect(see(loading, { 'm-mid': p(16) }, { head: headOf('m-mid') }).handedOver).toBe(false)
   })
+
+  describe('a worker that claims still shows its worker `serving` until its next write', () => {
+    const claimedAt = (since: number): Head => ({ ...headOf('m-big'), since })
+    const stale = { 'm-big': p(22.2, { lastSeen: 40 }) }
+    const fresh = { 'm-big': p(22.2, { lastSeen: 50 }) }   // the same server time as the claim counts
+
+    it('a holder’s `serving` counts only when published after its claim', () => {
+      const mine = { ...NEW_HEAD_MEMORY, handedOver: true }
+      const before = see(mine, stale, { head: claimedAt(50) })
+      expect(before).toMatchObject({ formerServed: false, handedOver: true })
+      expect(see(before, fresh, { head: claimedAt(50) })).toMatchObject({ formerServed: true, handedOver: false })
+    })
+
+    it('its failed term enters `failed` and stays, until it publishes `serving` again', () => {
+      const failed = see(see(NEW_HEAD_MEMORY, stale, { head: claimedAt(50) }), stale, { head: null })
+      expect(failed.failed.get('m-big')).toBe(22.2)
+      expect(see(failed, stale, { head: null }).failed.has('m-big')).toBe(true)
+      expect(see(failed, stale).failed.has('m-big')).toBe(true)                                     // and the head is this machine's now
+      expect(see(failed, { 'm-big': p(22.2, { state: 'idle', lastSeen: 60 }) }, { head: null }).failed.has('m-big')).toBe(true)
+      expect(see(failed, fresh, { head: null }).failed.has('m-big')).toBe(false)
+    })
+
+    it('a term that published `serving` after its claim isn’t failed, whichever snapshot reads it', () => {
+      const term = see(NEW_HEAD_MEMORY, stale, { head: claimedAt(50) })
+      expect(see(see(term, fresh, { head: claimedAt(50) }), stale, { head: null }).failed.has('m-big')).toBe(false)
+      expect(see(term, fresh, { head: null }).failed.has('m-big')).toBe(false)                      // the head feed fired first
+    })
+  })
 })
 
-it('a member that looks able and never claims doesn’t bounce the head between the others', () => {
+describe('a member that looks able and never claims doesn’t bounce the head between the others', () => {
   // m-big reads idle, as a published `error` does, and never claims. Each real machine decides from its own memory.
-  const presence = { 'm-a': p(9.6, { state: 'idle' }), 'm-b': p(16, { state: 'idle' }), 'm-big': p(22.2, { state: 'idle' }) }
-  const machines = ['m-a', 'm-b']
-  const memory = new Map(machines.map((machineId) => [machineId, NEW_HEAD_MEMORY]))
-  let head: Head | null = headOf('m-a')
-  const decideOn = (machineId: string) => {
-    const seen = {
-      loom: { network: 'internet', layout: 'split' }, machineId, myState: 'idle', myGivenGB: presence[machineId as 'm-a'].givenMemoryGB,
-      head, presence, modelMemoryGB: 22.2, myLoad: 0,
-    } as const
-    const mem = observeHead(memory.get(machineId) ?? NEW_HEAD_MEMORY, seen, 0)
-    memory.set(machineId, mem)
-    return decideHead({ ...seen, handedOver: mem.handedOver, raisedPast: mem.raised, formerBack: false, failedHeads: mem.failed })
+  // Nothing new is published in the run: a machine's next write can wait up to 60 s (`PRESENCE_MIN_INTERVAL_MS`).
+  const play = (a: Partial<Presence>, b: Partial<Presence>) => {
+    const presence = { 'm-a': p(9.6, a), 'm-b': p(16, b), 'm-big': p(22.2, { state: 'idle' }) }
+    const machines = ['m-a', 'm-b']
+    const memory = new Map(machines.map((machineId) => [machineId, NEW_HEAD_MEMORY]))
+    let clock = 1
+    let head: Head | null = { ...headOf('m-a'), since: clock }
+    const decideOn = (machineId: string) => {
+      const seen = {
+        loom: { network: 'internet', layout: 'split' }, machineId, myState: 'idle', myGivenGB: presence[machineId as 'm-a'].givenMemoryGB,
+        head, presence, modelMemoryGB: 22.2, myLoad: 0,
+      } as const
+      const mem = observeHead(memory.get(machineId) ?? NEW_HEAD_MEMORY, seen, 0)
+      memory.set(machineId, mem)
+      return decideHead({ ...seen, handedOver: mem.handedOver, raisedPast: mem.raised, formerBack: false, failedHeads: mem.failed })
+    }
+
+    let handOvers = 0
+    let settled = false
+    for (let step = 0; step < 40 && !settled; step++) {
+      const actions: HeadAction[] = machines.map(decideOn)
+      if (head === null) {
+        // The shortest wait claims first.
+        const waits = actions.map((action): number => (action.kind === 'claim-after' ? action.ms : 0))
+        clock += 1
+        head = { ...headOf(machines[waits.indexOf(Math.min(...waits))]), since: clock }
+      } else if (actions[machines.indexOf(head.machineId)].kind === 'hand-over') {
+        const mem = memory.get(head.machineId) ?? NEW_HEAD_MEMORY
+        memory.set(head.machineId, { ...mem, handedOver: true })
+        handOvers += 1
+        head = null
+      } else {
+        settled = true
+      }
+    }
+    return { settled, handOvers }
   }
 
-  let handOvers = 0
-  let settled = false
-  for (let step = 0; step < 40 && !settled; step++) {
-    const actions: HeadAction[] = machines.map(decideOn)
-    if (head === null) {
-      // The shortest wait claims first.
-      const waits = actions.map((a): number => (a.kind === 'claim-after' ? a.ms : 0))
-      head = headOf(machines[waits.indexOf(Math.min(...waits))])
-    } else if (actions[machines.indexOf(head.machineId)].kind === 'hand-over') {
-      const mem = memory.get(head.machineId) ?? NEW_HEAD_MEMORY
-      memory.set(head.machineId, { ...mem, handedOver: true })
-      handOvers += 1
-      head = null
-    } else {
-      settled = true
-    }
-  }
-  expect(settled).toBe(true)
-  expect(handOvers).toBe(2)   // once per machine
+  const idle = { state: 'idle' } as const
+  const worker = { state: 'serving', lastSeen: 0 } as const   // published before any claim here
+
+  it('with nobody published as serving: once per machine', () => {
+    expect(play(idle, idle)).toEqual({ settled: true, handOvers: 2 })
+  })
+
+  it('with a worker’s `serving` still published when it claims', () => {
+    expect(play(idle, worker)).toEqual({ settled: true, handOvers: 2 })
+  })
+
+  it('with both still published as serving', () => {
+    expect(play(worker, worker)).toEqual({ settled: true, handOvers: 2 })
+  })
 })
