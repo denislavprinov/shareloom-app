@@ -204,6 +204,69 @@ owning task's code before the release.
     - Bursts still there: the head isn't running the flags, or another member holds the head. Record
       the path, the machines and each first-token time under the Runs table, in the row "Split (no
       state saves, same path)".
+20. **Thinking switch, follow-ups and quality.** On `qwen3.8-27b-q4km`, two machines on the direct
+    path, the head on the build with the switch and **giving under 22.2 GB**, so the loom is a split
+    with a worker (after the placement plan a covering head serves alone and this step would test the
+    wrong thing). `ps ax | grep -- --ctx-checkpoints` on the head shows `--ctx-checkpoints 0`.
+    - **First word.** From a worker's Use tab, switch on: ask "What is the longest river in Europe?
+      Answer in a few words." Record the time from Send to the first visible word. Measured 2026-11-02 on
+      this pair with thinking on: 9.15 s (28 tokens, 24 reasoning chunks; about 6.4 s after taking out
+      that probe's first-request paging), 11.7 s (51 tokens, 45 reasoning chunks), none within 14 s on
+      three turns still thinking at 60. Switch off, new chat, same question: expected within about 2 s
+      (measured 0.66–1.19 s on 18–22-token prompts with `enable_thinking: false`).
+    - **Follow-ups.** Switch off. With curl as the Use tab sends it (`stream: true`,
+      `return_progress: true`, `chat_template_kwargs: {"enable_thinking": false}`), run one chat of
+      six turns, each turn carrying every visible reply so far: (1) the river question, (2) "Which sea
+      does it flow into?", (3) "Write 300 words on the history of that sea." with `max_tokens: 600`,
+      (4) "Which city on it is the largest?", (5) a question you Stop (Ctrl-C the curl) after about 20
+      tokens, then (6) "Which country is that city in?" carrying what you saw of (5). From each final
+      chunk record `prompt_n`, `cache_n` and the first-token time.
+    - Scoring: turn 1 can't hit. Turns 2, 3, 4 and 6 are hits when `cache_n` ≈ the previous
+      `prompt_tokens` + `completion_tokens` and the first token comes within about 1.5 s plus 8 ms per
+      new token; turn 4, after the 300-word reply, is the decider (a long reply is where retokenising
+      fails). Turn 6 is expected to miss (the Stop left the client a token short): record it, it isn't
+      a bug. Write "N of 4 hits, turn 4 hit/miss".
+    - Decision: turn 4 hits and at least 3 of 4 → the recurrent-model prefix question is closed;
+      otherwise `2026-11-02-further-speed-candidates.md` candidate 6 (checkpoints on the worker) comes
+      back on the table.
+    - **Qwen3 8B, once.** On any loom running `qwen3-8b-q4km`, one prompt with the switch off: the
+      stream carries no `reasoning_content`.
+    - **Quality**, driving ruling 1's default. The same five prompts at off, at `reasoning_effort:
+      "low"` (switch on, `"reasoning_effort": "low"` in the body) and at the default (switch on,
+      nothing added), `max_tokens: 1500`, recording whether the answer is right and the time to the
+      first visible word: (a) "What is 17 × 23 − 19 × 12?" (235); (b) "A train leaves at 9:40 and
+      arrives at 13:05. How long is the journey in minutes?" (205); (c) "Write a Python function that
+      returns the second-largest distinct value in a list, or None if there isn't one." (test it on
+      [3, 1, 3, 2] → 2 and [5] → None); (d) "If all bloops are razzies and no razzies are lazzies, can
+      a bloop be a lazzie? Answer yes or no, then one sentence." (no); (e) "Sort these by length,
+      shortest first: kiwi, fig, banana, apple." (fig, kiwi, apple, banana). Record 15 rows. If off
+      gets 4 or 5 right, the default stands; if off drops 2 or more against the default, the owner picks
+      on, or `low` as a third state with its numbers.
+    - Record each first-word time, the hits, the Qwen3 check and the quality rows under the Runs
+      table, in the rows "Split (thinking off, same path)".
+21. **`--swa-full`, before and after.** On `gpt-oss-20b-mxfp4` with one worker (the head giving less
+    than 13.6 GB), two runs: **before** with nothing set, **after** with `SHARELOOM_SPLIT_SWA_FULL=1`
+    in the head app's environment, restarting the head's app between them (keep the head on the same
+    machine: pause the workers first, as step 15 says). After: `ps ax | grep -- --swa-full` on the head
+    shows the flag and the head's engine log has no "swa_full is not supported" line.
+    - Each run, with curl as the Use tab sends it: (1) the river question, switch on (gpt-oss's
+      default, medium); (2) "Explain in detail how tides work, with the physics." with `max_tokens:
+      1000` (expect a reply, thinking included, past 640 tokens: check `completion_tokens`); (3)
+      "Summarise that in one sentence."; then the same three with `reasoning_effort: "low"` in a new
+      chat. Record `prompt_n`, `cache_n` and the first-token time of every turn.
+    - Then one chat built up to about 4,000 `prompt_tokens` (paste step 16's long prompt twice as two
+      user turns), and a 200-token count run on it: record `predicted_per_token_ms` before and after.
+    - Memory, after each load: on both machines `footprint -p <pid> | tail -2` for the
+      `shareloom-llama-server` (head) and `shareloom-rpc-server` (worker); the flag's KV sits on each
+      layer's device, so both grow.
+    - Reading: before, turn 3 after the long reply has `cache_n` 0 (the ring moved past the
+      divergence); after, `cache_n` ≈ the chat so far and its first token comes within about 1.5 s. The
+      flag's cost is the per-token difference at 4,000 tokens.
+    - Decision: the flag becomes the default (drop the override in `swa_full_args`) only if the
+      long-reply follow-up saves more than the per-token loss costs over a 200-token answer at 4,000
+      tokens, in the default-effort run; otherwise it stays behind the override and AGENTS.md says so.
+      A head that fails to load after the change gives too much for its share: lower the head's slider
+      (more layers move to the worker), never raise it, and record both memory readings.
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).
@@ -247,7 +310,7 @@ code, its own plan). If it stays relayed: go to step 12.
 
 Record each run: the date, the three machines (model, OS, memory given), the networks, the build,
 each step's result (match, or the bug filed), and one table with the copies numbers from
-`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13, 14 and 15:
+`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13, 14, 15, 20 and 21:
 
 | Mode | Time to headers | Tokens/s | First-load time |
 |---|---|---|---|
@@ -261,6 +324,8 @@ each step's result (match, or the bug filed), and one table with the copies numb
 | Split (output on worker, same path) | | | |
 | Split (output on head, same path) | | | |
 | Split (no state saves, same path) | | | |
+| Split (thinking off, same path) | | | |
+| Split (swa-full, same path) | | | |
 
 - Step 11: the path type, the RTT and ms/token.
 - Step 11: also the `upnpc` result and the outcome's name from Reading step 11.
@@ -271,4 +336,8 @@ each step's result (match, or the bug filed), and one table with the copies numb
   and after.
 - Step 15: the path, each first-token time before and after, and each follow-up's first-token time
   with the chat's tokens.
-- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6; step 14: the output-on-head plan, Task 4).
+- Step 20: each first-word time on and off, the follow-up hits with turn 4's result, the Qwen3 check,
+  and the 15 quality rows.
+- Step 21: the flag line, each turn's `prompt_n`, `cache_n` and first-token time at default and low
+  effort, ms/token at 4,000 tokens, both machines' memory, before and after, and the decision.
+- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6; step 14: the output-on-head plan, Task 4; steps 20 and 21: the speed-beyond-placement plan, Task 6).

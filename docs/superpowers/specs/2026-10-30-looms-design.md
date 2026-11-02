@@ -44,7 +44,7 @@ name for what the website calls a "pool".
    - **Internet**: machines join from anywhere. The owner picks the layout at creation, fixed afterwards:
      - **Internet copies**: each machine holds the whole model, and the loom shares requests between machines.
      - **Internet split**: the model is split across machines by layers, as in a lan loom, over iroh's internet paths (direct, or through the relay), so a loom can run a model bigger than any one machine. It uses the fewest machines that fit the model, at least two whenever two can serve; the other online members stand by **[call]**.
-10. All durable data is persisted per user and per loom in the database.
+10. All durable data is persisted per user and per loom in the database; a per-machine UI preference, such as the Use tab's Thinking switch, may live in the webview's storage.
 
 ## Non-goals (this release)
 
@@ -102,7 +102,7 @@ name for what the website calls a "pool".
 ### Loom detail
 - Header: name, model, network ("Internet · Split" for split internet looms), visibility, loom ID + Copy, members / cap.
 - **Overview**: members and their machines (name, city if given, device, status). Lan and internet split: a bar of which machine holds which layers. Internet copies: each machine as "Full copy" with its share of today's requests. In a split internet loom, online members outside the split show "Standing by" in the members table **[call: the label, and the table only]**, known from presence `standby`.
-- **Use**: chat; local endpoint URL, model name, API key (masked, reveal, copy), a curl snippet; hint that the serving machine can read prompts (in a split loom the head serves).
+- **Use**: chat, with a Thinking switch for models whose catalogue entry says how to turn thinking off (off by default on split internet looms, on elsewhere; remembered per loom on this machine; gpt-oss's off is low effort); local endpoint URL, model name, API key (masked, reveal, copy), a curl snippet; hint that the serving machine can read prompts (in a split loom the head serves).
 - **Requests** (owner only), **Settings** (owner only: cap, visibility, minimums, transfer, close).
 
 ### This machine
