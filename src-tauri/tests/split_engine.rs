@@ -633,3 +633,42 @@ async fn engine_split_head_that_fits_serves_alone() -> anyhow::Result<()> {
     started.stop().await?;
     Ok(())
 }
+
+/// stories15M has no SWA layers, so the engine turns `--swa-full` off, says so, and serves as before.
+/// The flag comes through `head_extra`, not `SHARELOOM_SPLIT_SWA_FULL`: tests in this binary share the
+/// process's environment.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the fetched engine; downloads the fixture models once"]
+async fn engine_swa_full_is_harmless_on_a_non_swa_model() -> anyhow::Result<()> {
+    let model_path = common::fixture_model_f32();
+    let head_extra = ["-b", "16", "-ub", "16", "--swa-full"]
+        .map(str::to_owned)
+        .to_vec();
+    let started = start_split(
+        Route::Direct,
+        Placement::OnHead,
+        &model_path,
+        head_extra,
+        1.0,
+    )
+    .await?;
+    assert_eq!(
+        started.head_runner.status(),
+        (LoomState::Serving, Some([0, 2]), true, None),
+        "one worker holds the last layers:\n{}",
+        started.logs()
+    );
+
+    let (port, key) = started.head_api();
+    let response = chat(port, &key, PROMPT, 4, false).await?;
+    assert_eq!(response.status(), 200, "{}", started.logs());
+    assert!(
+        started
+            .head_log()
+            .contains("swa_full is not supported by this model, it will be disabled"),
+        "the flag never reached the engine:\n{}",
+        started.logs()
+    );
+    started.stop().await?;
+    Ok(())
+}

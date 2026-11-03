@@ -212,6 +212,25 @@ pub fn no_state_saves_args(split_internet: bool, has_workers: bool) -> Vec<Strin
     }
 }
 
+/// Whether the dev override `SHARELOOM_SPLIT_SWA_FULL` (runtime, any non-empty value) is set, for
+/// `swa_full_args`.
+pub fn swa_full_override(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty())
+}
+
+/// gpt-oss's SWA cache is a 768-cell ring; without checkpoints a follow-up whose last reply passed
+/// about 640 tokens, or whose prompt is under about 126, re-decodes the chat. Full-size, the cache
+/// rolls back like the base cache, and the SWA layers attend and mask over the whole context instead.
+/// Behind `SHARELOOM_SPLIT_SWA_FULL` until step 21 of the split script says which costs more. Only a
+/// split internet head with workers: alone, nothing crosses a network.
+pub fn swa_full_args(split_internet: bool, has_workers: bool, on: bool) -> Vec<String> {
+    if split_internet && has_workers && on {
+        vec!["--swa-full".to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The flags that keep a split internet head alone's host state near what it promised: `--cache-ram`
 /// defaults to 8192 MiB and `--ctx-checkpoints` to 32, and on Qwen3.8 a checkpoint holds about 150 MiB
 /// of recurrent state. Four checkpoints are enough for a follow-up: a request makes at most 4, and a
@@ -2042,6 +2061,11 @@ async fn reload<E: LanEnv + 'static>(
         job.split_internet,
         !tunnels.ports.is_empty(),
     ));
+    extra.extend(swa_full_args(
+        job.split_internet,
+        !tunnels.ports.is_empty(),
+        swa_full_override(std::env::var_os("SHARELOOM_SPLIT_SWA_FULL").as_deref()),
+    ));
     extra.extend(alone_cache_args(
         job.split_internet,
         !tunnels.ports.is_empty(),
@@ -3151,6 +3175,20 @@ mod tests {
         );
         assert!(no_state_saves_args(true, false).is_empty(), "alone");
         assert!(no_state_saves_args(false, true).is_empty(), "lan");
+    }
+
+    #[test]
+    fn swa_full_only_for_a_split_internet_head_with_workers_under_the_override() {
+        assert_eq!(swa_full_args(true, true, true), ["--swa-full"]);
+        assert!(
+            swa_full_args(true, true, false).is_empty(),
+            "override unset"
+        );
+        assert!(swa_full_args(true, false, true).is_empty(), "alone");
+        assert!(swa_full_args(false, true, true).is_empty(), "lan");
+        assert!(swa_full_override(Some(OsStr::new("1"))));
+        assert!(!swa_full_override(Some(OsStr::new(""))));
+        assert!(!swa_full_override(None));
     }
 
     #[test]
