@@ -73,8 +73,7 @@ export function seedRtdb(env: RulesTestEnvironment, path: string, value: unknown
 
 export const hoursAgo = (h: number): Timestamp => Timestamp.fromMillis(Date.now() - h * 3_600_000)
 
-// Valid docs for seeds; overrides `o` are spread last. The default minimums clear the internet floor for
-// `qwen3-8b-q4km` (memoryGB 7.3 → RAM 13), so create rows fail only for the reason they test.
+// Valid docs for seeds; overrides `o` are spread last.
 type Over = Partial<Record<string, unknown>>
 const nodeIdOf = (uid: string) => uid[0].repeat(64)                 // 'a…', 'b…', 'c…', 'd…': valid lowercase hex
 const nameOf = (uid: string) => uid[0].toUpperCase() + uid.slice(1) // 'Alice', 'Bob', …
@@ -89,6 +88,14 @@ const loom = (o: Over = {}) => ({ name: 'Test loom', description: '', modelId: '
   visibility: 'public', cap: 4, memberCount: 2, minimums: minimums(), ownerUid: 'alice', ownerName: 'Alice',
   status: 'open', createdAt: Timestamp.now(), updatedAt: Timestamp.now(), layout: o.network === 'lan' ? 'split' : 'copies',
   ...o })
+const member = (uid: string, o: Over = {}) => ({ uid, role: uid === 'alice' ? 'owner' : 'member', displayName: nameOf(uid),
+  machineId: `m-${uid}`, nodeId: nodeIdOf(uid), machine: { name: 'Test machine', os: 'macos', cpuModel: 'Apple M3 Pro',
+  gpuModel: '18-core GPU', ramGB: 36, usableModelMemoryGB: 27 }, city: null, joinedAt: Timestamp.now(), ...o })
+const request = (uid: string, o: Over = {}) => ({ uid, ownerUid: 'alice', status: 'pending', displayName: nameOf(uid),
+  nodeId: nodeIdOf(uid), machine: snapshot({ machineId: `m-${uid}` }),
+  checks: { cpu: { value: '12', minimum: '4', pass: true }, ram: { value: '36 GB', minimum: '16 GB', pass: true },
+    'whole-model': { value: '27 GB', minimum: '7.3 GB', pass: true } },
+  allPass: true, createdAt: Timestamp.now(), decidedAt: null, ...o })
 export const fx = {                                                 // no self-references: avoids TS7022 (implicit any)
   minimums,
   snapshot,
@@ -98,14 +105,12 @@ export const fx = {                                                 // no self-r
     const { layout: _l, ...rest } = loom(o)
     return rest
   },
-  member: (uid: string, o: Over = {}) => ({ uid, role: uid === 'alice' ? 'owner' : 'member', displayName: nameOf(uid),
-    machineId: `m-${uid}`, nodeId: nodeIdOf(uid), machine: { name: 'Test machine', os: 'macos', cpuModel: 'Apple M3 Pro',
-    gpuModel: '18-core GPU', ramGB: 36, usableModelMemoryGB: 27 }, city: null, joinedAt: Timestamp.now(), ...o }),
-  request: (uid: string, o: Over = {}) => ({ uid, ownerUid: 'alice', status: 'pending', displayName: nameOf(uid),
-    nodeId: nodeIdOf(uid), machine: snapshot({ machineId: `m-${uid}` }),
-    checks: { cpu: { value: '12', minimum: '4', pass: true }, ram: { value: '36 GB', minimum: '16 GB', pass: true },
-      'whole-model': { value: '27 GB', minimum: '7.3 GB', pass: true } },
-    allPass: true, createdAt: Timestamp.now(), decidedAt: null, ...o }),
+  member,
+  /** A member with an amount. 7.3 GB is `qwen3-8b-q4km`'s memory, so the default holds on a copies loom and a split one. */
+  givenMember: (uid: string, o: Over = {}) => member(uid, { givenMemoryGB: 7.3, computePct: 100, ...o }),
+  request,
+  /** A request with an offer; the default holds on a copies loom and a split one, as `givenMember`'s does. */
+  offerRequest: (uid: string, o: Over = {}) => request(uid, { offer: { memoryGB: 7.3, computePct: 100 }, ...o }),
   usage: (uid: string, day: string, o: Over = {}) => ({ uid, day, requestsServed: 0, tokensServed: 0, requestsMade: 0,
     updatedAt: Timestamp.now(), ...o }),
 }

@@ -454,6 +454,7 @@ impl InternetRunner {
             rpc: Vec::new(),
             devices: self.local_gpu.iter().cloned().collect(),
             tensor_split: Vec::new(),
+            ctx_checkpoints: 4,
             extra: Vec::new(),
         };
         let (events, rx) = mpsc::channel(16);
@@ -867,7 +868,7 @@ mod tests {
             .await;
         assert_eq!(
             runner.status(),
-            (LoomState::Idle, Some("Give at least 14 GB to serve".into()))
+            (LoomState::Idle, Some("Needs 14 GB on this machine".into()))
         );
         assert_eq!(runner.own(), None);
         assert!(spawned(&record).args.is_empty());
@@ -882,6 +883,36 @@ mod tests {
         );
         assert_eq!(spawned(&record).args.len(), 1);
         runner.stop().await;
+    }
+
+    /// What a copy launches with.
+    async fn copy_args() -> Vec<String> {
+        let (spawn, record) = fake_spawn();
+        let mut runner = InternetRunner::new(LOOM.into(), Some("MTL0".into()), spawn);
+        runner
+            .apply(&internet_loom(16.0), model(), &Gate::Run, true)
+            .await;
+        let args = spawned(&record).args[0].to_args();
+        runner.stop().await;
+        args
+    }
+
+    /// The value after each `flag`, so a flag given twice can't pass as once.
+    fn flag_values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_llama_server_pins_cache_ram() {
+        assert_eq!(flag_values(&copy_args().await, "--cache-ram"), ["0"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_head_pins_checkpoints() {
+        assert_eq!(flag_values(&copy_args().await, "--ctx-checkpoints"), ["4"]);
     }
 
     #[tokio::test(start_paused = true)]

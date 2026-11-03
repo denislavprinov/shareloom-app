@@ -1,29 +1,58 @@
-/* 1 Tokens ---------------------------------------------------------------- */
+/* Shareloom, woven light.
+   A dark hero of glowing threads, a pale sheet of white cards that overlaps it, and a dark deck for what the
+   machine gives. Dot-matrix numerals carry every number that matters. Colour lives in the threads: each model
+   has one (.t0 to .t5, by catalogue order), and a loom's hero is drawn in its model's thread.
+
+   Text takes its colour from its ground: white on anything dark, black on white or the sheet. Surfaces set the
+   colour and text classes inherit it, so no text class names a grey. Tinted pills and chips keep their own ink. */
 
 :root {
-  /* One light world: white paper, ink, liquid glass for the controls. The colour lives in the
-     threads. Each model gets a thread colour (see DATA.models); --you marks you and this machine.
-     Threads are evened to one luminance at load (evenThreads), as the design source does, so no
-     loom reads brighter than another. */
-  --paper: #fff;
-  --ink: #0e1c21;
-  --ink-2: #44575d;
-  --ink-3: #62767c;
-  --accent: #0b7c76;
-  --p0: #0c8a80;
-  --p1: #2d68d8;
-  --p2: #7650d6;
-  --p3: #995f16;
-  --p4: #397a25;
-  --p5: #b54b27;
-  --p6: #1b84a8;
-  --p7: #6b6f1d;
-  --you: #c92f82;
-  --bad: #c42c3a;
-  --line: rgba(14, 28, 33, 0.08);
-  --wash: rgba(14, 28, 33, 0.04);
-  --font-ui: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-logo: 'Outfit', var(--font-ui);
-  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  color-scheme: light;
+  --night: #06070b;
+  --night-2: #0f1117;
+  --sheet: #f4f3ef;
+  --card: #fff;
+  --ink: #0d0e12;
+  --placeholder: #55575e;
+  --line: rgba(13, 14, 18, .09);
+  --wash: rgba(13, 14, 18, .05);
+  --on: #fff;
+  --on-line: rgba(255, 255, 255, .15);
+  --volt: #f3f66b;
+  --volt-ink: #15160b;
+  --now: #e5352b;
+  --lime: #b9f25a;
+  --cyan: #62e6e0;
+  --peach: #fde4cf;
+  --peach-ink: #8a4310;
+  --peri: #e0e2ff;
+  --peri-ink: #2f36a8;
+  --lilac: #ecdffc;
+  --lilac-ink: #6128a8;
+  --mint: #dcf8d2;
+  --mint-ink: #1d6b1a;
+  --lemon: #fdf6c8;
+  --lemon-ink: #6f5300;
+  --rose: #fde0e4;
+  --rose-ink: #a3203a;
+  --steel: #e9eaee;
+  --steel-ink: #4c4f57;
+  --r-xl: 26px;
+  --r-l: 20px;
+  --r-m: 12px;
+  --gutter: 28px;
+  --lift: 0 1px 2px rgba(13, 14, 18, .04), 0 22px 44px -32px rgba(13, 14, 18, .4);
+  /* The names Fontsource's variable packages register: fonts.css imports geist/wght.css and doto/full.css. */
+  --font: 'Geist Variable', ui-sans-serif, -apple-system, 'Segoe UI', sans-serif;
+  --dots: 'Doto Variable', 'Geist Variable', ui-monospace, monospace;
+  --logo: 'Outfit', 'Geist Variable', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
+
+/* Threads: one per catalogue model. */
+
+.t0 { --t: rgb(12,121,113); --t-soft: rgb(223,238,237); --t-ink: rgb(11,86,83); --t-lit: #4fe3d2; --t-deep: rgb(7,49,48); --t-mesh: #0c8a80; --t-mesh-hi: rgb(49,187,173); }
+.t1 { --t: rgb(44,103,213); --t-soft: rgb(228,235,250); --t-ink: rgb(33,74,151); --t-lit: #86adff; --t-deep: rgb(18,38,76); --t-mesh: #2d68d8; --t-mesh-hi: rgb(94,142,237); }
+.t2 { --t: rgb(120,83,215); --t-soft: rgb(237,233,250); --t-ink: rgb(85,60,152); --t-lit: #b9a0ff; --t-deep: rgb(41,30,75); --t-mesh: #7650d6; --t-mesh-hi: rgb(155,124,237); }
+.t3 { --t: rgb(153,95,22); --t-soft: rgb(242,234,225); --t-ink: rgb(107,68,21); --t-lit: #ffc266; --t-deep: rgb(52,35,14); --t-mesh: #995f16; --t-mesh-hi: rgb(209,149,66); }
+.t4 { --t: rgb(57,122,37); --t-soft: rgb(229,238,227); --t-ink: rgb(42,87,31); --t-lit: #a5e878; --t-deep: rgb(22,44,19); --t-mesh: #397a25; --t-mesh-hi: rgb(116,183,83); }
+.t5 { --t: rgb(181,75,39); --t-soft: rgb(245,232,227); --t-ink: rgb(126,55,32); --t-lit: #ff9065; --t-deep: rgb(61,29,19); --t-mesh: #b54b27; --t-mesh-hi: rgb(222,113,73); }

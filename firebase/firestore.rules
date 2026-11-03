@@ -13,17 +13,23 @@ service cloud.firestore {
     function isMember(id) { return exists(memberAt(id, me())); }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function exactKeys(m, ks) { return m.keys().hasAll(ks) && m.keys().hasOnly(ks); }
-    // 600.0, not 600: in rules `int / int` truncates, so `/ 600` would give 11 for a 7 GB model (spec: 12).
-    // The value equals the TS `Math.ceil(Math.round(memoryGB * 1000) / 600)`, where `/` is always a float division.
-    function ramFloorGB(gb) { return math.ceil(math.round(gb * 1000) / 600.0); }
     // The loom's layout: lan always splits; a doc from before `layout` reads as copies on internet.
     function layoutOf(l) { return l.network == 'lan' ? 'split' : l.get('layout', 'copies'); }
-    // Copies: every member holds the whole model, so the memory minimum must cover it. Split (lan, or a split
-    // internet loom): the model is spread over the members, so no floor.
-    function holdsModel(l) {
-      return layoutOf(l) == 'split' || (l.minimums.gpu == 'vram'
-        ? l.minimums.vramGB >= catalogueMemoryGB()[l.modelId]
-        : l.minimums.ramGB >= ramFloorGB(catalogueMemoryGB()[l.modelId]));
+    // Amounts. Integer tenths of a GB on the loom, because doubles drift under repeated add and subtract. A missing
+    // total or amount reads as 0.
+    function tenthsOf(gb) { return math.round(gb * 10.0); }
+    function totalOf(l) { return l.get('givenTotalTenths', 0); }
+    function givenOf(m) { return tenthsOf(m.get('givenMemoryGB', 0)); }
+    // Split: 1 GB up to the machine's self-reported usable memory. Copies: the whole model.
+    function validGiven(gb, pct, l, usable) {
+      return pct is int && pct >= 10 && pct <= 100 && gb is number
+        && (layoutOf(l) == 'split' ? (gb >= 1 && gb <= usable) : gb == catalogueMemoryGB()[l.modelId]);
+    }
+    // What an approval's member doc holds: exactly the request's offer, or no amount when the request has none.
+    function carriesOffer(m, r) {
+      return 'offer' in r
+        ? m.get('givenMemoryGB', -1) == r.offer.memoryGB && m.get('computePct', -1) == r.offer.computePct
+        : !('givenMemoryGB' in m);
     }
     function posOrNull(x) { return x == null || (x is number && x > 0); }
     function validMinimums(m, network) {
@@ -39,12 +45,14 @@ service cloud.firestore {
             ? (m.downMbps == null && m.upMbps == null && m.latencyMs == null)
             : (posOrNull(m.downMbps) && posOrNull(m.upMbps) && posOrNull(m.latencyMs)));
     }
-    // `layout` is optional here so docs from before it stay updatable; create requires it.
+    // `layout` is optional here so docs from before it stay updatable; create requires it. `minimums` is legacy: old
+    // looms keep it and new ones carry a stub for old apps. The total has no lower bound: it must never block a leave.
     function validLoom(l) {
       return l.keys().hasAll(['name', 'description', 'modelId', 'network', 'visibility', 'cap', 'memberCount',
-                              'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt'])
+                              'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt'])
         && l.keys().hasOnly(['name', 'description', 'modelId', 'network', 'visibility', 'cap', 'memberCount',
-                             'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt', 'layout'])
+                             'minimums', 'ownerUid', 'ownerName', 'status', 'createdAt', 'updatedAt', 'layout',
+                             'givenTotalTenths'])
         && (!('layout' in l) || l.layout in ['copies', 'split'])
         && (l.network != 'lan' || l.get('layout', 'split') == 'split')   // not layoutOf(l): that always says split on lan
         && l.name is string && l.name.size() >= 3 && l.name.size() <= 40
@@ -54,7 +62,8 @@ service cloud.firestore {
         && l.visibility in ['public', 'private']
         && l.cap is int && l.cap >= 2 && l.cap <= 64
         && l.memberCount is int && l.memberCount >= 1
-        && validMinimums(l.minimums, l.network)
+        && (!('minimums' in l) || validMinimums(l.minimums, l.network))
+        && (!('givenTotalTenths' in l) || l.givenTotalTenths is int)
         && l.ownerUid is string
         && l.ownerName is string && l.ownerName.size() >= 1 && l.ownerName.size() <= 80
         && l.status in ['open', 'closed']
@@ -62,7 +71,10 @@ service cloud.firestore {
     }
     function hex64(s) { return s is string && s.matches('^[0-9a-f]{64}$'); }
     function validMember(m, uid) {
-      return exactKeys(m, ['uid', 'role', 'displayName', 'machineId', 'nodeId', 'machine', 'city', 'joinedAt'])
+      return m.keys().hasAll(['uid', 'role', 'displayName', 'machineId', 'nodeId', 'machine', 'city', 'joinedAt'])
+        && m.keys().hasOnly(['uid', 'role', 'displayName', 'machineId', 'nodeId', 'machine', 'city', 'joinedAt',
+                             'givenMemoryGB', 'computePct'])
+        && ('givenMemoryGB' in m) == ('computePct' in m)
         && m.uid == uid
         && m.role in ['owner', 'member']
         && m.displayName is string && m.displayName.size() >= 1 && m.displayName.size() <= 80
@@ -87,9 +99,15 @@ service cloud.firestore {
         && (!('whole-model' in c) || c['whole-model'].pass == true)
         && (!('disk' in c) || c['disk'].pass == true);
     }
-    function validRequest(r, uid) {
-      return exactKeys(r, ['uid', 'ownerUid', 'status', 'displayName', 'nodeId', 'machine', 'checks', 'allPass',
-                           'createdAt', 'decidedAt'])
+    function validOffer(r, id) {
+      return !('offer' in r) || (r.offer is map && exactKeys(r.offer, ['memoryGB', 'computePct'])
+        && validGiven(r.offer.memoryGB, r.offer.computePct, get(loomAt(id)).data, r.machine.usableModelMemoryGB));
+    }
+    function validRequest(r, uid, id) {
+      return r.keys().hasAll(['uid', 'ownerUid', 'status', 'displayName', 'nodeId', 'machine', 'checks', 'allPass',
+                              'createdAt', 'decidedAt'])
+        && r.keys().hasOnly(['uid', 'ownerUid', 'status', 'displayName', 'nodeId', 'machine', 'checks', 'allPass',
+                             'createdAt', 'decidedAt', 'offer'])
         && r.uid == uid
         && r.status == 'pending'
         && r.displayName is string && r.displayName.size() >= 1 && r.displayName.size() <= 80
@@ -98,7 +116,8 @@ service cloud.firestore {
         && checksPass(r.checks)
         && r.allPass == true
         && r.createdAt == request.time
-        && r.decidedAt == null;
+        && r.decidedAt == null
+        && validOffer(r, id);
     }
     function validUsage(u) {
       return exactKeys(u, ['uid', 'day', 'requestsServed', 'tokensServed', 'requestsMade', 'updatedAt'])
@@ -133,20 +152,18 @@ service cloud.firestore {
         && request.resource.data.ownerUid == me() && request.resource.data.memberCount == 1
         && request.resource.data.status == 'open'
         && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
-        && holdsModel(request.resource.data)
         && getAfter(memberAt(loomId, me())).data.role == 'owner';
       allow update: if signedIn() && validLoom(request.resource.data)
         && !changed().hasAny(['modelId', 'network', 'layout', 'createdAt'])
         && request.resource.data.cap >= request.resource.data.memberCount
         && (request.resource.data.status == resource.data.status
             || (resource.data.status == 'open' && request.resource.data.status == 'closed'))
-        && (ownerSettings() || transfer(loomId) || membershipCount(loomId));
+        && (ownerSettings() || transfer(loomId) || membershipCount(loomId) || stampTotal(loomId));
 
       function ownerSettings() {
         return resource.data.ownerUid == me() && request.resource.data.ownerUid == me()
-          && !changed().hasAny(['memberCount', 'ownerName'])
-          && request.resource.data.updatedAt == request.time
-          && (!changed().hasAny(['minimums']) || holdsModel(request.resource.data));
+          && !changed().hasAny(['memberCount', 'ownerName', 'givenTotalTenths'])
+          && request.resource.data.updatedAt == request.time;
       }
       function transfer(id) {
         let to = request.resource.data.ownerUid;
@@ -156,15 +173,25 @@ service cloud.firestore {
           && getAfter(memberAt(id, me())).data.role == 'member'
           && request.resource.data.ownerName == get(memberAt(id, to)).data.displayName;
       }
-      // Known gap: this rule can't tell which member an owner's ±1 belongs to, so an owner can drift their
-      // own loom's memberCount. The member rules still stop any member create or delete without the matching
-      // count change.
+      // Known gap: this rule can't tell which member an owner's change belongs to, so an owner can drift their
+      // own loom's memberCount and total. The member rules still stop any member create or delete without the
+      // matching change to both.
       function membershipCount(id) {     // the member create/delete rules (Task 8) hold the other half
-        let delta = request.resource.data.memberCount - resource.data.memberCount;
-        return changed().hasOnly(['memberCount'])
-          && ((resource.data.ownerUid == me() && (delta == 1 || delta == -1))
-              || (resource.data.ownerUid != me() && delta == -1
-                  && exists(memberAt(id, me())) && !existsAfter(memberAt(id, me()))));
+        let dCount = request.resource.data.memberCount - resource.data.memberCount;
+        let dTotal = totalOf(request.resource.data) - totalOf(resource.data);
+        return changed().hasOnly(['memberCount', 'givenTotalTenths'])
+          && ((resource.data.ownerUid == me() && ((dCount == 1 && dTotal >= 0) || (dCount == -1 && dTotal <= 0)))
+              || (resource.data.ownerUid != me() && dCount == -1
+                  && exists(memberAt(id, me())) && !existsAfter(memberAt(id, me()))
+                  && dTotal == -givenOf(get(memberAt(id, me())).data)));
+      }
+      // The loom's half of a stamp (`stampsOwn`): someone holding a member doc with no amount moves only the total,
+      // by exactly the amount that doc gains. Owners included: an owner can hold such a doc too.
+      function stampTotal(id) {
+        return changed().hasOnly(['givenTotalTenths'])
+          && exists(memberAt(id, me())) && !('givenMemoryGB' in get(memberAt(id, me())).data)
+          && existsAfter(memberAt(id, me())) && 'givenMemoryGB' in getAfter(memberAt(id, me())).data
+          && totalOf(request.resource.data) - totalOf(resource.data) == givenOf(getAfter(memberAt(id, me())).data);
       }
       function roleSwap(id, uid) {
         let to = getAfter(loomAt(id)).data.ownerUid;
@@ -177,34 +204,56 @@ service cloud.firestore {
         let l = get(loomAt(id)).data;
         return l.status == 'open' && !exists(memberAt(id, me())) && request.resource.data.ownerUid == l.ownerUid;
       }
+      // The owner's amount at create is checked as an offer is, and it is the new loom's whole total.
+      function ownerGiven(id, m) {
+        let l = getAfter(loomAt(id)).data;
+        return (!('givenMemoryGB' in m) || validGiven(m.givenMemoryGB, m.computePct, l, m.machine.usableModelMemoryGB))
+          && totalOf(l) == givenOf(m);
+      }
+      function totalGains(id, m) {
+        return totalOf(getAfter(loomAt(id)).data) == totalOf(get(loomAt(id)).data) + givenOf(m);
+      }
+      // The one-time stamp of a member doc from before amounts. Write-once costs nothing more: no other update
+      // branch's `hasOnly` list has the two fields.
+      function stampsOwn(id, uid) {
+        let m = request.resource.data;
+        return uid == me() && !('givenMemoryGB' in resource.data) && changed().hasOnly(['givenMemoryGB', 'computePct'])
+          && validGiven(m.givenMemoryGB, m.computePct, get(loomAt(id)).data, m.machine.usableModelMemoryGB)
+          && totalGains(id, m);
+      }
       // 7: created only with a loom create (3) or an approval (6); deleted only in a leave or remove batch.
       match /members/{uid} {
         allow read: if signedIn() && isMember(loomId);
         allow create: if signedIn() && validMember(request.resource.data, uid) && request.resource.data.joinedAt == request.time && (
           (uid == me() && request.resource.data.role == 'owner'                        // with loom create (3)
-            && !exists(loomAt(loomId)) && getAfter(loomAt(loomId)).data.ownerUid == me())
+            && !exists(loomAt(loomId)) && getAfter(loomAt(loomId)).data.ownerUid == me()
+            && ownerGiven(loomId, request.resource.data))
           || (request.resource.data.role == 'member' && isOwner(loomId)                 // with approval (6)
             && get(loomAt(loomId)).data.status == 'open'
             && get(requestAt(loomId, uid)).data.status == 'pending'
             && getAfter(requestAt(loomId, uid)).data.status == 'approved'
             && getAfter(loomAt(loomId)).data.memberCount == get(loomAt(loomId)).data.memberCount + 1
             && request.resource.data.nodeId == get(requestAt(loomId, uid)).data.nodeId
-            && request.resource.data.machineId == get(requestAt(loomId, uid)).data.machine.machineId));
+            && request.resource.data.machineId == get(requestAt(loomId, uid)).data.machine.machineId
+            && carriesOffer(request.resource.data, get(requestAt(loomId, uid)).data)
+            && totalGains(loomId, request.resource.data)));
         allow update: if signedIn() && validMember(request.resource.data, uid) && (
           (uid == me() && changed().hasOnly(['machineId', 'nodeId', 'machine', 'city']))
-          || (isOwner(loomId) && changed().hasOnly(['role']) && roleSwap(loomId, uid)));   // with transfer (4)
+          || (isOwner(loomId) && changed().hasOnly(['role']) && roleSwap(loomId, uid))     // with transfer (4)
+          || stampsOwn(loomId, uid));
         allow delete: if signedIn() && resource.data.role == 'member' && (isOwner(loomId) || uid == me())
           && getAfter(loomAt(loomId)).data.memberCount == get(loomAt(loomId)).data.memberCount - 1
+          && totalOf(getAfter(loomAt(loomId)).data) == totalOf(get(loomAt(loomId)).data) - givenOf(resource.data)
           && !existsAfter(requestAt(loomId, uid));
       }
       // 5, 6, 8; 9a on create (uid == doc ID, ownerUid == the loom's owner) and in a transfer.
       match /requests/{uid} {
         allow get: if signedIn() && (uid == me() || isOwner(loomId));
         allow list: if signedIn() && isOwner(loomId);
-        allow create: if signedIn() && uid == me() && validRequest(request.resource.data, uid) && canRequest(loomId);
+        allow create: if signedIn() && uid == me() && validRequest(request.resource.data, uid, loomId) && canRequest(loomId);
         allow update: if signedIn() && (
           (uid == me() && resource.data.status == 'pending' && request.resource.data.status == 'withdrawn' && changed().hasOnly(['status']))
-          || (uid == me() && validRequest(request.resource.data, uid) && canRequest(loomId)
+          || (uid == me() && validRequest(request.resource.data, uid, loomId) && canRequest(loomId)
               && (resource.data.status == 'withdrawn'
                   || (resource.data.status == 'declined' && request.time > resource.data.decidedAt + duration.value(24, 'h'))))
           || (isOwner(loomId) && resource.data.status == 'pending' && changed().hasOnly(['status', 'decidedAt'])

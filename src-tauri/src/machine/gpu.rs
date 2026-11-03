@@ -1,5 +1,8 @@
-//! The GPU the probe counts: Apple Silicon (unified memory) or NVIDIA through NVML. Any other GPU, or
-//! NVML failing to load, reports no GPU, and the machine uses the CPU-only memory rule.
+//! The GPU the probe counts: what the OS says (Apple Silicon's unified memory, NVIDIA through NVML),
+//! then the accelerator the engine lists, which also covers AMD and Intel. With no device list, any
+//! other GPU, or NVML failing to load, reports no GPU, and the machine uses the CPU-only memory rule.
+
+use crate::runtime::engine::EngineDevice;
 
 /// `model: None` with `unified: true` means Apple Silicon whose name `system_profiler` didn't give.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -41,6 +44,30 @@ pub fn detect(_ram_gb: f64) -> GpuInfo {
 )))]
 pub fn detect(_ram_gb: f64) -> GpuInfo {
     GpuInfo::default()
+}
+
+/// `gpu` with the memory of the accelerator the engine listed, and its name when the OS gave none.
+/// `accel` is a listed device, never one made up from NVML's figure after a failed list.
+pub fn with_accelerator(gpu: GpuInfo, accel: Option<&EngineDevice>) -> GpuInfo {
+    let Some(accel) = accel else {
+        return gpu;
+    };
+    GpuInfo {
+        model: gpu.model.or_else(|| Some(accel.description.clone())),
+        vram_gb: Some(super::probe::floor_tenth(accel.total_gib())),
+        unified: gpu.unified,
+    }
+}
+
+/// The NVIDIA VRAM, for what can't wait on `detect`, which runs `system_profiler` on a Mac.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn nvml_vram_gb() -> Option<f64> {
+    nvidia().and_then(|g| g.vram_gb)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn nvml_vram_gb() -> Option<f64> {
+    None
 }
 
 /// Every NVIDIA device's name and total memory; `None` without a driver or a device.
@@ -125,6 +152,48 @@ mod tests {
             Some("Apple M3 Pro".into())
         );
         assert_eq!(apple_gpu_label("{}"), None);
+    }
+
+    #[test]
+    fn probe_reports_the_accelerator() {
+        let amd = EngineDevice {
+            name: "Vulkan0".into(),
+            description: "AMD Radeon RX 7800 XT".into(),
+            total_mib: 8192,
+            free_mib: 8000,
+        };
+        // AMD and Intel used to read as "no GPU".
+        assert_eq!(
+            with_accelerator(GpuInfo::default(), Some(&amd)),
+            GpuInfo {
+                model: Some("AMD Radeon RX 7800 XT".into()),
+                vram_gb: Some(8.0),
+                unified: false,
+            }
+        );
+
+        // What the OS calls it stays; the memory is the engine's.
+        let mac = GpuInfo {
+            model: Some("Apple M5, 10-core GPU".into()),
+            vram_gb: Some(12.0),
+            unified: true,
+        };
+        let mtl = EngineDevice {
+            name: "MTL0".into(),
+            description: "Apple M5".into(),
+            total_mib: 12124,
+            free_mib: 12123,
+        };
+        assert_eq!(
+            with_accelerator(mac.clone(), Some(&mtl)),
+            GpuInfo {
+                model: Some("Apple M5, 10-core GPU".into()),
+                vram_gb: Some(11.8),
+                unified: true,
+            }
+        );
+
+        assert_eq!(with_accelerator(mac.clone(), None), mac);
     }
 
     #[test]

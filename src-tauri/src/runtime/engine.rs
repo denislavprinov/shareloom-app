@@ -89,6 +89,15 @@ impl EngineDevice {
     pub fn is_accelerator(&self) -> bool {
         !(self.name == "CPU" || self.name == "BLAS" || self.name.starts_with("RPC"))
     }
+
+    pub fn total_gib(&self) -> f64 {
+        self.total_mib as f64 / 1024.0
+    }
+}
+
+/// The device a model runs on: the first accelerator listed. `None` means the CPU only.
+pub fn first_accelerator(devices: &[EngineDevice]) -> Option<&EngineDevice> {
+    devices.iter().find(|d| d.is_accelerator())
 }
 
 impl Engine {

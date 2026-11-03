@@ -4,6 +4,7 @@ import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
 import { repairAcl, subscribeAcl, type AclEntry } from '../../data/acl'
 import { saveConfig } from '../../data/configs'
+import { stampGiven } from '../../data/looms'
 import { subscribeMembers, updateMyMember } from '../../data/members'
 import { claimHead, createPresenceWriter, releaseHead, subscribeHead, subscribePresence } from '../../data/presence'
 import type { Head, Loom, Member, ModelConfig, Presence, RuntimeLoom } from '../../data/types'
@@ -14,13 +15,13 @@ import { BackgroundSync, forgetLastRuntimeSync, resubscribing, stopRuntime } fro
 import { apple36, internetPublic, lanPublic, members, models, nvidia, splitPublic } from './fixtures'
 import { LoomsContext, type LoomsState, type MyLoom } from './LoomsContext'
 import { MachineContext, type MachineState } from './MachineContext'
-import { defaultConfig } from './runtimeLooms'
 
 vi.mock('../../shell/session', () => ({ useSession: vi.fn() }))
 vi.mock('../../data/acl', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../data/acl')>(), subscribeAcl: vi.fn(), repairAcl: vi.fn(),
 }))
 vi.mock('../../data/configs', () => ({ subscribeConfigs: vi.fn(), saveConfig: vi.fn() }))
+vi.mock('../../data/looms', () => ({ stampGiven: vi.fn(async () => {}) }))
 vi.mock('../../data/members', () => ({ subscribeMembers: vi.fn(), updateMyMember: vi.fn() }))
 vi.mock('../../data/presence', () => ({
   subscribePresence: vi.fn(), subscribeHead: vi.fn(), createPresenceWriter: vi.fn(), claimHead: vi.fn(), releaseHead: vi.fn(),
@@ -49,8 +50,11 @@ const at = Timestamp.fromMillis(Date.UTC(2026, 9, 31, 9, 12))
 const config: ModelConfig = { memoryGB: 20, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: at }
 const [sofia, mira] = members
 
-const my = (loom: Loom, c: ModelConfig | null = config): MyLoom => ({
-  loom, role: 'member', model: models.find((m) => m.id === loom.modelId), config: c, runtime: null,
+/** My member doc with amounts that match `config`, so only the stamp tests see a legacy doc. */
+const approved: Member = { ...mira, givenMemoryGB: 20, computePct: 80 }
+
+const my = (loom: Loom, c: ModelConfig | null = config, member: Member | null = approved): MyLoom => ({
+  loom, role: 'member', model: models.find((m) => m.id === loom.modelId), config: c, member, runtime: null,
 })
 
 const machineState = (over: Partial<MachineState>): MachineState => ({
@@ -125,6 +129,7 @@ beforeEach(() => {
   })
   vi.mocked(repairAcl).mockResolvedValue('fixed')
   vi.mocked(saveConfig).mockResolvedValue(undefined)
+  vi.mocked(stampGiven).mockResolvedValue(undefined)
   vi.mocked(updateMyMember).mockResolvedValue(undefined)
   vi.mocked(createPresenceWriter).mockImplementation(() => ({ write: vi.fn(), stop: vi.fn(async () => {}) }))
   vi.mocked(claimHead).mockResolvedValue(false)
@@ -200,7 +205,7 @@ it('stops the runtime on sign-out, and the next sign-in pushes its whole state a
   const pushed = syncs()[0]
 
   // A change the signed-out session still had pending is never pushed.
-  before.rerender(tree({ mine: [my(internetPublic, { ...config, memoryGB: 12 })] }))
+  before.rerender(tree({ mine: [my(internetPublic, { ...config, paused: true })] }))
   await act(() => stopRuntime())
   await settle()
   expect(syncs()).toEqual([pushed, []])
@@ -219,14 +224,14 @@ it('does not push while updating and pushes again after', async () => {
   expect(syncs()).toHaveLength(1)
 
   act(() => updating.set(true))
-  rerender(tree({ mine: [my(internetPublic, { ...config, memoryGB: 16 })] }))
+  rerender(tree({ mine: [my(internetPublic, { ...config, paused: true })] }))
   await settle()
   expect(syncs()).toHaveLength(1)                     // nothing while the update stops the looms
 
   act(() => updating.set(false))
   await settle()
   expect(syncs()).toHaveLength(2)                     // the current state, once the update gave up
-  expect(syncs()[1][0].config.memoryGB).toBe(16)
+  expect(syncs()[1][0].config.paused).toBe(true)
 
   act(() => updating.set(true))
   act(() => updating.set(false))
@@ -258,9 +263,19 @@ it('a config whose only change is updatedAt does not push again', async () => {
   await settle()
   expect(syncs()).toHaveLength(1)
 
-  rerender(tree({ mine: [my(internetPublic, { ...config, memoryGB: 12 })] }))
+  rerender(tree({ mine: [my(internetPublic, { ...config, paused: true })] }))
   await settle()
   expect(syncs()).toHaveLength(2)
+})
+
+it('a slider moving the config changes nothing the core gets, for anyone with approved amounts', async () => {
+  const { rerender } = render(tree({ mine: [my(internetPublic)] }))
+  act(() => feed.members[internetPublic.id](members))
+  await settle()
+  rerender(tree({ mine: [my(internetPublic, { ...config, memoryGB: 12, gpuCapPct: 40 })] }))
+  await settle()
+  expect(syncs()).toHaveLength(1)
+  expect(syncs()[0][0].config).toMatchObject({ memoryGB: 20, gpuCapPct: 80 })
 })
 
 it('retries a runtime_sync the core rejected on the next change', async () => {
@@ -288,10 +303,7 @@ it('writes a default config once for a membership without one', async () => {
   expect(saveConfig).not.toHaveBeenCalled()   // not before its members are in
   act(() => feed.members[lanPublic.id](members))
   expect(saveConfig).toHaveBeenCalledTimes(1)
-  expect(saveConfig).toHaveBeenCalledWith(
-    mira.uid, sampleIdentity.machineId, lanPublic.id,
-    defaultConfig(lanPublic, lanPublic.minimums, models[1], sampleProbe.usableModelMemoryGB),
-  )
+  expect(saveConfig).toHaveBeenCalledWith(mira.uid, sampleIdentity.machineId, lanPublic.id, { memoryGB: 20, gpuCapPct: 80, runWhen: 'always', paused: false })
 
   rerender(tree({ mine: [my(lanPublic, null), my(internetPublic)] }))
   expect(saveConfig).toHaveBeenCalledTimes(1)
@@ -306,6 +318,213 @@ it('writes a default config once for a membership without one', async () => {
   rerender(tree({ mine: [my(lanPublic, null), my(studio, null)] }))
   expect(saveConfig).toHaveBeenCalledTimes(3)
   expect(vi.mocked(saveConfig).mock.calls.map((c) => c[2])).toEqual([lanPublic.id, studio.id, studio.id])
+})
+
+describe('a config for this membership', () => {
+  const later = Timestamp.fromMillis(at.toMillis() + 60_000)
+  const chosen: Member = { ...mira, givenMemoryGB: 5.5, computePct: 60 }
+  const expected = { memoryGB: 5.5, gpuCapPct: 60, runWhen: 'always', paused: false }
+
+  it('seed uses member amounts', () => {
+    render(tree({ mine: [my(lanPublic, null, chosen)] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).toHaveBeenCalledExactlyOnceWith(mira.uid, sampleIdentity.machineId, lanPublic.id, expected)
+  })
+
+  it('a legacy member’s seed still comes from the loom', () => {
+    render(tree({ mine: [my(lanPublic, null, mira)] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).toHaveBeenCalledExactlyOnceWith(mira.uid, sampleIdentity.machineId, lanPublic.id, { memoryGB: 27, gpuCapPct: 80, runWhen: 'always', paused: false })
+  })
+
+  it('a legacy member’s copies seed is the whole model', () => {
+    render(tree({ mine: [my(internetPublic, null, mira)] }))
+    act(() => feed.members[internetPublic.id](members))
+    expect(saveConfig).toHaveBeenCalledExactlyOnceWith(mira.uid, sampleIdentity.machineId, internetPublic.id, { memoryGB: 7.3, gpuCapPct: 80, runWhen: 'always', paused: false })
+  })
+
+  it('a legacy member’s rewrite keeps the compute of the config it replaces', () => {
+    const stale: ModelConfig = { ...config, memoryGB: 12, gpuCapPct: 40, runWhen: 'idle', paused: true, updatedAt: at }
+    render(tree({ mine: [my(lanPublic, stale, { ...mira, joinedAt: later })] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).toHaveBeenCalledExactlyOnceWith(mira.uid, sampleIdentity.machineId, lanPublic.id, { memoryGB: 12, gpuCapPct: 40, runWhen: 'always', paused: false })
+  })
+
+  it('a legacy member under 1 GB gets no seed', () => {
+    render(tree({ mine: [my(lanPublic, null, mira)] }, { probe: { ...sampleProbe, usableModelMemoryGB: 0.9 } }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).not.toHaveBeenCalled()
+  })
+
+  it('no seed before my member doc is in', () => {
+    const { rerender } = render(tree({ mine: [my(lanPublic, null, null)] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).not.toHaveBeenCalled()
+
+    rerender(tree({ mine: [my(lanPublic, null, chosen)] }))
+    expect(saveConfig).toHaveBeenCalledExactlyOnceWith(mira.uid, sampleIdentity.machineId, lanPublic.id, expected)
+  })
+
+  it('rejoin rewrites a stale config', () => {
+    const stale: ModelConfig = { ...config, memoryGB: 12, gpuCapPct: 40, runWhen: 'idle', paused: true, updatedAt: at }
+    render(tree({ mine: [my(lanPublic, stale, { ...chosen, joinedAt: later })] }))
+    expect(saveConfig).not.toHaveBeenCalled()   // not before its members are in
+    act(() => feed.members[lanPublic.id](members))
+    expect(stale.updatedAt.toMillis()).toBeLessThan(later.toMillis())
+    expect(saveConfig).toHaveBeenCalledExactlyOnceWith(mira.uid, sampleIdentity.machineId, lanPublic.id, expected)
+  })
+
+  it('rejoin in one session rewrites', () => {
+    const first: Member = { ...chosen, joinedAt: at }
+    const { rerender } = render(tree({ mine: [my(lanPublic, null, first)] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).toHaveBeenCalledTimes(1)
+
+    // The seed lands, then the person pauses: both are newer than joining, so nothing is rewritten.
+    const seeded: ModelConfig = { ...config, paused: true, updatedAt: Timestamp.fromMillis(at.toMillis() + 1000) }
+    rerender(tree({ mine: [my(lanPublic, seeded, first)] }))
+    expect(saveConfig).toHaveBeenCalledTimes(1)
+
+    // They leave and join again: the same loom, the old config, a later joinedAt.
+    const rejoined: Member = { ...chosen, joinedAt: later }
+    rerender(tree({ mine: [my(lanPublic, seeded, rejoined)] }))
+    expect(saveConfig).toHaveBeenCalledTimes(2)
+    expect(saveConfig).toHaveBeenLastCalledWith(mira.uid, sampleIdentity.machineId, lanPublic.id, expected)
+
+    // Until the rewrite comes back, another snapshot of the same membership writes nothing more.
+    rerender(tree({ mine: [my(lanPublic, seeded, { ...rejoined })] }))
+    expect(saveConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('a current config isn’t rewritten', () => {
+    const joining = (joinedAt: Timestamp) => my(lanPublic, { ...config, paused: true, updatedAt: at }, { ...chosen, joinedAt })
+    const { rerender } = render(tree({ mine: [joining(Timestamp.fromMillis(at.toMillis() - 1))] }))
+    act(() => feed.members[lanPublic.id](members))
+    rerender(tree({ mine: [joining(at)] }))   // the same instant isn't older
+    expect(saveConfig).not.toHaveBeenCalled()
+  })
+
+  it('a failed rewrite is tried again on the next snapshot', async () => {
+    vi.mocked(saveConfig).mockRejectedValueOnce(new Error('denied'))
+    const stale = my(lanPublic, { ...config, paused: true }, { ...chosen, joinedAt: later })
+    const { rerender } = render(tree({ mine: [stale] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(saveConfig).toHaveBeenCalledTimes(1)
+    await act(async () => {})
+    rerender(tree({ mine: [{ ...stale }] }))
+    expect(saveConfig).toHaveBeenCalledTimes(2)
+  })
+
+  it('a stale config held from another of my machines isn’t rewritten', () => {
+    render(tree({ mine: [my(lanPublic, { ...config, paused: true }, { ...chosen, joinedAt: later, machineId: 'm-other' })] }))
+    act(() => feed.members[lanPublic.id]([sofia, { ...mira, machineId: 'm-other' }]))
+    expect(saveConfig).not.toHaveBeenCalled()
+  })
+})
+
+describe('useStampGiven', () => {
+  const STAMP_RETRY_MS = 60_000
+  const stampedWith = (memoryGB: number, computePct = 80) => [lanPublic.id, mira.uid, { memoryGB, computePct }]
+
+  it('stamp writes once for the machine the member doc names', async () => {
+    const legacy = () => [my(lanPublic, { ...config, memoryGB: 12, gpuCapPct: 55 }, mira)]
+    const { rerender } = render(tree({ mine: legacy() }))
+    expect(stampGiven).not.toHaveBeenCalled()   // not before its members are in
+    act(() => feed.members[lanPublic.id](members))
+    expect(vi.mocked(stampGiven).mock.calls).toEqual([stampedWith(12, 55)])
+
+    await act(async () => {})
+    rerender(tree({ mine: legacy() }))
+    expect(stampGiven).toHaveBeenCalledTimes(1)
+
+    // The stamp comes back on my member doc: nothing more to do.
+    rerender(tree({ mine: [my(lanPublic, config, { ...mira, givenMemoryGB: 12, computePct: 55 })] }))
+    expect(stampGiven).toHaveBeenCalledTimes(1)
+  })
+
+  it('stamp from another machine doesn’t run', async () => {
+    const elsewhere: Member = { ...mira, machineId: 'm-other' }
+    // The feed says so too: the loom isn't held here.
+    const { rerender } = render(tree({ mine: [my(lanPublic, config, elsewhere)] }))
+    act(() => feed.members[lanPublic.id]([sofia, elsewhere]))
+    await settle()
+    expect(stampGiven).not.toHaveBeenCalled()
+
+    // The feed says this machine but my member doc has since moved on.
+    act(() => feed.members[lanPublic.id](members))
+    rerender(tree({ mine: [my(lanPublic, config, elsewhere)] }))
+    expect(stampGiven).not.toHaveBeenCalled()
+  })
+
+  it('no stamp before configsReady', () => {
+    const mine = [my(lanPublic, null, mira)]
+    const { rerender } = render(tree({ mine, configsReady: false }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(stampGiven).not.toHaveBeenCalled()
+
+    // The config arrives with the configs: a stamp before it would have written the no-config amount for good.
+    const arrived = [my(lanPublic, { ...config, memoryGB: 12 }, mira)]
+    rerender(tree({ mine: arrived }))
+    expect(vi.mocked(stampGiven).mock.calls).toEqual([stampedWith(12)])
+  })
+
+  it('no stamp before this machine’s identity or probe', () => {
+    const mine = [my(lanPublic, config, mira)]
+    const { rerender } = render(tree({ mine }, { probe: null }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(stampGiven).not.toHaveBeenCalled()
+
+    vi.mocked(useSession).mockReturnValue({ user: { uid: mira.uid } as User, displayName: mira.displayName, identity: null })
+    rerender(tree({ mine }))
+    expect(stampGiven).not.toHaveBeenCalled()
+  })
+
+  it('a member who has a config-less seat stamps the model’s memory or this machine’s usable', () => {
+    render(tree({ mine: [my(lanPublic, null, mira)] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(vi.mocked(stampGiven).mock.calls).toEqual([stampedWith(Math.min(models[1].memoryGB, sampleProbe.usableModelMemoryGB))])
+  })
+
+  it('under 1 GB: no stamp', () => {
+    render(tree({ mine: [my(lanPublic, config, mira)] }, { probe: { ...sampleProbe, usableModelMemoryGB: 0.9 } }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(stampGiven).not.toHaveBeenCalled()
+  })
+
+  it('a model outside the catalogue isn’t stamped', () => {
+    render(tree({ mine: [{ ...my(lanPublic, config, mira), model: undefined }] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(stampGiven).not.toHaveBeenCalled()
+  })
+
+  it('a rejected stamp warns, and is tried again only after a wait', async () => {
+    vi.mocked(stampGiven).mockRejectedValueOnce(new Error('permission-denied'))
+    const legacy = () => [my(lanPublic, config, mira)]
+    const { rerender } = render(tree({ mine: legacy() }))
+    act(() => feed.members[lanPublic.id](members))
+    await act(async () => {})
+    expect(console.warn).toHaveBeenCalledWith('Stamping my amounts failed', expect.any(Error))
+
+    // Each runtime status renews `mine`: that alone doesn't send another transaction.
+    rerender(tree({ mine: legacy() }))
+    expect(stampGiven).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(STAMP_RETRY_MS)
+    })
+    rerender(tree({ mine: legacy() }))
+    expect(stampGiven).toHaveBeenCalledTimes(2)
+  })
+
+  it('a leave and rejoin in one run stamps the new membership', async () => {
+    const { rerender } = render(tree({ mine: [my(lanPublic, config, mira)] }))
+    act(() => feed.members[lanPublic.id](members))
+    expect(stampGiven).toHaveBeenCalledTimes(1)
+
+    const rejoined: Member = { ...mira, joinedAt: Timestamp.fromMillis(at.toMillis() + 60_000) }
+    rerender(tree({ mine: [my(lanPublic, { ...config, updatedAt: Timestamp.fromMillis(at.toMillis() + 61_000) }, rejoined)] }))
+    expect(stampGiven).toHaveBeenCalledTimes(2)
+  })
 })
 
 it('does not write a default config before configsReady', () => {

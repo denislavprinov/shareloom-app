@@ -1,11 +1,11 @@
 // One run of the join check: a fresh probe, this run's speed test (internet) or LAN scan (lan) and the model file on
-// disk, evaluated against the loom. Rows reveal in order: each turns `testing` when the one before is done, and `done`
-// once its input settled and its minimum time passed.
+// disk, evaluated against the loom at the 1 GB floor. Rows reveal in order: each turns `testing` when the one before is
+// done, and `done` once its input settled and its minimum time passed. Nothing runs, and no test starts, until `enabled`.
 import { Timestamp } from 'firebase/firestore'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CatalogueModel } from '../../catalogue/catalogue'
 import { modelOnDiskGB } from '../../checks/disk'
-import { evaluateChecks, type CheckRow, type Evaluation } from '../../checks/evaluate'
+import { evaluateFit, type FitEvaluation, type FitRow } from '../../checks/fit'
 import { beaconsFor } from '../../checks/lan'
 import { loomKey } from '../../checks/loomId'
 import type { CheckId, Loom, MachineSnapshot } from '../../data/types'
@@ -20,12 +20,13 @@ export const ROW_MIN_MS: Record<CheckId, number> = {
 }
 
 export interface CheckRun {
-  evaluation: Evaluation | null      // null until every input settled
+  evaluation: FitEvaluation | null   // null until every input settled
   machine: MachineSnapshot | null    // the exact snapshot evaluated (fresh probe + this run's speed + appVersion); the request sends this
   phases: Record<CheckId, RowPhase>  // drives the row animation
+  probe: ProbeResult | null          // what this run read of the machine; null until the probe answers
   running: boolean
   rerun(): void
-  rows: CheckRow[]                   // the loom's rows: labels and minimums from the start, values once their input settled
+  rows: FitRow[]                     // the loom's rows: labels and needs from the start, values once their input settled
 }
 
 /** What this run resolved; a key is absent until its input settles. */
@@ -56,6 +57,9 @@ const ALL_WAITING = each<RowPhase>('waiting')
 const NO_DELAY = each(0)
 const IDLE = { phases: ALL_WAITING, next: null }
 const SCAN_MS = 3000
+const NO_ROWS: FitRow[] = []
+/** What the check is made at: nobody gives less, and the view re-evaluates at the amount chosen. */
+const GIVE_FLOOR_GB = 1
 
 /** Stands in for the machine until the probe settles: rows not done show only their label and minimum. */
 const NO_MACHINE: Omit<MachineSnapshot, 'appVersion'> = {
@@ -84,7 +88,11 @@ function phasesAt(run: Run, order: CheckId[]): { phases: Record<CheckId, RowPhas
   return { phases, next: null }
 }
 
-export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel }): CheckRun {
+/**
+ * `loom` and `model` may be absent while they load, or when this app doesn't know the model: the caller keeps `enabled`
+ * false then, and calls the hook from the one component that also holds the page, so the h1 the shell focuses stays mounted.
+ */
+export function useCheckRun({ loom, model, enabled }: { loom: Loom | null | undefined; model: CatalogueModel | undefined; enabled: boolean }): CheckRun {
   const ctx = useMachine()
   // The run's async work reads the context through this, so a value it reads after an await is the current one.
   const latest = useRef(ctx)
@@ -94,10 +102,13 @@ export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel
   const runs = useRef(0)
   const [round, setRound] = useState(0)
   const [run, setRun] = useState<Run | null>(null)
-  const internet = loom.network === 'internet'
-  const loomId = loom.id
+  const network = loom?.network
+  const layout = loom?.layout
+  const internet = network === 'internet'
+  const loomId = loom?.id
 
   useEffect(() => {
+    if (!enabled || !loomId || !model) return
     const key = ++runs.current
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     const startedAt = Date.now()
@@ -129,18 +140,21 @@ export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel
       .then((onDiskGB) => settle({ onDiskGB }))
     return () => {
       live = false
+      setRun(null)
     }
-  }, [loomId, internet, model, round])
+  }, [enabled, loomId, internet, model, round])
 
   const inputs = run?.inputs
-  const soFar = useMemo(() => evaluateChecks({
-    network: loom.network, layout: loom.layout, minimums: loom.minimums, model,
+  const soFar = useMemo(() => (network && layout && model ? evaluateFit({
+    network, layout, model,
     machine: inputs?.probe ? { ...inputs.probe, speed: inputs.speed ?? null } : NO_MACHINE,
     modelOnDiskGB: inputs?.onDiskGB ?? 0, sameNetwork: inputs?.sameNetwork ?? null,
     speedError: internet && inputs?.speed === null,
     scanError: !internet && inputs?.sameNetwork === null,
-  }), [loom.network, loom.layout, loom.minimums, model, inputs, internet])
-  const order = soFar.rows.map((r) => r.id)
+    giveGB: GIVE_FLOOR_GB,
+  }) : null), [network, layout, model, inputs, internet])
+  const rows = soFar?.rows ?? NO_ROWS
+  const order = rows.map((r) => r.id)
   const probe = inputs?.probe
   const ended = probe === null
   const { phases, next } = run && !ended ? phasesAt(run, order) : IDLE
@@ -165,6 +179,6 @@ export function useCheckRun({ loom, model }: { loom: Loom; model: CatalogueModel
     () => (evaluation && probe && appVersion !== null ? { ...probe, speed, appVersion } : null),
     [evaluation, probe, speed, appVersion],
   )
-  const running = !run || (!ended && (!complete || order.some((id) => phases[id] !== 'done')))
-  return { evaluation, machine, phases, running, rerun, rows: soFar.rows }
+  const running = enabled && (!run || (!ended && (!complete || order.some((id) => phases[id] !== 'done'))))
+  return { evaluation, machine, phases, probe: probe ?? null, running, rerun, rows }
 }

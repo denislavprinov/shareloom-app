@@ -1,0 +1,115 @@
+/* Cards, tiles, pills, meters, tables and the memory bar. */
+
+/* Cards and tiles -------------------------------------------------------- */
+
+.card { background: var(--card); color: var(--ink); border-radius: var(--r-xl); padding: 22px 24px; box-shadow: var(--lift); min-width: 0; }
+.card--night { background: var(--night-2); color: var(--on); box-shadow: 0 30px 60px -36px rgba(6, 7, 11, .9); }
+.chead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 14px; }
+.chead__t { display: flex; align-items: center; gap: 8px; }
+
+.tile { display: flex; flex-direction: column; justify-content: space-between; gap: 18px; min-height: 146px; padding: 20px 22px; background: var(--card); border-radius: var(--r-xl); box-shadow: var(--lift); min-width: 0; }
+.tile__foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.tile__stack { display: grid; gap: 6px; justify-items: end; text-align: right; min-width: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px; }
+.tiles--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tiles--5 { grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); }
+.dash { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.62fr); gap: 14px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; align-items: start; }
+
+.itile { display: inline-flex; align-items: center; justify-content: center; width: 54px; height: 54px; border-radius: 16px; flex: none; }
+.itile--s { width: 44px; height: 44px; border-radius: 13px; }
+.itile--peach { background: var(--peach); color: var(--peach-ink); }
+.itile--peri { background: var(--peri); color: var(--peri-ink); }
+.itile--lilac { background: var(--lilac); color: var(--lilac-ink); }
+.itile--mint { background: var(--mint); color: var(--mint-ink); }
+.itile--lemon { background: var(--lemon); color: var(--lemon-ink); }
+.itile--t { background: var(--t-soft); color: var(--t-ink); }
+
+/* Pills, chips, tags ----------------------------------------------------- */
+
+.pill { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 11px; border-radius: 10px; font-size: 13px; line-height: 1.2; font-weight: 600; }
+.pill--serving, .pill--ok { background: var(--mint); color: var(--mint-ink); }
+.pill--downloading { background: var(--lemon); color: var(--lemon-ink); }
+.pill--loading, .pill--waiting { background: var(--peri); color: var(--peri-ink); }
+.pill--paused, .pill--sent { background: var(--peach); color: var(--peach-ink); }
+.pill--offline, .pill--full { background: var(--steel); color: var(--steel-ink); }
+.pill--error, .pill--below { background: var(--rose); color: var(--rose-ink); }
+.pill--member { background: var(--lilac); color: var(--lilac-ink); }
+.sblock { display: inline-grid; gap: 4px; justify-items: start; min-width: 0; }
+
+.mchip { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 2px 10px; border-radius: 999px; background: var(--t-soft); color: var(--t-ink); font-size: 12.5px; font-weight: 600; }
+.mchip i { width: 8px; height: 8px; border-radius: 50%; background: var(--t); flex: none; }
+.mchip--dark { background: rgba(255, 255, 255, .14); color: var(--on); }
+.mchip--dark i { background: var(--t-lit); box-shadow: 0 0 10px var(--t-lit); }
+.tag { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 2px 9px; border-radius: 8px; background: var(--wash); color: var(--ink); font-size: 12.5px; font-weight: 500; }
+.tag--dark { background: rgba(255, 255, 255, .12); color: var(--on); }
+.tag--owner { background: var(--ink); color: #fff; }
+.tag--owner-dark { background: #fff; color: var(--ink); font-weight: 600; }
+.you { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: 6px; background: var(--volt); color: var(--volt-ink); font-size: 11.5px; font-weight: 700; }
+
+.av { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%; font-size: 12.5px; font-weight: 600; flex: none; }
+.av--0 { background: var(--ink); color: #fff; }
+.av--1 { background: var(--peach); color: var(--peach-ink); }
+.av--2 { background: var(--peri); color: var(--peri-ink); }
+.av--3 { background: var(--lilac); color: var(--lilac-ink); }
+.av--4 { background: var(--mint); color: var(--mint-ink); }
+.av--5 { background: var(--lemon); color: var(--lemon-ink); }
+.av--6 { background: var(--steel); color: var(--steel-ink); }
+
+/* Dotted meters ---------------------------------------------------------- */
+
+.seats { display: flex; flex-wrap: wrap; gap: 4px; }
+.seats i { width: 7px; height: 7px; border-radius: 50%; background: #dcdde1; }
+.seats i.on { background: var(--t, var(--ink)); }
+.seats--dark i { background: rgba(255, 255, 255, .24); }
+.seats--dark i.on { background: var(--volt); }
+.dprog { display: flex; justify-content: space-between; gap: 2px; }
+.dprog i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, .3); flex: none; }
+.dprog i.on { background: var(--volt); box-shadow: 0 0 6px rgba(243, 246, 107, .75); }
+.dprog--light i { background: #dcdde1; }
+.dprog--light i.on { background: var(--t, var(--ink)); box-shadow: none; }
+
+/* Tables ----------------------------------------------------------------- */
+
+.tblw { overflow-x: auto; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tbl thead th { padding: 0 14px 10px 0; font-size: 12.5px; font-weight: 500; text-align: left; white-space: nowrap; }
+.tbl tbody th, .tbl tbody td, .tbl tfoot td { padding: 10px 14px 10px 0; border-top: 1px solid var(--line); text-align: left; font-weight: 400; vertical-align: middle; }
+.tbl small { display: block; font-size: 12.5px; font-weight: 400; }
+.tbl b { font-weight: 600; }
+.tbl .act { width: 1%; padding-right: 0; text-align: right; white-space: nowrap; }
+.tbl .r { text-align: right; padding-right: 0; }
+.tbl tr.is-you > th, .tbl tr.is-you > td { background: var(--t-soft); }
+.tbl tr.is-you > th { border-radius: 14px 0 0 14px; padding-left: 8px; }
+.tbl tr.is-you > td:last-child { border-radius: 0 14px 14px 0; padding-right: 8px; }
+.tbl tr.group th { padding: 16px 0 6px; border-top: 0; font-size: 12.5px; font-weight: 600; }
+.tbl tbody:first-of-type tr.group th { padding-top: 4px; }
+.tbl--glass tbody th, .tbl--glass tbody td, .tbl--glass tfoot td { border-top-color: var(--on-line); }
+.who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.who__t { display: grid; gap: 1px; min-width: 0; }
+.who__n { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; letter-spacing: -.015em; }
+.who__s { font-size: 12.5px; font-weight: 400; }
+/* Pass and fail read in the icon; the words stay black. */
+.res { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13.5px; }
+.res--pass .ic { color: var(--mint-ink); }
+.res--fail .ic { color: var(--rose-ink); }
+.testing { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Memory bar */
+
+.segs { display: flex; gap: 3px; min-width: 0; }
+.segs__i { min-width: 0; display: grid; gap: 7px; }
+.segs__bar { display: block; height: 44px; border-radius: 12px; background: var(--t); }
+.segs__i--free .segs__bar { background: repeating-linear-gradient(135deg, rgba(13, 14, 18, .14) 0 2px, transparent 2px 7px); box-shadow: inset 0 0 0 1px var(--line); }
+.segs__cap { font-size: 12.5px; overflow-wrap: anywhere; }
+/* Spec §10: a caption under 56 px (the canvas's narrowest segment) breaks letter by letter. The item's own min-width: 0
+   would let its bar shrink under the caption, so the item follows the caption. */
+.segs__cap { min-width: 56px; }
+.segs__i { min-width: min-content; }
+.segs__cap b { display: block; font-weight: 600; }
+
+/* Empty line */
+
+.empty { padding: 22px; text-align: center; border: 1.5px dashed rgba(13, 14, 18, .16); border-radius: var(--r-l); }
+/* Spec §10: with no lan looms this line sits on the hero, so it brings its own ground and ink. */
+.empty { background: var(--card); color: var(--ink); }

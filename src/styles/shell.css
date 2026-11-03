@@ -1,87 +1,122 @@
-/* The window body: sidebar and main area. The OS window replaces the mockup's .window, .titlebar
-   and .page (mockup section 5). */
-.shell { height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+/* The hero, the top bar, the sheet, the deck, and the account menu and update panel. */
 
-/* 6 Sidebar --------------------------------------------------------------- */
+/* .sheet, .deck and .done have flex: 1 and need a flex-column parent, and no other rule styles .view, so short pages
+   would stop early. 100vh, as .main is that tall: a percentage would rest on each engine treating a stretched grid
+   item as definite. */
+.view { min-height: 100vh; display: flex; flex-direction: column; }
 
-.sidebar {
-  display: flex; flex-direction: column; gap: 26px; min-height: 0;
-  padding: 20px 14px 14px;
-  border-right: 1px solid var(--line);
+.hero { position: relative; isolation: isolate; overflow: hidden; color: var(--on); background: var(--night); padding: 16px var(--gutter) 108px; }
+.hero--flush { padding-bottom: 28px; }
+.hero--deep { padding-bottom: 196px; }
+.hero__art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 60% 50%; z-index: -2; display: block; }
+.hero__scrim {
+  position: absolute; inset: 0; z-index: -1;
+  background:
+    linear-gradient(180deg, rgba(6, 7, 11, .78) 0, rgba(6, 7, 11, .2) 84px, rgba(6, 7, 11, 0) 130px),
+    linear-gradient(90deg, rgba(6, 7, 11, .88) 0, rgba(6, 7, 11, .66) 34%, rgba(6, 7, 11, .3) 66%, rgba(6, 7, 11, .46) 100%),
+    linear-gradient(0deg, rgba(6, 7, 11, .72) 0, rgba(6, 7, 11, 0) 60%);
 }
-.logo { font: 300 25px/1 var(--font-logo); letter-spacing: -0.01em; color: var(--ink); padding: 2px 10px 0; }
-.nav { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
-.nav a {
-  display: flex; align-items: center; gap: 11px;
-  height: 40px; padding: 0 12px; border-radius: 12px;
-  color: var(--ink-2); font-size: 13.5px; font-weight: 500; text-decoration: none; white-space: nowrap;
-  transition: background-color 0.15s, color 0.15s;
-}
-.nav a:hover { background: var(--wash); color: var(--ink); }
-.nav a[aria-current] {
-  color: var(--ink);
-  background: linear-gradient(180deg, #fff, rgba(255, 255, 255, 0.78));
-  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(14, 28, 33, 0.06), 0 1px 2px rgba(18, 44, 54, 0.08), 0 6px 16px -6px rgba(18, 44, 54, 0.26);
-}
-.nav .icon { color: var(--ink-3); flex: none; }
-.nav a[aria-current] .icon { color: var(--accent); }
-.nav__badge { margin-left: 6px; }
-.nav__count { margin-left: auto; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.sidebar__foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
-.account-wrap { position: relative; }
-.account {
-  display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 16px;
-  border: 0; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
-}
-/* The account menu: a disclosure panel above the chip (below it in a top bar, section 14). */
-.account-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; display: grid; padding: 6px; border-radius: 16px; }
-.account-menu button {
-  height: 36px; padding: 0 12px; border: 0; border-radius: 11px; background: transparent; cursor: pointer;
-  text-align: left; font-size: 13.5px; font-weight: 500; color: var(--ink-2); transition: background-color 0.15s, color 0.15s;
-}
-.account-menu button:hover { background: var(--wash); color: var(--ink); }
-.account-menu button[aria-disabled='true'], .account-menu button[aria-disabled='true']:hover { background: transparent; color: var(--ink-3); cursor: default; }
-/* The version line and the update status (empty until a manual check). */
-.account-menu .hint { padding: 6px 12px; }
-.account-menu .hint:empty { padding: 0; }
-/* A downloaded update waits for Restart; in a top bar (section 14) it is an icon beside the avatar. */
-.update-chip__full { display: grid; gap: 8px; padding: 12px; border-radius: 16px; }
-.update-chip__full b { font-size: 13px; font-weight: 500; }
-.update-chip__icon { display: none; }
-.avatar {
-  width: 32px; height: 32px; border-radius: 50%; flex: none;
-  display: grid; place-items: center;
-  background: var(--you); color: #fff; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
-}
-.account__text { min-width: 0; display: grid; line-height: 1.3; }
-.account__text b { font-size: 13px; font-weight: 500; }
-.account__text span { font-size: 11.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.machine-line { display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
-.machine-line:hover { color: var(--ink); }
-.online { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.15); }
-.online.is-offline { background: var(--ink-3); box-shadow: none; }
+.hero__body { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 22px 36px; margin-top: 40px; }
+.hero__main { display: grid; gap: 16px; min-width: 0; }
+/* Spec §10: long titles stay off the art's bright middle. In vw, as .display's size is: a percentage would resolve
+   against this grid column, which shrinks with .hero__side. responsive.css lifts it once .hero__body is one column. */
+.hero__main { max-width: 56vw; }
+.hero__side { display: grid; gap: 10px; justify-items: end; align-self: end; min-width: 0; }
+.hero__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-top: 22px; }
+.eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; }
+.pipe { width: 1px; height: 14px; background: rgba(255, 255, 255, .34); }
+.info { display: grid; grid-template-columns: auto minmax(0, 210px); gap: 16px; padding: 12px 16px; border-radius: 16px; background: rgba(10, 11, 16, .5); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); font-size: 13.5px; line-height: 1.32; }
+.info b { font-weight: 600; font-size: 15px; }
 
-/* 14 Narrow windows: the sidebar becomes a top bar ----------------------------- */
+/* Top bar */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; min-height: 44px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--on); }
+.mark { display: block; width: 22px; height: 22px; fill: currentColor; flex: none; }
+.wordmark { font: 300 21px/1 var(--logo); letter-spacing: .005em; }
+.nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 20px; padding-left: 20px; border-left: 1px solid rgba(255, 255, 255, .3); font-size: 15px; font-weight: 500; }
+.nav a { display: inline-flex; align-items: center; gap: 6px; height: 36px; }
+.nav a:hover { box-shadow: inset 0 -2px 0 rgba(255, 255, 255, .5); }
+.nav a[aria-current] { font-weight: 600; box-shadow: inset 0 -2px 0 var(--volt); }
+.nav__n { font-size: 13px; font-variant-numeric: tabular-nums; }
+.badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--volt); color: var(--volt-ink); font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bar__end { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.mline { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.online { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 10px rgba(185, 242, 90, .8); flex: none; }
+.online--off { background: rgba(255, 255, 255, .4); box-shadow: none; }
+.acct { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 13px; font-weight: 600; color: var(--on); background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .22); }
+.upchip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 10px; border-radius: 12px; font-size: 13px; font-weight: 600; color: var(--volt-ink); background: var(--volt); border: 0; }
 
-/* shell.css loads before views.css and a media query adds no specificity, so .main and .view are
-   qualified by .shell to win over section 7. The explicit rows stop the two implicit auto rows from
-   sharing the free height, which would grow the top bar to half the window. */
-@media (max-width: 800px) {
-  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100vh; }
-  .sidebar { flex-direction: row; align-items: center; gap: 8px; padding: 8px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .logo { font-size: 21px; padding: 0 6px 0 4px; }
-  .nav { flex-direction: row; flex: 1; min-width: 0; gap: 2px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
-  .nav a { height: 34px; padding: 0 10px; gap: 7px; }
-  .nav__count { margin-left: 2px; }
-  .sidebar__foot { margin: 0; flex-direction: row; align-items: center; }
-  .account { padding: 3px; border-radius: 999px; }
-  .account-menu { top: calc(100% + 8px); bottom: auto; left: auto; width: 180px; }
-  .account__text, .machine-line, .update-chip__full { display: none; }
-  .update-chip__icon { display: inline-flex; }
-  .shell > .main { overflow: visible; }
-  .shell .view { padding: 24px 18px 34px; }
+/* Spec §10: the bar is the shell's, not each hero's. 16 + .bar's 44 = 60 px tall in all, and the margin lays it over the
+   hero by that much. z-index: .sheet has z-index: 1, so without one the bar can paint under it. */
+.topbar { position: sticky; top: 0; z-index: 20; margin-bottom: -60px; padding: 16px var(--gutter) 0; color: var(--on); }
+.topbar--solid { background: var(--night); }
+/* The sheet's numbers assume the bar inside the hero (16 + 44 + .hero__body's 40): this keeps the body at the canvas's
+   100 px instead of 4 px under the bar. */
+.hero { padding-top: 60px; }
+/* It stays one row, or a wrapped bar would cover the hero's text: the machine's name gives way first. */
+.topbar .bar, .topbar .bar__end, .topbar .nav { flex-wrap: nowrap; }
+.topbar .brand, .topbar .nav a, .upwrap, .acct-wrap { flex: none; }
+.topbar .nav a, .mline__t { white-space: nowrap; }
+.topbar .bar__end, .mline { min-width: 0; }
+.mline__t { overflow: hidden; text-overflow: ellipsis; }
+/* The sheet's ring for a dark ground; the menu inside the bar is white and keeps the default one (below). */
+.topbar :focus-visible { outline-color: var(--volt); }
+/* The verify-email line: solid over the hero too, edge to edge. Out of flow: in flow its height would move .main down,
+   and the clear bar would show the bare page. */
+.topbar__note { position: absolute; top: 100%; left: 0; right: 0; margin: 0; padding: 6px var(--gutter); background: var(--night-2); font-size: 13px; }
+.upwrap, .acct-wrap { position: relative; }
+
+@media (max-width: 1084px) {
+  .upchip { padding: 0 10px; }
+  .upchip__t { display: none; }
+}
+/* At the window's 720 px minimum the nav fits with these gaps, count and badge and chip included. It scrolls sideways
+   only past that (a longer count); the ring goes inside each link, because the overflow would cut it. */
+@media (max-width: 899px) {
+  .mline__t { display: none; }
+  .topbar .bar { gap: 14px; }
+  .topbar .nav { gap: 2px 12px; min-width: 0; padding-left: 14px; overflow-x: auto; scrollbar-width: none; }
+  .topbar .nav a:focus-visible { outline-offset: -2px; }
 }
 
-@media (max-width: 760px) {
-  .nav .icon { display: none; }
-}
+/* Glass */
+.gl { background: rgba(10, 11, 16, .5); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); border: 1px solid var(--on-line); border-radius: var(--r-l); color: var(--on); }
+.gl--deep { background: rgba(8, 9, 16, .64); }
+.gl-light { background: linear-gradient(155deg, rgba(255, 255, 255, .84), rgba(255, 255, 255, .62)); -webkit-backdrop-filter: blur(26px) saturate(170%); backdrop-filter: blur(26px) saturate(170%); border: 1px solid rgba(255, 255, 255, .7); box-shadow: 0 30px 80px -30px rgba(13, 30, 82, .55); color: var(--ink); }
+
+/* Sheet: pale work surface, its top edge overlapping the hero. */
+.sheet { position: relative; z-index: 1; flex: 1; display: flex; flex-direction: column; gap: 18px; margin-top: -76px; padding: 0 var(--gutter) 36px; background: linear-gradient(180deg, transparent 0, transparent 76px, var(--sheet) 76px); }
+.sheet--deep { margin-top: -164px; background: linear-gradient(180deg, transparent 0, transparent 164px, var(--sheet) 164px); }
+.sheet--flat { margin-top: 0; padding-top: 22px; background: var(--sheet); }
+.sec { display: grid; gap: 12px; }
+.sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; min-height: 30px; }
+.sec-head__t { display: flex; align-items: center; gap: 8px; }
+.sec-head--on { color: var(--on); }
+/* Spec §10: with no lan looms the sections ride up, and a dark heading would land on the hero. The ground is a shadow,
+   so nothing moves, and it can't be seen once the heading is on the sheet. */
+.sheet--deep .sec-head:not(.sec-head--on) { border-radius: var(--r-m); background: var(--sheet); box-shadow: 0 0 0 6px var(--sheet); }
+
+/* The deck: dark ground below the sheet, for what this machine gives. */
+
+.deck { position: relative; isolation: isolate; flex: 1; display: flex; flex-direction: column; gap: 16px; padding: 34px var(--gutter) 56px; overflow: hidden; color: var(--on); background: #070a18; }
+.deck__art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; display: block; }
+.cfgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 14px; }
+.cfg { display: grid; gap: 16px; padding: 20px 22px; border-radius: var(--r-xl); color: var(--on); min-width: 0; }
+.cfg__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.cfg__head h3 { font-size: 19px; font-weight: 600; letter-spacing: -.028em; }
+.cfg__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 16px 22px; }
+
+/* Account menu and update panel */
+
+.amenu { display: grid; gap: 6px; width: 260px; padding: 14px; border-radius: 18px; background: #fff; color: var(--ink); box-shadow: var(--lift); }
+.amenu button { display: flex; align-items: center; min-height: 38px; padding: 0 10px; border: 0; border-radius: 10px; background: none; font-weight: 500; text-align: left; }
+.amenu button:hover { background: var(--wash); }
+.upfull { display: grid; gap: 8px; width: 260px; padding: 14px; border-radius: 18px; }
+/* Both hang under their button in the bar. The canvas draws them on their own, on Foundations. */
+.amenu, .upfull { position: absolute; top: calc(100% + 8px); right: 0; }
+.upfull { background: var(--night-2); }
+.amenu :focus-visible { outline-color: var(--peri-ink); }
+/* Check for updates while one runs: it keeps focus, and stays black like all text on white. */
+.amenu button[aria-disabled='true'], .amenu button[aria-disabled='true']:hover { background: none; cursor: default; }
+/* The update status is empty until a manual check. It stays in the page for its aria-live, so this takes back its gap. */
+.amenu .hint:empty { margin-top: -6px; }

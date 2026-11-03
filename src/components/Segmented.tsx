@@ -15,7 +15,7 @@ interface SegmentedProps<T> {
   disabled?: boolean
 }
 
-/** Toggle buttons over a glass thumb that slides under the pressed one. */
+/** Toggle buttons; the sheet paints the pressed one. */
 export function Segmented<T extends string | number>({ label, value, options, onChange, className, disabled }: SegmentedProps<T>) {
   const groupRef = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLSpanElement>(null)
@@ -52,11 +52,13 @@ export function Segmented<T extends string | number>({ label, value, options, on
       role="group"
       aria-label={label}
     >
-      <span className="seg__thumb" ref={thumbRef} aria-hidden="true" />
+      {/* Nothing styles the thumb. Positioned here, or its inline width takes up room. */}
+      <span className="seg__thumb" ref={thumbRef} style={{ position: 'absolute' }} aria-hidden="true" />
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
+          className={option.value === value ? 'is-on' : undefined}
           aria-pressed={option.value === value}
           disabled={disabled}
           onClick={() => onChange(option.value)}

@@ -2,15 +2,17 @@
 
 Date: 2026-10-30. Status: approved for planning.
 
-- Mockup (design source for the app): `docs/design/shareloom-app-looms.html`, a standalone HTML
-  file (open it in a browser; views are routed by hash, e.g. `#machine`). The app follows it the way
-  the website follows `docs/design/shareloom-signin.html`: design changes go there first, then get
-  ported.
+- Design source for the app: `docs/design/woven-light/`, a snapshot of the canvas. Design changes go
+  on the canvas first, then get re-snapshotted there and ported. The old standalone mock,
+  `docs/design/shareloom-app-looms.html`, is superseded.
+- Owner-set minimums are gone: `docs/superpowers/specs/2026-11-03-give-what-you-choose-design.md`
+  (2026-11-03) replaced them with what each person chooses to give, and this document follows it.
+  Where the two disagree, that spec wins.
 - App repo: https://github.com/denislavprinov/shareloom-app (private).
 - Marked **[call]**: decisions made during design that the owner did not state. Everything else
   was stated by the owner.
-- Where the mockup and this document disagree, this document wins and the mockup gets corrected.
-  Model names, sizes and machine counts in the mockup are illustrative.
+- Where the design and this document disagree, this document wins. Model names, sizes and machine
+  counts in the design are illustrative.
 
 ## Intent
 
@@ -20,24 +22,25 @@ name for what the website calls a "pool".
 
 ## Terms
 
-- **Loom**: a group running one model. Has an owner, members, a participant cap and minimum requirements.
+- **Loom**: a group running one model. Has an owner, members and a participant cap. Its members' given memory adds up to `givenTotalTenths`.
 - **Owner**: the person who created the loom. Also a member.
 - **Member**: a person whose machine is in the loom. One machine per member per loom **[call]**.
 - **Machine**: one install of the desktop app on one computer, with a stable `machineId`.
 - **Join request**: a person's request to join a loom. Only the owner can approve it.
 - **Loom ID**: `LM-XXXX-XXXX`, 8 random Crockford base32 characters (`0-9A-Z` without `I L O U`). Shared to join private looms.
 - **Network mode**: `lan` (local network only) or `internet`. Chosen at creation and fixed afterwards **[call]**.
-- **Model configuration**: per machine, per loom: memory given, GPU cap, when to run, paused.
+- **Offer**: what a person chooses to give before they join: memory (1 GB up to their machine's limit on a split loom; the model's `memoryGB` on copies) and compute (10–100%, the duty-cycle GPU cap). Approval copies it to the member doc, and it doesn't change while they're in.
+- **Model configuration**: per machine, per loom: when to run, paused, and a mirror of the memory given and GPU cap kept only so a rollback works.
 
 ## Goals
 
 1. A desktop app (`shareloom-app`) people download from the website, for macOS (Apple Silicon), Windows x64 and Linux x64.
 2. **Discover**: see public looms, and local-network looms nearby. Join a private loom by loom ID.
-3. **Create a loom**: name, model, network mode, visibility, participant cap, minimum requirements (CPU, GPU, RAM, operating system, internet speed).
-4. **Join check**: before requesting, the app tests the machine (CPU, GPU, RAM, OS, download, upload, latency, plus the mode-specific check) and compares it to the loom's minimums. Only a machine that passes every check can send a request.
+3. **Create a loom**: name, model, network mode, visibility, participant cap, and what the creator gives.
+4. **Join check**: before requesting, the app tests the machine and shows the owner what it found (CPU, GPU, RAM, OS, download, upload, latency). Only the mode-specific check and Disk can stop a request. The person then chooses what they give and sends it as an offer.
 5. **Owner approval**: every join is a request the owner approves or declines. Never automatic.
 6. **My looms**: the looms a person belongs to, owns, or is waiting on.
-7. **This machine**: detected hardware, last speed test, and the model configuration per loom.
+7. **This machine**: detected hardware, last speed test, and per loom what was given (read-only), when to run and pause.
 8. **Use**: a member uses the loom's model from their own machine: a chat in the app, and a local OpenAI-compatible endpoint for their own tools.
 9. **Two network modes**:
    - **Local network**: only machines on the same local network can join. The model is split across members' machines by layers, so a loom can run a model bigger than any one machine. Loom traffic never leaves the local network.
@@ -69,51 +72,54 @@ name for what the website calls a "pool".
 ### Discover
 - **On this network**: local-network looms announced nearby (see LAN beacon). Public ones show name and model. Private ones are not listed; they are found by ID.
 - **Public looms**: internet-mode looms with `visibility == 'public'` and `status == 'open'`, newest first, from Firestore.
-- Each card: name, model, network chip, owner, members / cap, minimums, and this machine's state: `You qualify`, `Below minimum: <item>`, `Full`, `You're a member`, `Requested`.
-- Filter "Only looms I qualify for" uses the last machine probe and speed test.
+- Each card: name, model, network chip, owner, members / cap, on a split loom how much of the model's memory is given so far, and this machine's state: `You own this`, `You're a member`, `Request sent`, `A full copy won't fit`, `Not enough disk`, `Full` (`Full, N GB short` on a split loom), `Checking this machine`, `A full copy fits`, `You have N GB free`, `Less than 1 GB free`. A full loom shows no Join: seats are the owner's control.
+- Filter "Only looms that still need memory": split looms with a free seat whose given total doesn't cover the model yet.
 - **Join with ID**: validates the format, then reads the loom by ID and opens the join check.
 
 ### Join check and request
-- Checks: CPU cores, GPU (none / any / minimum VRAM), RAM, OS family, download Mbps, upload Mbps, latency ms; plus **Same network** (lan) or **Holds whole model** (internet copies: `usableModelMemoryGB >= model memoryGB`); plus **Disk** (free disk plus what's already here of the model ≥ model `sizeGB`, automatic, not owner-set) **[call]**.
-- Split internet looms: CPU, GPU, RAM, OS, download, upload, latency, Disk. No **Holds whole model**, no **Same network**. **Disk** for a split loom: free disk plus what's already here of the model ≥ `sizeGB + min(sizeGB, usableModelMemoryGB)` (the whole file plus the largest tensor-cache share this machine can be given) **[call]**. Copies and lan keep `sizeGB`.
+- Rows that can block: **Same network** (lan), **Holds whole model** (internet copies: `usableModelMemoryGB >= model memoryGB`) and **Disk** (free disk plus what's already here of the model ≥ the need, automatic) **[call]**. A limit under 1 GB also blocks ("This machine can't give 1 GB"). Rows that never block, shown for the owner: CPU cores, GPU, RAM, OS family, and on internet looms download Mbps, upload Mbps, latency ms.
+- Split internet looms have no **Holds whole model** and no **Same network**. **Disk** for a split internet loom: free disk plus what's already here of the model ≥ `sizeGB + min(sizeGB, giveGB)` (the whole file plus the tensor cache for the amount this person gives) **[call]**. Copies and lan keep `sizeGB`. Disk short at 1 GB blocks. Disk short only at the chosen amount keeps the person choosing, with Request disabled, and names the amount that fits.
 - Cards and the join check show "Internet · Split" for a split loom and "Internet" for copies **[call: copies keeps today's label]**. Discover's list query is unchanged: public open internet looms of both layouts.
-- Speed test runs against the Shareloom relay server (download, upload, round-trip) **[call]**. Lan looms have no speed minimums **[call]**: their check is Same network.
+- Speed test runs against the Shareloom relay server (download, upload, round-trip) **[call]**, on internet looms only. A failed test doesn't block: the rows read "Couldn't test" and the request goes with `speed: null`. Lan looms have no speed rows **[call]**: their check is Same network.
 - Same network passes when the LAN beacon of an online member machine of that loom is seen. No online member on the network: fail with "No machine from this loom is online on this network."
 - The local network is identified by a hash of the default gateway's MAC address and the subnet, not the Wi-Fi name (macOS hides the SSID without Location Services). The network name is shown only where the OS gives it freely **[call]**.
-- All pass: **Request to join**. The request stores a snapshot of the machine and check results so the owner sees them.
+- All blocking rows pass: the person chooses what they give, then **Request to join**. The request stores a snapshot of the machine, those rows as `checks`, and the `offer`, so the owner sees them. To change an offer, withdraw and ask again.
 - A person has at most one open request per loom. They can withdraw it. After a decline they can request again after 24 hours **[call]**. Leaving or being removed deletes their request doc, so they can request again.
 - The machine check is self-reported by the app; the owner's approval is the trust gate **[call]**.
 
 ### Approval
 - The owner sees requests in the loom's **Requests** tab (count badge there, on the loom's row in My looms, and on My looms in the sidebar).
-- Approve adds the member and increments the member count, atomically. Disabled when the loom is full: "Loom is full. Raise the cap or remove a member."
+- Each request shows its offer ("No offer (older app)" when it has none). Approve adds the member with that offer, increments the member count and adds the amount to the loom's total, atomically. If the request was re-sent since the owner looked, it refuses: "This request changed. Look again." Disabled when the loom is full: "Loom is full. Raise the cap or remove a member."
+- Nothing checks that the seats add up to the model. A loom may have every seat taken and still be short: the owner raises the cap, declines small offers or removes a small giver.
 - Decline marks the request declined.
 - The owner can remove a member. A member can leave. The owner can't leave; they transfer ownership to a member (immediate, no acceptance step; the old owner stays a member) **[call]** or close the loom.
-- Lowering the cap or raising minimums never removes current members.
+- Lowering the cap never removes current members. Remove asks first: "Remove {name}? Their machine stops serving this loom.", plus "That leaves it {n} GB short." when true.
+- What a person gave doesn't change while they're in: to change it they leave and ask again. An owner, who can't leave, can only transfer and then leave and rejoin, or close.
 
 ### Create
-- Fields: name (3–40 chars), short description (≤ 80 chars, optional), model (from the catalogue), network mode, layout (internet only), visibility (public / private), participant cap (2–64), minimums.
-- **Layout**: under **Internet**, a two-way choice **Copies** / **Split**, default **Copies** **[call]**; fixed after creation, like the network mode. Lan shows no choice (lan always splits). The speed minimums apply to both.
-- Internet copies: the minimums must guarantee usable memory ≥ the model's `memoryGB`, using the same rule as the probe: a VRAM minimum counts in full; a RAM minimum (no VRAM minimum) counts at 0.6. So the floor is `vramGB >= memoryGB`, or `ramGB >= ceil(memoryGB / 0.6)`, computed in integers to avoid float error: `ceil(round(memoryGB * 1000) / 600)` (12 GB → 20, not 21). The form offers "Set minimum to N GB". Hint: Macs count 75% of memory, other machines 60% of RAM or all of their VRAM.
-- Lan mode and internet split: no memory floor; the hint checks whether `cap × minimum memory ≥ model memoryGB` and shows the member count where the loom can start serving (for internet split never below 2). Internet split adds one short hint that answers are slower because every token crosses the internet.
-- The owner's machine must pass the loom's own check, and becomes the first member **[call]**.
+- Fields: name (3–40 chars), short description (≤ 80 chars, optional), model (from the catalogue), network mode, layout (internet only), visibility (public / private), participant cap (2–64), what the creator gives.
+- **Layout**: under **Internet**, a two-way choice **Copies** / **Split**, default **Split**; fixed after creation, like the network mode. Lan shows no choice (lan always splits).
+- Internet copies: "A full copy always takes X GB." When this machine's limit is under the model's `memoryGB`, Create warns, shows no Create link and refuses on submit.
+- Lan mode and internet split: the creator's amount starts at an equal share (`fairShareGB`), from 1 GB up to this machine's limit. There is no memory floor and no check that the seats add up: a note says what members must still bring ("It starts when members bring N GB more."). Over this machine's free memory warns and doesn't block. Disk short: "Not enough disk: N GB short."
+- Compute starts at 80%, on every layout.
+- The creator becomes the first member **[call]**. Create runs no speed test.
 - On create: the loom ID is shown with Copy.
 
 ### Loom detail
 - Header: name, model, network ("Internet · Split" for split internet looms), visibility, loom ID + Copy, members / cap.
 - **Overview**: members and their machines (name, city if given, device, status). Lan and internet split: a bar of which machine holds which layers. Internet copies: each machine as "Full copy" with its share of today's requests. In a split internet loom, online members outside the split show "Standing by" in the members table **[call: the label, and the table only]**, known from presence `standby`.
 - **Use**: chat; local endpoint URL, model name, API key (masked, reveal, copy), a curl snippet; hint that the serving machine can read prompts (in a split loom the head serves).
-- **Requests** (owner only), **Settings** (owner only: cap, visibility, minimums, transfer, close).
+- **Requests** (owner only), **Settings** (owner only: cap, visibility, transfer, close).
 
 ### This machine
-- Hardware: CPU model and cores, GPU model and VRAM (Apple: unified memory, of which 75% counts as GPU-usable), RAM, OS and version, free disk, local network name (when available), last speed test with Run again.
-- Per loom: memory to give (GB, ≤ usable memory, ≥ what the loom needs from this machine; a split internet loom follows the lan rule, not "at least the model's memory"), GPU cap (%), when to run (`always` / `plugged-in` / `idle`), pause. The loom's status shows the core's reason while idle ("Standing by", "Waiting for a head").
+- Hardware: CPU model and cores, GPU model and VRAM (Apple: unified memory), RAM, the limit (`usableModelMemoryGB`, shared by the looms running here), OS and version, free disk, local network name (when available), last speed test with Run again.
+- Per loom: "Memory given" and "GPU given" or "CPU given", read-only ("Set when you joined. To change it, leave the loom and ask to join again."; owner: "Set when you created this loom. It can't change."); when to run (`always` / `plugged-in` / `idle`), pause. The loom's status shows the core's reason while idle or paused ("Standing by", "Waiting for a head", "Needs 1.2 GB more online", "This loom waits until you pause one").
 - **Downloaded models** **[call]**: one row per model on this machine: name, size on disk, which of this person's looms use it, with total used and free disk. Model files stay until the person deletes them here: leaving, being removed or a loom closing deletes nothing, and a loom whose model is already here starts without a download. Delete asks first and is disabled ("In use by …") while a loom synced on this machine uses the model, paused or not. A `.part` no synced loom uses and a file outside the catalogue can be deleted the same way; a `.part` a synced loom uses can't.
 
 ### Use and serving
 - One local endpoint for all the person's looms: `http://127.0.0.1:4141/v1`, OpenAI-compatible (`/v1/models`, `/v1/chat/completions` with streaming). The `model` field is the loom ID; `/v1/models` lists the person's loom IDs. Requires a bearer API key generated per machine **[call]**.
 - **Internet copies**: a request goes to this machine if it holds the model and isn't paused or busy; otherwise to the online member machine with the lowest load. Streams back over the peer connection.
-- **Lan**: every member machine downloads the whole GGUF file, so any member can be head **[call]**. The loom has one **head** machine that runs `llama-server` with the other online members' `rpc-server`s as layer workers. Layers are assigned in proportion to the memory each machine gives (`givenMemoryGB`, published in presence). Every member's request goes to the head over the LAN. The head is elected with a Realtime Database transaction on `/head/{loomId}`: a machine claims it only if it is empty or its holder is offline; among candidates, the online member with the most given memory claims first (others wait 3 s). If the head goes offline, the claim is released by `onDisconnect`, a new head is elected and the model reloads **[call]**.
+- **Lan**: every member machine downloads the whole GGUF file, so any member can be head **[call]**. The loom has one **head** machine that runs `llama-server` with the other online members' `rpc-server`s as layer workers. Layers are assigned in proportion to the memory each machine gives (`givenMemoryGB`, from the member doc; presence only for a member not stamped yet). Every member's request goes to the head over the LAN. The head is elected with a Realtime Database transaction on `/head/{loomId}`: a machine claims it only if it is empty or its holder is offline; among candidates, the online member with the most given memory claims first (others wait 3 s). If the head goes offline, the claim is released by `onDisconnect`, a new head is elected and the model reloads **[call]**.
 - **Internet split**: runs like a lan loom (every member downloads the whole GGUF, head election on `/head/{loomId}` with the lan rule, layers in proportion to given memory, a reload when the head or a chosen worker is lost), with these differences:
   - Peers are reached through presence `nodeAddr` instead of mDNS, and RPC and requests run over iroh's internet paths, direct or through the relay **[call]**. The lan-only path rules apply to lan looms only; the relay is on while an internet loom of either layout is synced. Over a relay path, the relay's 2 MiB/s per-client cap bounds first loads and long prompts.
   - **Who can be chosen** **[call]**: online members whose presence state is neither `downloading` nor `paused` (`RuntimeLoom.peers[].ready`).
@@ -129,7 +135,7 @@ name for what the website calls a "pool".
 ## Architecture
 
 ### Components
-- **Desktop app** (`shareloom-app`): Tauri 2. UI in React 19 + TypeScript + Vite, same fonts and design tokens as the website (Poppins, Outfit wordmark, self-hosted via Fontsource). Rust core for hardware probing, LAN beacon, networking, model files, sidecar supervision and the local endpoint. Lives in the tray; closing the window hides it and serving continues.
+- **Desktop app** (`shareloom-app`): Tauri 2. UI in React 19 + TypeScript + Vite, the woven-light design's fonts and tokens (Geist, Doto numerals, Outfit wordmark, self-hosted via Fontsource). Rust core for hardware probing, LAN beacon, networking, model files, sidecar supervision and the local endpoint. Lives in the tray; closing the window hides it and serving continues.
 - **Inference engine** **[call]**: llama.cpp binaries as Tauri sidecars: `llama-server` (whole copy, and the lan and split internet head) and `rpc-server` (lan and split internet layer workers). GGUF model files.
 - **Peer transport** **[call]**: iroh (QUIC, ed25519 node identities, hole punching). Each machine has one iroh node key, stored in the app data dir. llama.cpp RPC and HTTP requests are tunnelled over iroh streams; no llama.cpp port listens on anything but `127.0.0.1`.
   - Lan mode: iroh with relays disabled and local discovery only; connections only to private addresses. A connection's later paths may also use a global IPv6 address inside the on-link prefix of one of this machine's own (non-VPN) interfaces, as on a dual-stack LAN with SLAAC: that traffic never leaves the local network. `rpc-server` workers use their local tensor cache (`-c`) so reloads after a head change are fast.
@@ -155,6 +161,8 @@ Timestamps are Firestore `Timestamp`. `uid` is the Firebase Auth uid.
 type OsFamily = 'macos' | 'windows' | 'linux';
 type NetworkMode = 'lan' | 'internet';
 
+// Legacy. Old looms keep it, and new looms write a stub that passes `validMinimums`, because an old app
+// reading a loom without it throws. The new app never reads it.
 interface Minimums {
   cpuCores: number;                         // physical cores
   gpu: 'none' | 'any' | 'vram';
@@ -173,7 +181,8 @@ interface MachineSnapshot {                 // what the probe found; also stored
   cpuModel: string; cpuCores: number;
   gpuModel: string | null; vramGB: number | null; unifiedMemory: boolean;
   ramGB: number;
-  usableModelMemoryGB: number;              // apple: 0.75 * ram; gpu: vram; cpu-only: 0.6 * ram
+  usableModelMemoryGB: number;              // the limit. apple: min(0.8 * ram, device total); accelerator: its total; none: 0.8 * ram;
+                                            // device list failed: apple 0.75 * ram, nvidia vram, else 0.6 * ram
   freeDiskGB: number;                       // in the app's model directory
   networkId: string | null;                 // hex(sha256(gateway MAC + subnet))[0..16]; null when offline
   networkName: string | null;               // only where the OS gives it without extra permissions
@@ -189,7 +198,7 @@ type MachineDoc = MachineSnapshot & { nodeId: string; createdAt: Timestamp; upda
 
 // users/{uid}/machines/{machineId}/configs/{loomId}   read/write: that user
 interface ModelConfig {
-  memoryGB: number; gpuCapPct: number;      // 10..100
+  memoryGB: number; gpuCapPct: number;      // 10..100; a mirror of the member doc's amounts, written only to keep rollback possible
   runWhen: 'always' | 'plugged-in' | 'idle';
   paused: boolean; updatedAt: Timestamp;
 }
@@ -204,7 +213,8 @@ interface LoomDoc {
   visibility: 'public' | 'private';
   cap: number;                              // 2..64, >= memberCount
   memberCount: number;                      // changed only in membership batches
-  minimums: Minimums;
+  minimums?: Minimums;                      // legacy, never read by the new app
+  givenTotalTenths?: number;                // int, tenths of a GB, sum of members' givenMemoryGB; missing reads as 0
   ownerUid: string; ownerName: string;
   status: 'open' | 'closed';
   createdAt: Timestamp; updatedAt: Timestamp;
@@ -218,6 +228,8 @@ interface MemberDoc {
   machine: Pick<MachineSnapshot, 'name' | 'os' | 'cpuModel' | 'gpuModel' | 'ramGB' | 'usableModelMemoryGB'>;
   city: string | null;
   joinedAt: Timestamp;
+  givenMemoryGB?: number;                   // both or neither; written once
+  computePct?: number;                      // int 10..100; the existing duty-cycle cap
 }
 
 // looms/{loomId}/requests/{uid}            one doc per person per loom
@@ -227,9 +239,10 @@ interface JoinRequestDoc {
   status: 'pending' | 'approved' | 'declined' | 'withdrawn';
   displayName: string; nodeId: string;
   machine: MachineSnapshot;
-  checks: Partial<Record<CheckId, { value: string; minimum: string; pass: boolean }>>;  // a map, so rules can test each key
+  checks: Partial<Record<CheckId, { value: string; minimum: string; pass: boolean }>>;  // a map, so rules can test each key; the blocking rows only
   allPass: true;
   createdAt: Timestamp; decidedAt: Timestamp | null;
+  offer?: { memoryGB: number; computePct: number };   // an old app sends none
 }
 type CheckId = 'cpu' | 'gpu' | 'ram' | 'os' | 'down' | 'up' | 'latency' | 'same-network' | 'whole-model' | 'disk';
 
@@ -262,11 +275,11 @@ can't read a loom's presence, the members table says "Unknown", not "Offline".
 ### Security invariants (Firestore rules, each covered by an emulator test)
 1. `users/**`: only that user.
 2. `looms/{id}` **get**: any signed-in user (knowing the ID is what grants access to a private loom). **list**: signed-in, and the query is constrained to `visibility == 'public' && status == 'open' && network == 'internet'`.
-3. Loom **create**: batched with `members/{ownerUid}` (role owner); `ownerUid == auth.uid`, `memberCount == 1`, valid ID format, cap 2..64, field types and bounds as above; `layout` is required and is `'copies'` or `'split'`, and `network == 'lan'` requires `split`; the internet memory floor holds for `copies` only.
-4. Loom **update** by owner only. `modelId`, `network`, `layout`, `createdAt` never change, and a doc without `layout` may not gain one; such a doc reads as `copies` (internet) or `split` (lan) for every check and stays updatable (leave, close, settings) **[call]**. `ownerUid` changes only to an existing member (transfer), batched with both member role changes. `cap >= memberCount`. `status` can go `open → closed` only.
-5. Request **create**: `auth.uid == {uid}`, status `pending`, loom open, user not a member, `allPass == true`, and each key present in `checks` has `pass == true`. Re-open (`declined → pending`) only when `decidedAt` is over 24 hours ago; `withdrawn → pending` any time. The checks are self-reported; the rule keeps honest apps honest and the owner's approval is the gate.
-6. Request **update** by requester: `pending → withdrawn` only. By owner: `pending → declined`, or `pending → approved` only when the same batch creates `members/{uid}` and sets `memberCount = memberCount + 1 <= cap` (checked with `getAfter`).
-7. Members **read**: members of the loom. **Create**: only via 3 or 6. **Delete**: owner removing a non-owner, or a member leaving, batched with `memberCount - 1` on the loom and deleting `requests/{uid}`. A non-owner may update the loom doc only to set `memberCount - 1` in that leave batch. **Update**: a member may change only their own `machineId`, `nodeId`, `machine`, `city`; role changes happen only in the transfer batch of 4.
+3. Loom **create**: batched with `members/{ownerUid}` (role owner); `ownerUid == auth.uid`, `memberCount == 1`, valid ID format, cap 2..64, field types and bounds as above; `layout` is required and is `'copies'` or `'split'`, and `network == 'lan'` requires `split`. `minimums` is optional, and valid when present. `givenTotalTenths` is an int when present, with no lower bound (it must never block a leave), and equals the owner's `givenMemoryGB` in tenths (0 with no amount). No memory floor: an owner's amount passes the same range as an offer (5).
+4. Loom **update** by owner only. `modelId`, `network`, `layout`, `createdAt` never change, and a doc without `layout` may not gain one; such a doc reads as `copies` (internet) or `split` (lan) for every check and stays updatable (leave, close, settings) **[call]**. `ownerUid` changes only to an existing member (transfer), batched with both member role changes. `cap >= memberCount`. `status` can go `open → closed` only. Owner settings can't change `memberCount`, `ownerName` or `givenTotalTenths`.
+5. Request **create**: `auth.uid == {uid}`, status `pending`, loom open, user not a member, `allPass == true`, and each key present in `checks` has `pass == true`. `offer` is optional (an old app sends none). When present it holds exactly `memoryGB` and `computePct`: `computePct` an int 10..100, and `memoryGB` from 1 to `machine.usableModelMemoryGB` on a split loom, or equal to the model's `memoryGB` on copies. Re-open (`declined → pending`) only when `decidedAt` is over 24 hours ago; `withdrawn → pending` any time, under the same checks. The checks and the machine's figures are self-reported; the rule keeps honest apps honest and the owner's approval is the gate.
+6. Request **update** by requester: `pending → withdrawn` only. By owner: `pending → declined`, or `pending → approved` only when the same batch creates `members/{uid}` holding exactly the request's offer (no amount when it has none) and sets `memberCount = memberCount + 1 <= cap` and `givenTotalTenths` up by that amount (checked with `getAfter`).
+7. Members **read**: members of the loom. **Create**: only via 3 or 6. `givenMemoryGB` and `computePct` are both present or both absent. **Delete**: owner removing a non-owner, or a member leaving, batched with `memberCount - 1` and that member's amount off `givenTotalTenths` on the loom and deleting `requests/{uid}`. A non-owner may update the loom doc only to set `memberCount - 1` and that exact total in that leave batch, or for the stamp below. An owner can drift their own loom's `memberCount` and total (a known gap); the member rules still stop any member create or delete without the matching change. **Update**: a member may change only their own `machineId`, `nodeId`, `machine`, `city`; role changes happen only in the transfer batch of 4. One more branch is the one-time stamp of a doc from before amounts: its own user may add `givenMemoryGB` and `computePct`, in the range of 5, batched with the loom's total up by exactly that amount and nothing else changed on the loom. So the amounts are write-once.
 8. Requests **read**: the requester (own doc) and the owner.
 9. Usage **write**: only `{uid}` own doc, only while a member. **Read**: members of the loom.
 9a. Collection-group reads of `members` and `requests` are allowed only for queries constrained to `uid == auth.uid` (and `requests` also to `ownerUid == auth.uid` for the owner's badge). `uid` must equal the doc id and `ownerUid` must equal the loom's owner on create; transfer updates `ownerUid` on open requests in the same batch.

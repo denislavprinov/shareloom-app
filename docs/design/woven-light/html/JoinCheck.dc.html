@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Join, choose what you give · Shareloom</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/4ab28630733e9216d66b43090a963a6c">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Doto:ROND,wght@1,400..900&family=Geist:wght@300..800&family=Outfit:wght@300&display=swap">
+<style>
+body{margin:0}
+a{color:inherit}
+</style>
+</helmet>
+<div class="app">
+<section class="hero"><img class="hero__art" src="/_blob/125594ec29fd017ddd64cd348e9d59be" alt=""><div class="hero__scrim"></div><header class="bar"><a class="brand" href="Discover.dc.html" aria-label="Shareloom"><svg class="mark" viewBox="0 0 25 25" aria-hidden="true"><circle cx="7.5" cy="2.5" r="2.1"></circle><circle cx="17.5" cy="2.5" r="2.1"></circle><circle cx="2.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="7.5" r="2.1"></circle><circle cx="12.5" cy="7.5" r="2.1"></circle><circle cx="17.5" cy="7.5" r="2.1"></circle><circle cx="22.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="12.5" r="2.1"></circle><circle cx="17.5" cy="12.5" r="2.1"></circle><circle cx="2.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="17.5" r="2.1"></circle><circle cx="12.5" cy="17.5" r="2.1"></circle><circle cx="17.5" cy="17.5" r="2.1"></circle><circle cx="22.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="22.5" r="2.1"></circle><circle cx="17.5" cy="22.5" r="2.1"></circle></svg><span class="wordmark">Shareloom</span></a><nav class="nav" aria-label="Main"><a href="Discover.dc.html" aria-current="true">Discover</a><a href="MyLooms.dc.html">My looms<span class="nav__n">4</span><span class="badge" aria-label="2 join requests waiting">2</span></a><a href="Create.dc.html">Create loom</a><a href="Machine.dc.html">This machine</a></nav><div class="bar__end"><a class="mline" href="Machine.dc.html"><span class="online" aria-hidden="true"></span>Mira’s MacBook Pro · Online</a><button type="button" class="acct" aria-label="Account: Mira Lindqvist">ML</button></div></header>
+<div class="hero__body"><div class="hero__main"><p class="eyebrow">Join a loom</p><h1 class="display">Tuesday Reading<br><span class="dim">Group</span></h1><div class="row"><span class="mchip mchip--dark t3"><i></i>Qwen3.8 27B</span><span class="tag tag--dark"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18.5a4.2 4.2 0 0 1-.6-8.3A5.6 5.6 0 0 1 17 8.8a4.8 4.8 0 0 1 .3 9.7z"></path></svg>Internet · Split</span><span class="tag tag--dark"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"></path></svg>Public</span></div></div>
+<dl class="gl" style="display: grid; grid-template-columns: auto auto auto; gap: 8px 24px; padding: 14px 18px; align-self: end"><div><dt class="hint">Owner</dt><dd style="font-weight: 600">Hannah Keller</dd></div><div><dt class="hint">Members</dt><dd style="display: grid; gap: 5px"><b class="num">1 / 3</b><span class="seats seats--dark" role="img" aria-label="1 of 3 seats taken"><i class="on"></i><i></i><i></i></span></dd></div><div><dt class="hint">Download <button type="button" class="q" aria-label="About the download" title="The whole Qwen3.8 27B file. Your machine holds the part you give.">?</button></dt><dd class="num" style="font-weight: 600">about 19 GB</dd></div></dl></div>
+<ul class="dials" aria-label="This machine at a glance"><li class="dialw"><span class="dial"><b>12</b><small>cores</small></span>CPU</li><li class="dialw"><span class="dial"><b>27</b><small>GB VRAM</small></span>GPU</li><li class="dialw"><span class="dial"><b>36</b><small>GB</small></span>RAM</li><li class="dialw"><span class="dial"><b>15.4</b><small>macOS</small></span>System</li><li class="dialw"><span class="dial dial--pass"><b>412</b><small>GB free</small></span>Disk</li><li class="dialw"><span class="dial"><b>480</b><small>Mbps</small></span>Download</li><li class="dialw"><span class="dial"><b>42</b><small>Mbps</small></span>Upload</li><li class="dialw"><span class="dial"><b>18</b><small>ms</small></span>Latency</li></ul></section>
+<div class="sheet">
+<section class="card t3" style="display: grid; gap: 18px"><div class="chead" style="margin: 0"><div class="chead__t"><h2 class="h">What you give</h2><button type="button" class="q" aria-label="About what you give" title="Your choice, before you join. Looms on this machine share up to 80% of RAM, and Macs stop at what the GPU can use. You can change this later on This machine.">?</button></div><span class="hint">Mira’s MacBook Pro · Apple M3 Pro, 36 GB</span></div>
+<div class="cfg__grid"><div class="field"><div class="rulerf__top"><label class="label" for="g-mem">Memory to give</label><output class="rulerf__v" for="g-mem">{{ memText }}</output></div><div class="ruler"><span class="ruler__fill" style="width: {{ memFill }}"></span><span aria-hidden="true" style="position: absolute; top: 2px; bottom: 2px; left: 12.9%; width: 2px; border-radius: 1px; background: var(--rose-ink)"></span><span class="ruler__mark" style="left: {{ memFill }}"></span><input type="range" id="g-mem" min="1" max="22" step="0.5" value="{{ mem }}" onChange="{{ onMem }}"></div><p class="hint">{{ memShare }}</p><sc-if value="{{ notOver }}" hint-placeholder-val="{{ true }}"><p class="hint">3.7 GB is free now. Other looms take 23.3 of 27 GB.</p></sc-if><sc-if value="{{ over }}" hint-placeholder-val="{{ false }}"><p class="hint hint--warn">Other looms take 23.3 of 27 GB. Past 3.7 GB this loom waits until you pause or lower one.</p></sc-if><div class="row row--between"><span class="hint">Suggested: 3.5 GB, what’s free here</span><button type="button" class="btn btn--line btn--s" onClick="{{ useSuggested }}">Use</button></div></div>
+<div class="field"><div class="rulerf__top"><label class="label" for="g-gpu">GPU to give<button type="button" class="q" aria-label="About the GPU you give" title="Shareloom never uses more of the GPU than this. On a machine with no GPU this is the CPU.">?</button></label><output class="rulerf__v" for="g-gpu">{{ gpuText }}</output></div><div class="ruler"><span class="ruler__fill" style="width: {{ gpuFill }}"></span><span class="ruler__mark" style="left: {{ gpuFill }}"></span><input type="range" id="g-gpu" min="10" max="100" step="5" value="{{ gpu }}" onChange="{{ onGpu }}"></div><p class="hint">Apple M3 Pro. Lower is easier on this machine, slower for the loom.</p></div></div>
+<div style="display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line)"><div class="rulerf__top"><h3 class="h h--s">The loom with you</h3><span class="num" style="font-weight: 600">{{ totalText }}</span></div><div class="segs" role="img" aria-label="{{ segLabel }}"><div class="segs__i t3" style="flex: 18 1 0"><span class="segs__bar" style="opacity: .5"></span><span class="segs__cap"><b>Hannah</b>18 GB</span></div><div class="segs__i t3" style="flex: {{ mem }} 1 0"><span class="segs__bar"></span><span class="segs__cap"><b>You</b>{{ memText }}</span></div><div class="segs__i segs__i--free" style="flex: {{ left }} 1 0; display: {{ leftDisplay }}"><span class="segs__bar"></span><span class="segs__cap"><b>Still needed</b>{{ leftText }}</span></div></div><p class="hint">{{ loomNote }}</p></div></section>
+<div class="result result--pass on-dark"><div><h2><svg class="ic ic--bold" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7"></path></svg>{{ resultHead }}</h2><p class="hint" style="margin-top: 6px">Downloads about 19 GB once approved. Hannah Keller sees what you offer.</p></div><div class="result__act"><button type="button" class="btn btn--glass"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.5H15"></path></svg>Run again</button><a class="go go--big" href="MyLooms.dc.html"><svg class="ic ic--bold" width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg>Request to join</a></div></div>
+<section class="card"><div class="chead"><div class="chead__t"><h2 class="h">This machine</h2><button type="button" class="q" aria-label="About the test" title="Shareloom tests this machine. Nothing is shared until you join. The owner sees these numbers with your request.">?</button></div><span class="hint">Mira’s MacBook Pro</span></div>
+<div class="tblw"><table class="tbl"><thead><tr><th scope="col">What</th><th scope="col">Your machine</th><th scope="col">Result</th></tr></thead><tbody><tr class="group"><th colspan="3" scope="colgroup">Has to fit</th></tr><tr><th scope="row"><b>Disk</b></th><td><b>412 GB free</b><small>Needs 38 GB: the model and its layer cache</small></td><td><span class="res res--pass"><svg class="ic ic--bold" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7"></path></svg>Fits</span></td></tr></tbody><tbody><tr class="group"><th colspan="3" scope="colgroup">Hardware, for the owner to see</th></tr><tr><th scope="row"><b>CPU</b></th><td><b>12 cores</b><small>Apple M3 Pro</small></td><td><span class="muted">Measured</span></td></tr><tr><th scope="row"><b>GPU</b></th><td><b>27 GB VRAM</b><small>Apple M3 Pro</small></td><td><span class="muted">Measured</span></td></tr><tr><th scope="row"><b>RAM</b></th><td><b>36 GB</b><small>Unified memory</small></td><td><span class="muted">Measured</span></td></tr><tr><th scope="row"><b>Operating system</b></th><td><b>macOS 15.4</b></td><td><span class="muted">Measured</span></td></tr></tbody><tbody><tr class="group"><th colspan="3" scope="colgroup">Internet speed, for the owner to see</th></tr><tr><th scope="row"><b>Download</b></th><td><b>480 Mbps</b></td><td><span class="muted">Measured</span></td></tr><tr><th scope="row"><b>Upload</b></th><td><b>42 Mbps</b></td><td><span class="muted">Measured</span></td></tr><tr><th scope="row"><b>Latency</b></th><td><b>18 ms</b></td><td><span class="muted">Measured</span></td></tr></tbody></table></div></section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1640}}'>
+class Component extends DCLogic {
+renderVals() {
+const s = this.state || {};
+const mem = s.mem ?? 2.5;
+const gpu = s.gpu ?? 80;
+const f = (x) => String(Math.round(x * 10) / 10);
+const NEED = 22.2, OTHERS = 18, FREE = 3.7, SUGGESTED = 3.5;
+const total = OTHERS + mem;
+const left = Math.max(0, Math.round((NEED - total) * 10) / 10);
+return {
+mem, gpu, left,
+memText: f(mem) + ' GB',
+gpuText: gpu + '%',
+memFill: (((mem - 1) / 21) * 100).toFixed(1) + '%',
+gpuFill: (((gpu - 10) / 90) * 100).toFixed(1) + '%',
+memShare: 'That’s ' + Math.round((mem / NEED) * 100) + '% of what the model needs.',
+over: mem > FREE,
+notOver: mem <= FREE,
+totalText: f(total) + ' of ' + f(NEED) + ' GB',
+leftText: f(left) + ' GB',
+leftDisplay: left > 0 ? 'grid' : 'none',
+segLabel: 'Hannah 18 GB, you ' + f(mem) + ' GB, still needed ' + f(left) + ' GB',
+loomNote: left > 0 ? 'One seat left after you. The loom needs ' + f(left) + ' GB more to start, and it can fill up and still be short.' : 'With you the loom has all it needs.',
+resultHead: 'You give ' + f(mem) + ' GB and ' + gpu + '% of the GPU',
+onMem: (e) => this.setState({ mem: Number(e.target.value) }),
+onGpu: (e) => this.setState({ gpu: Number(e.target.value) }),
+useSuggested: () => this.setState({ mem: SUGGESTED }),
+};
+}
+}
+</script>
+</body>
+</html>

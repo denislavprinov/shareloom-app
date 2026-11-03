@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Create loom · Shareloom</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/4ab28630733e9216d66b43090a963a6c">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Doto:ROND,wght@1,400..900&family=Geist:wght@300..800&family=Outfit:wght@300&display=swap">
+<style>
+body{margin:0}
+a{color:inherit}
+</style>
+</helmet>
+<div class="app">
+<section class="hero"><img class="hero__art" src="/_blob/125594ec29fd017ddd64cd348e9d59be" alt=""><div class="hero__scrim"></div><header class="bar"><a class="brand" href="Discover.dc.html" aria-label="Shareloom"><svg class="mark" viewBox="0 0 25 25" aria-hidden="true"><circle cx="7.5" cy="2.5" r="2.1"></circle><circle cx="17.5" cy="2.5" r="2.1"></circle><circle cx="2.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="7.5" r="2.1"></circle><circle cx="12.5" cy="7.5" r="2.1"></circle><circle cx="17.5" cy="7.5" r="2.1"></circle><circle cx="22.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="12.5" r="2.1"></circle><circle cx="17.5" cy="12.5" r="2.1"></circle><circle cx="2.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="17.5" r="2.1"></circle><circle cx="12.5" cy="17.5" r="2.1"></circle><circle cx="17.5" cy="17.5" r="2.1"></circle><circle cx="22.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="22.5" r="2.1"></circle><circle cx="17.5" cy="22.5" r="2.1"></circle></svg><span class="wordmark">Shareloom</span></a><nav class="nav" aria-label="Main"><a href="Discover.dc.html">Discover</a><a href="MyLooms.dc.html">My looms<span class="nav__n">4</span><span class="badge" aria-label="2 join requests waiting">2</span></a><a href="Create.dc.html" aria-current="page">Create loom</a><a href="Machine.dc.html">This machine</a></nav><div class="bar__end"><a class="mline" href="Machine.dc.html"><span class="online" aria-hidden="true"></span>Mira’s MacBook Pro · Online</a><button type="button" class="acct" aria-label="Account: Mira Lindqvist">ML</button></div></header>
+<div class="hero__body"><div class="hero__main"><p class="eyebrow">New loom<i class="pipe"></i>You own it and approve who joins</p><h1 class="display">Create <span class="dim">a loom</span></h1></div></div></section>
+<div class="sheet">
+<div class="create">
+<form class="create__form">
+<section class="card form"><h2 class="h">Loom</h2><div class="fields"><div class="field"><label class="label" for="f14">Name</label><input class="input" id="f14" value="Neukölln Writers’ Room" placeholder="Berlin Indie Hackers"></div><div class="field"><label class="label" for="f15">One-line description</label><input class="input" id="f15" value="Drafts and edits, Tuesday evenings." placeholder="What it’s for"></div></div></section>
+<section class="card form"><div class="chead__t"><h2 class="h">Model</h2><button type="button" class="q" aria-label="About models" title="Memory the model needs. Across the loom, or on each member with Copies.">?</button></div>
+<fieldset class="mcards"><legend class="sr">Model</legend><sc-for list="{{ models }}" as="m" hint-placeholder-count="6"><label class="{{ m.cls }}" for="{{ m.id }}"><input type="radio" name="create-model" id="{{ m.id }}" checked="{{ m.on }}" onChange="{{ m.choose }}"><sc-if value="{{ m.on }}" hint-placeholder-val="{{ false }}"><span class="mcard__tick" aria-hidden="true"><svg class="ic ic--bold" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7"></path></svg></span></sc-if><span class="two"><span>{{ m.a }}</span><span>{{ m.b }}</span></span><span style="display: grid; gap: 4px"><span class="dn dn--m"><small>~</small>{{ m.gb }}<small> GB</small></span><span class="mcard__meta">{{ m.dl }}</span></span></label></sc-for></fieldset></section>
+<section class="card form"><h2 class="h">Who can join</h2>
+<div class="field"><span class="label">Network</span><div class="row"><div class="seg " role="group"><button type="button" aria-pressed="false">Local network</button><button type="button" class="is-on" aria-pressed="true">Internet</button></div><span class="hint">Join from anywhere.</span><button type="button" class="q" aria-label="About Internet mode" title="Machines join from anywhere. Layout sets how they hold the model.">?</button></div></div>
+<div class="field"><span class="label">Layout</span><div class="row"><div class="seg " role="group"><button type="button" class="{{ copiesCls }}" aria-pressed="{{ copiesPressed }}" onClick="{{ setCopies }}">Copies</button><button type="button" class="{{ splitCls }}" aria-pressed="{{ splitPressed }}" onClick="{{ setSplit }}">Split</button></div><span class="hint">{{ layoutHint }}</span></div></div>
+<div class="field"><span class="label">Visibility</span><div class="row"><div class="seg " role="group"><button type="button" class="is-on" aria-pressed="true">Public</button><button type="button" aria-pressed="false">Private</button></div><span class="hint">Listed in Discover.</span></div></div>
+<div class="field"><div class="rulerf__top"><label class="label" for="r22">Participant cap</label><output class="rulerf__v" for="r22">{{ capText }}</output></div><div class="ruler"><span class="ruler__fill" style="width: {{ capFill }}"></span><span class="ruler__mark" style="left: {{ capFill }}"></span><input type="range" id="r22" min="2" max="64" value="{{ cap }}" onChange="{{ onCap }}"></div></div></section>
+<section class="{{ giveCls }}"><div class="chead" style="margin: 0"><div class="chead__t"><h2 class="h">What you give</h2><button type="button" class="q" aria-label="About what you give" title="There are no minimums. You choose, then each member chooses before they join. You can change this later on This machine.">?</button></div><span class="hint">Mira’s MacBook Pro · Apple M3 Pro, 36 GB</span></div>
+<div class="cfg__grid"><sc-if value="{{ split }}" hint-placeholder-val="{{ true }}"><div class="field"><div class="rulerf__top"><label class="label" for="g-mem">Memory to give</label><output class="rulerf__v" for="g-mem">{{ memText }}</output></div><div class="ruler"><span class="ruler__fill" style="width: {{ memFill }}"></span><span aria-hidden="true" style="position: absolute; top: 2px; bottom: 2px; left: {{ tickLeft }}; width: 2px; border-radius: 1px; background: var(--rose-ink)"></span><span class="ruler__mark" style="left: {{ memFill }}"></span><input type="range" id="g-mem" min="1" max="{{ memMax }}" step="0.5" value="{{ mem }}" onChange="{{ onMem }}"></div><p class="hint">{{ memShare }}</p><sc-if value="{{ over }}" hint-placeholder-val="{{ true }}"><p class="hint hint--warn">Other looms take 23.3 of 27 GB. Past 3.7 GB this loom waits until you pause or lower one.</p></sc-if><div class="row row--between"><span class="hint">{{ fairText }}</span><button type="button" class="btn btn--line btn--s" onClick="{{ useFair }}">Use</button></div></div></sc-if><sc-if value="{{ copies }}" hint-placeholder-val="{{ false }}"><div class="field"><div class="rulerf__top"><span class="label">Memory to give</span><span class="rulerf__v">{{ modelText }}</span></div><p class="hint">{{ copyText }}</p><sc-if value="{{ copyOver }}" hint-placeholder-val="{{ false }}"><p class="hint hint--warn">Other looms take 23.3 of 27 GB. This loom waits until you pause or lower one.</p></sc-if><sc-if value="{{ tooBig }}" hint-placeholder-val="{{ false }}"><p class="hint hint--warn">{{ tooBigText }}</p></sc-if></div></sc-if><div class="field"><div class="rulerf__top"><label class="label" for="g-gpu">GPU to give<button type="button" class="q" aria-label="About the GPU you give" title="Shareloom never uses more of the GPU than this. On a machine with no GPU this is the CPU.">?</button></label><output class="rulerf__v" for="g-gpu">{{ gpuText }}</output></div><div class="ruler"><span class="ruler__fill" style="width: {{ gpuFill }}"></span><span class="ruler__mark" style="left: {{ gpuFill }}"></span><input type="range" id="g-gpu" min="10" max="100" step="5" value="{{ gpu }}" onChange="{{ onGpu }}"></div><p class="hint">Apple M3 Pro. Lower is easier on this machine, slower for the loom.</p></div></div></section>
+<sc-if value="{{ canCreate }}" hint-placeholder-val="{{ true }}"><div style="padding: 6px 4px"><a class="go go--big" href="Created.dc.html"><svg class="ic ic--bold" width="38" height="38" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"></path></svg>Create loom</a></div></sc-if>
+</form>
+<aside class="create__side" aria-label="Preview"><p class="sec-head__t" style="min-height: 22px; color: var(--on); font-weight: 500">Preview in Discover</p>
+<article class="{{ lcCls }}"><header class="lc__top"><div><h3 class="lc__name">Neukölln Writers’ Room</h3><p class="lc__desc">Drafts and edits, Tuesday evenings.</p></div><span class="lc__tags"><span class="tag">{{ tag }}</span></span></header><div class="lc__meta"><span class="{{ chipCls }}"><i></i>{{ label }}</span><span>Mira Lindqvist</span></div><div class="lc__mid"><span class="itile itile--t" aria-hidden="true"><svg class="ic ic--bold" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 8.5 4.5-8.5 4.5L3.5 8z"></path><path d="m3.5 12 8.5 4.5 8.5-4.5"></path><path d="m3.5 16 8.5 4.5 8.5-4.5"></path></svg></span><div class="lc__seats"><span class="dn dn--m"><span class="sr">Members </span>1<small>/{{ cap }}</small></span><span class="seats" role="img" aria-label="{{ seatLabel }}"><sc-for list="{{ seatDots }}" as="d" hint-placeholder-count="3"><i class="{{ d.cls }}"></i></sc-for></span></div></div><div class="capacity" style="padding-top: 12px; border-top: 1px solid var(--line)"><sc-if value="{{ split }}" hint-placeholder-val="{{ true }}"><span class="dprog dprog--light" aria-hidden="true"><sc-for list="{{ meter }}" as="d" hint-placeholder-count="34"><i class="{{ d.cls }}"></i></sc-for></span></sc-if><div class="legend"><span>{{ legendA }}</span><span>{{ legendB }}</span></div></div><footer class="lc__foot"><span class="hint">Each machine sees what it can give</span><span class="btn btn--ink btn--s" aria-hidden="true">Join</span></footer></article>
+<section class="{{ capCls }}"><p class="capacity__t">{{ capTitle }} <button type="button" class="q" aria-label="About how this is counted" title="Members bring what they choose. Nothing checks that the seats add up to the model.">?</button></p><sc-if value="{{ split }}" hint-placeholder-val="{{ true }}"><div class="segs" role="img" aria-label="{{ segLabel }}"><div class="segs__i" style="flex: {{ mem }} 1 0"><span class="segs__bar"></span><span class="segs__cap"><b>You</b>{{ memText }}</span></div><div class="segs__i segs__i--free" style="flex: {{ left }} 1 0; display: {{ leftDisplay }}"><span class="segs__bar"></span><span class="segs__cap"><b>Still needed</b>{{ leftText }}</span></div></div></sc-if><p class="hint">{{ capHint }}</p><sc-if value="{{ split }}" hint-placeholder-val="{{ true }}"><p class="hint">Seats don’t promise memory. If every seat is taken and it’s still short, raise the cap or ask members to give more.</p></sc-if></section>
+</aside></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1900}}'>
+class Component extends DCLogic {
+renderVals() {
+const MODELS = [
+{ t: 't0', a: 'Qwen3', b: '8B', gb: 7.3, dl: '5 GB download' },
+{ t: 't1', a: 'Ministral 3', b: '14B', gb: 10.6, dl: '8.2 GB download' },
+{ t: 't2', a: 'gpt-oss', b: '20B', gb: 13.6, dl: '12.1 GB download' },
+{ t: 't3', a: 'Qwen3.8', b: '27B', gb: 22.2, dl: '19 GB download' },
+{ t: 't4', a: 'Mistral Small 3.2', b: '24B', gb: 27.4, dl: '25.1 GB download' },
+{ t: 't5', a: 'Qwen3', b: '32B', gb: 38, dl: '34.8 GB download' },
+];
+const LIMIT = 27, FREE = 3.7;
+const f = (x) => String(Math.round(x * 10) / 10);
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
+const s = this.state || {};
+const pick = s.model ?? 3;
+const m = MODELS[pick];
+const split = (s.layout ?? 'split') === 'split';
+const cap = s.cap ?? 3;
+const gpu = s.gpu ?? 80;
+const top = Math.min(LIMIT, Math.floor(m.gb * 2) / 2);
+const mem = clamp(s.mem ?? 18, 1, top);
+const fair = clamp(Math.round((m.gb / cap) * 2) / 2, 1, top);
+const left = Math.max(0, Math.round((m.gb - mem) * 10) / 10);
+const seatsLeft = cap - 1;
+const seatWord = seatsLeft === 1 ? 'seat' : 'seats';
+const tooBig = !split && m.gb > LIMIT;
+const given = split ? mem : m.gb;
+const label = m.a + ' ' + m.b;
+const meterOn = Math.min(34, Math.round((mem / m.gb) * 34));
+return {
+split, copies: !split, mem, gpu, cap, left,
+models: MODELS.map((x, i) => ({
+a: x.a, b: x.b, gb: x.gb, dl: x.dl, id: 'm' + i, on: i === pick,
+cls: 'mcard ' + x.t + (i === pick ? ' is-on' : ''),
+choose: () => this.setState({ model: i }),
+})),
+giveCls: 'card form ' + m.t,
+lcCls: 'lc ' + m.t,
+chipCls: 'mchip ' + m.t,
+capCls: 'card capacity ' + m.t,
+label,
+tag: split ? 'Internet · Split' : 'Internet',
+splitCls: split ? 'is-on' : '', copiesCls: split ? '' : 'is-on',
+splitPressed: split ? 'true' : 'false', copiesPressed: split ? 'false' : 'true',
+layoutHint: split ? 'Each machine holds the part it gives.' : 'A full copy on every machine.',
+capText: cap + ' people',
+capFill: (((cap - 2) / 62) * 100).toFixed(1) + '%',
+memMax: top,
+memText: f(mem) + ' GB',
+modelText: f(m.gb) + ' GB',
+memFill: (((mem - 1) / (top - 1)) * 100).toFixed(1) + '%',
+tickLeft: (((FREE - 1) / (top - 1)) * 100).toFixed(1) + '%',
+gpuText: gpu + '%',
+gpuFill: (((gpu - 10) / 90) * 100).toFixed(1) + '%',
+memShare: 'That’s ' + Math.round((mem / m.gb) * 100) + '% of what ' + label + ' needs.',
+over: split && mem > FREE,
+copyOver: !split && !tooBig && m.gb > FREE,
+tooBig,
+canCreate: !tooBig,
+copyText: 'A full copy always takes ' + f(m.gb) + ' GB.',
+tooBigText: 'A full copy takes ' + f(m.gb) + ' GB and this machine can use 27 GB. Use Split.',
+fairText: 'An equal share is ' + f(fair) + ' GB',
+seatDots: Array.from({ length: cap }, (_, i) => ({ cls: i === 0 ? 'on' : '' })),
+seatLabel: '1 of ' + cap + ' seats taken',
+meter: Array.from({ length: 34 }, (_, i) => ({ cls: i < meterOn ? 'on' : '' })),
+legendA: split ? f(mem) + ' of ' + f(m.gb) + ' GB given' : 'A full copy on each machine',
+legendB: split ? (left > 0 ? f(left) + ' GB to go' : 'Has enough') : f(m.gb) + ' GB',
+capTitle: split ? f(mem) + ' of ' + f(m.gb) + ' GB given' : 'A full copy on every machine',
+leftText: f(left) + ' GB',
+leftDisplay: left > 0 ? 'grid' : 'none',
+segLabel: 'You ' + f(mem) + ' GB, still needed ' + f(left) + ' GB',
+capHint: !split ? 'Each member gives about ' + f(given) + ' GB. A machine that can’t hold it can’t join.'
+: left > 0 ? 'It starts when members bring ' + f(left) + ' GB more. ' + seatsLeft + ' ' + seatWord + ' left.'
+: 'You cover the whole model. It runs on this machine until members join.',
+onCap: (e) => this.setState({ cap: Number(e.target.value) }),
+onMem: (e) => this.setState({ mem: Number(e.target.value) }),
+onGpu: (e) => this.setState({ gpu: Number(e.target.value) }),
+useFair: () => this.setState({ mem: fair }),
+setSplit: () => this.setState({ layout: 'split' }),
+setCopies: () => this.setState({ layout: 'copies' }),
+};
+}
+}
+</script>
+</body>
+</html>

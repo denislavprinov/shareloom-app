@@ -9,7 +9,7 @@ import { MachineProvider, useMachine } from '../views/common/MachineContext'
 import { useRoute } from './router'
 import { ROUTES } from './routes'
 import { SessionProvider, useSession } from './session'
-import { Sidebar } from './Sidebar'
+import { TopBar } from './TopBar'
 
 /** Signed in: the session, then this machine and the person's looms, the background work and the window shell. */
 export function SignedInShell({ user }: { user: User }) {
@@ -63,16 +63,17 @@ function Shell() {
   }, [route])
 
   return (
-    <div className="shell">
-      <Sidebar
+    <div className="shell app">
+      <TopBar
         route={route}
         myLoomsCount={ready ? mine.length : undefined}
         pendingRequests={pendingTotal}
         machine={probe ? { name: probe.name, online: probe.networkId !== null } : undefined}
-      />
+      >
+        {unverified && <p className="topbar__note">Check your inbox for a link to verify your email.</p>}
+      </TopBar>
       <main className="main" id="main" ref={mainRef}>
         <div className="view">
-          {unverified && <p className="eyebrow">Check your inbox for a link to verify your email.</p>}
           <View />
         </div>
       </main>

@@ -39,7 +39,7 @@ export function CopyButton({ text, what, size = 'sm' }: { text: string; what: st
   }
 
   return (
-    <button type="button" className={`btn btn--glass btn--${size}`} onClick={() => void copy()}>
+    <button type="button" className={`btn btn--glass btn--${size} btn--s`} onClick={() => void copy()}>
       <Icon name="copy" size={14} />
       <span className="lbl">{label}</span>
       {/* The space sits outside the hidden span, so the accessible name reads "Copy loom ID". */}

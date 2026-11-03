@@ -25,6 +25,7 @@ fn mock_app(data_dir: PathBuf) -> tauri::App<tauri::test::MockRuntime> {
         model_dir: data_dir.join("models"),
         log_dir: data_dir.join("logs"),
         models: vec![],
+        memory_limit_gb: 1000.0,
     };
     let runtime = tauri::async_runtime::block_on(Runtime::start_for_tests(
         dirs,
@@ -80,6 +81,40 @@ fn machine_identity_returns_camel_case_keys() {
     let mut keys: Vec<&str> = id.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["machineId", "nodeId"]);
+}
+
+/// `mock_app`'s engine doesn't exist here, so the device list fails and the probe says today's rule.
+#[test]
+fn machine_probe_returns_camel_case_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path().to_path_buf());
+    let probe = invoke(&app, "machine_probe", serde_json::json!({})).unwrap();
+    let mut keys: Vec<&str> = probe
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "cpuCores",
+            "cpuModel",
+            "freeDiskGB",
+            "gpuModel",
+            "machineId",
+            "name",
+            "networkId",
+            "networkName",
+            "os",
+            "osVersion",
+            "ramGB",
+            "unifiedMemory",
+            "usableModelMemoryGB",
+            "vramGB",
+        ]
+    );
 }
 
 /// A paused lan loom on a real model that isn't on disk: the gate comes before the download, so
@@ -150,6 +185,61 @@ fn split_loom_status_is_idle_waiting_for_head() {
     assert_eq!(first["error"], "Waiting for a head");
     assert_eq!(first["isHead"], false);
     assert!(first["layers"].is_null());
+}
+
+/// Puts the model on disk, syncs `split_loom` with `memory_gb` and returns its status.
+fn sync_split_loom(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    data_dir: &std::path::Path,
+    memory_gb: u32,
+) -> serde_json::Value {
+    // `is_ready` checks only that the file is there; without it the sync starts a real download.
+    let models = data_dir.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("qwen3-8b-q4km.gguf"), b"x").unwrap();
+    let mut loom = split_loom();
+    loom["config"]["memoryGB"] = memory_gb.into();
+    invoke(app, "runtime_sync", serde_json::json!({ "looms": [loom] })).unwrap();
+    let status = invoke(app, "runtime_status", serde_json::json!({})).unwrap();
+    status["looms"][0].clone()
+}
+
+#[test]
+fn a_failed_device_list_leaves_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path().to_path_buf());
+    invoke(&app, "machine_probe", serde_json::json!({})).unwrap();
+    // `mock_app`'s limit, not what the probe reports.
+    let loom = sync_split_loom(&app, dir.path(), 900);
+    assert_eq!(loom["state"], "idle");
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_probe_sets_the_limit_from_a_listed_device() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    // Where `mock_app` looks for its engine.
+    let engine_dir = dir.path().join("no-engine");
+    std::fs::create_dir_all(&engine_dir).unwrap();
+    let server = engine_dir.join("llama-server");
+    std::fs::write(
+        &server,
+        "#!/bin/sh\n\
+         echo 'Available devices:'\n\
+         echo '  Vulkan0: Fake (8192 MiB, 8000 MiB free)'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let app = mock_app(dir.path().to_path_buf());
+
+    let probe = invoke(&app, "machine_probe", serde_json::json!({})).unwrap();
+    assert_eq!(probe["vramGB"], 8.0);
+
+    let loom = sync_split_loom(&app, dir.path(), 12);
+    assert_eq!(loom["state"], "paused");
+    assert_eq!(loom["error"], "This loom waits until you pause one");
 }
 
 #[test]

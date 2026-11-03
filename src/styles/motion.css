@@ -1,7 +1,11 @@
-/* 15 Motion -------------------------------------------------------------------- */
+/* Reduced motion and transparency. */
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: 0s !important; }
-  .spin, .typing i { animation: none; }
-  .spinner { animation-duration: 1.6s; }
+  .spin, .dial--test::before, .typing__dots i { animation: none; }
+  .go .ic, .sw__t, .sw__t::after { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .gl, .gl--deep, .info { background: rgba(14, 15, 21, .94); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .gl-light { background: rgba(255, 255, 255, .96); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .seg--dark, .btn--glass, .dial { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }

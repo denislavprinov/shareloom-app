@@ -76,6 +76,136 @@ function setup() {
   }
 }
 
+describe('layout', () => {
+  it('main keeps the name "Welcome back"', () => {
+    render(<SignInScreen />)
+    expect(screen.getByRole('main', { name: 'Welcome back' })).toBeInTheDocument()
+    // The name needs the literal space before the <br>: without it, it reads "Welcomeback".
+    const title = screen.getByRole('heading', { level: 1, name: 'Welcome back' })
+    expect(title).toHaveClass('display')
+    expect(title.querySelector('br')).not.toBeNull()
+    expect(title.querySelector('.dim')).toHaveTextContent('back')
+  })
+
+  it('each mode titles the main in two lines, with its own lede', async () => {
+    const { user, tab } = setup()
+    expect(screen.getByText('Sign in to manage your machines and looms.')).toHaveClass('signin__lede')
+    await user.click(tab('Create account'))
+    expect(screen.getByRole('main', { name: 'Create your account' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 }).querySelector('.dim')).toHaveTextContent('account')
+    expect(screen.getByText('Lend your machine to a loom and use its model for free.')).toHaveClass('signin__lede')
+    await user.click(tab('Sign in'))
+    await user.click(screen.getByRole('button', { name: 'Forgot password?' }))
+    expect(screen.getByRole('main', { name: 'Reset your password' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 }).querySelector('.dim')).toHaveTextContent('password')
+  })
+
+  it('a mode switch moves focus to the new title', async () => {
+    const { user, tab } = setup()
+    await user.click(tab('Create account'))
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus()
+  })
+
+  it('the panel is .panel.gl-light on the sign-in art, and .spectrum is gone', () => {
+    const { container } = render(<SignInScreen />)
+    expect(screen.getByRole('main')).toHaveClass('panel', 'gl-light')
+    const art = container.querySelector('.signin > img.signin__art')
+    expect(art).toHaveAttribute('src', expect.stringContaining('signin'))
+    expect(art).toHaveAttribute('alt', '')
+    expect(container.querySelector('.signin > .signin__scrim')).not.toBeNull()
+    expect(container.querySelector('.spectrum')).toBeNull()
+  })
+
+  it('Remember me only in sign-in mode', async () => {
+    const { user, tab } = setup()
+    const remember = () => screen.queryByRole('checkbox', { name: 'Remember me' })
+    expect(remember()).toBeChecked()
+    expect(remember()?.closest('label')).toHaveClass('chk')
+    await user.click(tab('Create account'))
+    expect(remember()).toBeNull()
+    await user.click(tab('Sign in'))
+    expect(remember()).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Forgot password?' }))
+    expect(remember()).toBeNull()
+  })
+
+  it('an error shows in hint--warn', async () => {
+    const { user, email, submit, status } = setup()
+    await user.click(submit('Sign in'))
+    const error = status().querySelector('.hint--warn')
+    expect(error).toHaveTextContent('Enter a valid email address.')
+    expect(email()).toHaveAttribute('aria-invalid', 'true')
+    expect(email()).toHaveAttribute('aria-describedby', error?.id)
+    expect(email()).toHaveFocus()
+  })
+
+  it('Google status reads "Finish signing in in your browser."', async () => {
+    mockCommands({ google_sign_in: () => new Promise(() => {}) })
+    const { user, google, status } = setup()
+    await user.click(google())
+    expect(status().querySelector('.hint')).toHaveTextContent('Finish signing in in your browser.')
+    expect(status().querySelector('.hint--warn')).toBeNull()
+  })
+
+  it('the buttons follow the canvas: ink submit, line Google', () => {
+    const { submit, google } = setup()
+    expect(submit('Sign in')).toHaveClass('btn', 'btn--ink')
+    expect(google()).toHaveClass('btn', 'btn--line')
+  })
+
+  it('reset mode asks only for the email and has a way back', async () => {
+    const { user, tab, email, submit } = setup()
+    await user.click(screen.getByRole('button', { name: 'Forgot password?' }))
+    expect(screen.queryByLabelText('Password')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
+    expect(email()).toBeInTheDocument()
+    expect(submit('Send reset link')).toBeInTheDocument()
+    expect(tab('Sign in')).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'Back to sign in' }))
+    expect(submit('Sign in')).toBeInTheDocument()
+  })
+
+  it('create account keeps the password hint tied to its field', async () => {
+    const { user, tab, password } = setup()
+    await user.click(tab('Create account'))
+    const hint = screen.getByText('Use at least 8 characters.')
+    expect(hint).toHaveClass('hint')
+    expect(password()).toHaveAttribute('aria-describedby', hint.id)
+  })
+
+  it('the eye shows and hides the password', async () => {
+    const { user, password } = setup()
+    expect(password()).toHaveAttribute('type', 'password')
+    await user.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(password()).toHaveAttribute('type', 'text')
+    await user.click(screen.getByRole('button', { name: 'Hide password' }))
+    expect(password()).toHaveAttribute('type', 'password')
+  })
+
+  it('a request in flight locks the form with read-only and aria-disabled, never disabled', async () => {
+    const pending = deferred<UserCredential>()
+    vi.mocked(signInWithEmailAndPassword).mockReturnValue(pending.promise)
+    const { user, tab, email, password, submit, google } = setup()
+    await user.type(email(), 'mira@example.com')
+    await user.type(password(), 'pw')
+    await user.click(submit('Sign in'))
+    expect(email()).toHaveAttribute('readonly')
+    expect(password()).toHaveAttribute('readonly')
+    expect(submit('Sign in')).toHaveAttribute('aria-disabled', 'true')
+    expect(submit('Sign in')).toHaveAttribute('aria-busy', 'true')
+    expect(submit('Sign in')).toBeEnabled()
+    expect(google()).toHaveAttribute('aria-disabled', 'true')
+    // The result can't land under another mode.
+    await user.click(tab('Create account'))
+    expect(tab('Sign in')).toHaveAttribute('aria-pressed', 'true')
+
+    await act(async () => pending.resolve({ user: newUser } as UserCredential))
+    expect(email()).not.toHaveAttribute('readonly')
+    expect(submit('Sign in')).not.toHaveAttribute('aria-disabled')
+    expect(google()).not.toHaveAttribute('aria-disabled')
+  })
+})
+
 describe('email', () => {
   it('shows "Enter a valid email address." for "mira@"', async () => {
     const { user, email, submit, status } = setup()
@@ -121,7 +251,7 @@ describe('email', () => {
     await user.type(email(), 'mira@example.com')
     await user.click(submit('Send reset link'))
     expect(status()).toHaveTextContent('If an account exists for mira@example.com, a reset link is on its way.')
-    expect(status().querySelector('.msg--error')).toBeNull()
+    expect(status().querySelector('.hint--warn')).toBeNull()
   })
 
   it('Remember me off switches to session persistence', async () => {
@@ -166,7 +296,7 @@ describe('Google', () => {
     await user.click(google())
     await act(async () => {})
     expect(status()).toHaveTextContent('Finish signing in in your browser.')
-    expect(status().querySelector('.msg--error')).toBeNull()
+    expect(status().querySelector('.hint--warn')).toBeNull()
     expect(google()).toHaveAttribute('aria-busy', 'true')
 
     await act(async () => second.resolve({ idToken: 'second' }))

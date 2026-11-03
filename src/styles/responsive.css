@@ -1,0 +1,35 @@
+/* Narrow windows. Comes after every sheet it overrides: a media query adds no specificity. */
+
+@media (max-width: 900px) {
+  :root { --gutter: 18px; }
+  /* .hero__body is one column here: the cap in shell.css has nothing to clear. */
+  .hero__main { max-width: none; }
+  .hero__body, .dash, .use, .create, .mine, .signin { grid-template-columns: minmax(0, 1fr); }
+  .hero__side { justify-items: start; }
+  .rings { justify-content: flex-start; }
+  .tools { grid-template-columns: minmax(0, 1fr); }
+  .lrow { grid-template-columns: 44px minmax(0, 1fr); }
+  .lrow__cell, .lrow__act { grid-column: 2; justify-content: flex-start; }
+  .signin { padding: 18px 18px 28px; }
+  .netp { grid-template-columns: repeat(2, auto); }
+  /* One column: the preview falls under the form, onto the sheet, where its white label would disappear. */
+  .create__label { color: var(--ink); }
+}
+
+/* Spec §10: the Gauge's left column is under 340 px below about 1086. */
+@media (max-width: 1090px) {
+  .dash { grid-template-columns: minmax(0, 1fr); }
+  /* My looms: the four tiles are under 250 px here, too narrow for a 46 px "1,158" beside the icon. */
+  .tiles--mine .dn { font-size: 36px; }
+}
+/* Spec §10: My looms' rows get too tight beside the 300 px side column. */
+@media (max-width: 1060px) {
+  .mine { grid-template-columns: minmax(0, 1fr); }
+  /* The side column's cards go side by side under the rows: alone at this width, a Mesh's dots sit 29 px apart. */
+  .mine__side { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+}
+/* Spec §10: the members table loses its Machine column below 760. No class marks that column on the canvas; only the
+   members tables have .who, and Machine is always their second column. */
+@media (max-width: 759px) {
+  .tbl:has(.who) :is(th, td):nth-child(2) { display: none; }
+}

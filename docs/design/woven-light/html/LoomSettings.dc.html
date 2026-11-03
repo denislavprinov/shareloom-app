@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Loom, Settings · Shareloom</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/4ab28630733e9216d66b43090a963a6c">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Doto:ROND,wght@1,400..900&family=Geist:wght@300..800&family=Outfit:wght@300&display=swap">
+<style>
+body{margin:0}
+a{color:inherit}
+</style>
+</helmet>
+<div class="app">
+<section class="hero"><img class="hero__art" src="/_blob/6a2a3ffd177986e54efdb64e2dd11043" alt=""><div class="hero__scrim"></div><header class="bar"><a class="brand" href="Discover.dc.html" aria-label="Shareloom"><svg class="mark" viewBox="0 0 25 25" aria-hidden="true"><circle cx="7.5" cy="2.5" r="2.1"></circle><circle cx="17.5" cy="2.5" r="2.1"></circle><circle cx="2.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="7.5" r="2.1"></circle><circle cx="12.5" cy="7.5" r="2.1"></circle><circle cx="17.5" cy="7.5" r="2.1"></circle><circle cx="22.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="12.5" r="2.1"></circle><circle cx="17.5" cy="12.5" r="2.1"></circle><circle cx="2.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="17.5" r="2.1"></circle><circle cx="12.5" cy="17.5" r="2.1"></circle><circle cx="17.5" cy="17.5" r="2.1"></circle><circle cx="22.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="22.5" r="2.1"></circle><circle cx="17.5" cy="22.5" r="2.1"></circle></svg><span class="wordmark">Shareloom</span></a><nav class="nav" aria-label="Main"><a href="Discover.dc.html">Discover</a><a href="MyLooms.dc.html" aria-current="true">My looms<span class="nav__n">4</span><span class="badge" aria-label="2 join requests waiting">2</span></a><a href="Create.dc.html">Create loom</a><a href="Machine.dc.html">This machine</a></nav><div class="bar__end"><a class="mline" href="Machine.dc.html"><span class="online" aria-hidden="true"></span>Mira’s MacBook Pro · Online</a><button type="button" class="acct" aria-label="Account: Mira Lindqvist">ML</button></div></header>
+<div class="hero__body"><div class="hero__main"><p class="eyebrow"><span class="tag tag--owner-dark">Owner</span><i class="pipe"></i>Local network<i class="pipe"></i>Private</p><h1 class="display display--m">Berlin Indie <span class="dim">Hackers</span></h1><div class="row"><span class="mchip mchip--dark t5"><i></i>Qwen3 32B</span><span class="hint num">34.8 GB · 64 layers</span></div></div></div>
+<div class="hero__foot"><div class="seg seg--dark" role="group"><a href="LoomSplit.dc.html">Overview</a><a href="LoomUse.dc.html">Use</a><a href="LoomRequests.dc.html">Requests <span class="badge">2</span></a><a href="LoomSettings.dc.html" class="is-on" aria-current="true">Settings</a></div><div class="row"><span class="hint">Loom ID</span><span class="mono" style="font-size: 14px">LM-7K3Q-92XD</span><button type="button" class="btn btn--s btn--glass" aria-label="Copy loom ID"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"></path></svg>Copy</button></div></div></section>
+<div class="sheet">
+<div class="cols">
+<form class="card form t5"><h2 class="h">Who can join</h2>
+<div class="field"><span class="label">Visibility</span><div class="row"><div class="seg " role="group"><button type="button" aria-pressed="false">Public</button><button type="button" class="is-on" aria-pressed="true">Private</button></div><span class="hint">Joined by ID only.</span></div></div>
+<div class="field"><div class="rulerf__top"><label class="label" for="r7">Participant cap<button type="button" class="q" aria-label="About the cap" title="Can’t go below the 8 current members.">?</button></label><output class="rulerf__v" for="r7">10 people</output></div><div class="ruler"><span class="ruler__fill" style="width: 12.9%"></span><span class="ruler__mark" style="left: 12.9%"></span><input type="range" id="r7" min="8" max="64" value="10"></div></div>
+<p class="hint">Anyone can ask to join, with whatever their machine can give. You see their offer in Requests. If every seat is taken and the loom is still short, raise the cap.</p>
+<div class="row"><button type="button" class="btn btn--ink">Save changes</button></div></form>
+<div style="display: grid; gap: 14px; min-width: 0">
+<section class="card form"><h2 class="h">Ownership</h2>
+<div class="field"><label class="label" for="transfer-to">Transfer to</label><div class="copyf"><select class="input" id="transfer-to"><option>Jonas Weber</option><option>Lea Hoffmann</option><option>Priya Nair</option><option>Tomás Ruiz</option></select><button type="button" class="btn btn--line">Transfer</button></div></div>
+<div class="confirm confirm--plain"><span>Make Jonas Weber the owner? You stay a member.</span><button type="button" class="btn btn--line btn--s">Keep</button><button type="button" class="btn btn--ink btn--s">Transfer</button></div></section>
+<section class="card form"><h2 class="h">Close this loom</h2><div><button type="button" class="btn btn--danger">Close loom</button></div>
+<div class="confirm"><span>Stops Qwen3 32B for all 8 members.</span><button type="button" class="btn btn--line btn--s">Keep</button><button type="button" class="btn btn--ink btn--s">Close for everyone</button></div></section>
+</div></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1120}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

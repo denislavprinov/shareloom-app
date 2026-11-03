@@ -1,362 +1,273 @@
-/* 7 Shared view parts ------------------------------------------------------ */
+/* One section per screen. */
 
-.main { min-width: 0; min-height: 0; overflow: auto; container-type: inline-size; }
-.view { max-width: 1060px; padding: 30px 36px 48px; }
-.view-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px 24px; margin-bottom: 26px; }
-.title { display: flex; align-items: center; gap: 10px; }
-.title h1 { font-size: 28px; line-height: 1.12; letter-spacing: -0.03em; }
-h1:focus { outline: none; }
-.eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
-.head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.section { margin-top: 36px; }
-.section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
-.section-head h2, .h2 { display: flex; align-items: center; gap: 8px; font-size: 15.5px; letter-spacing: -0.01em; }
-.hint { font-size: 12.5px; color: var(--ink-3); }
+/* Discover card ---------------------------------------------------------- */
 
-/* Small label over a value: the default way to show a fact. */
-.kv { display: grid; align-content: start; gap: 1px; min-width: 0; }
-.kv > span:first-child, .kv dt { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
-.kv b, .kv dd { margin: 0; font-weight: 500; }
-.facts { display: flex; flex-wrap: wrap; gap: 14px 36px; margin: 0; }
-.facts dd { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 14px; }
+.lc { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; background: var(--card); border-radius: var(--r-xl); box-shadow: var(--lift); min-width: 0; }
+.lc__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.lc__name { font-size: 19px; font-weight: 600; letter-spacing: -.028em; line-height: 1.15; }
+.lc__desc { font-size: 13.5px; margin-top: 3px; }
+.lc__tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex: none; max-width: 46%; }
+.lc__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; }
+.lc__mid { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lc__seats { display: grid; gap: 8px; justify-items: end; min-width: 0; }
+.lc__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 2px; }
+/* The canvas's inline style on each card's capacity block. */
+.lc .capacity { padding-top: 12px; border-top: 1px solid var(--line); }
+.reqs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.reqs li { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.reqs span { flex: none; }
+.reqs .w { grid-column: 1 / -1; }
+.reqs .is-short { font-weight: 600; }
 
-.stats { display: flex; flex-wrap: wrap; gap: 18px 48px; margin: 0; }
-.stats dd { margin: 2px 0 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.stats dd small { font-size: 13px; font-weight: 500; color: var(--ink-3); letter-spacing: 0; }
+/* Discover's tools */
+.tools { display: grid; grid-template-columns: minmax(0, 1.3fr) auto minmax(0, 1fr); gap: 10px; align-items: stretch; margin-top: 24px; }
+.tool { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 8px 10px 8px 16px; min-width: 0; }
+.tool input[type='search'], .tool input[type='text'] { flex: 1 1 0; min-width: 0; height: 40px; border: 0; background: none; color: var(--on); font-size: 15px; outline-offset: 2px; }
+.tool input::placeholder { color: var(--on); opacity: 1; }
+.tool input { -webkit-appearance: none; appearance: none; }
+/* Page puts its foot in .hero__foot, a flex row with its own 22 px above; the canvas has .tools straight in .hero, so
+   it fills the row and keeps the canvas's 24 px. */
+.hero__foot > .tools { flex: 1 1 100%; margin-top: 2px; }
+/* The ID form's message, white on the hero under its box: the sheet starts 32 px below the tools, and a row inside
+   the box would push the other two tools' height. */
+form.tool { position: relative; }
+.tool__msg { position: absolute; top: calc(100% + 6px); left: 16px; font-size: 13px; }
+/* Discover's section heads: the network beside the heading. */
+.net-name { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
 
-.model {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 4px 11px 4px 9px; border-radius: 999px;
-  font-size: 12.5px; font-weight: 500; white-space: nowrap;
+/* My looms --------------------------------------------------------------- */
+
+.mine { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+.mine__side { display: grid; gap: 14px; min-width: 0; }
+.lrow { display: grid; grid-template-columns: 44px minmax(0, 1fr) 156px 58px auto; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+.lrow:first-of-type { border-top: 0; }
+.lrow__name { display: grid; gap: 7px; min-width: 0; }
+.lrow__name h3 { font-size: 16px; font-weight: 600; letter-spacing: -.02em; }
+.lrow__chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.lrow__cell { display: grid; gap: 4px; min-width: 0; }
+.lrow__k { font-size: 12px; }
+.lrow__served { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lrow__act { display: flex; gap: 6px; justify-content: flex-end; }
+.pillbtn { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 9px 0 4px; border-radius: 9px; border: 0; background: var(--volt); color: var(--volt-ink); font-size: 12.5px; font-weight: 600; }
+.pillbtn .badge { background: var(--volt-ink); color: var(--volt); }
+
+/* Mesh card: a download in progress, in its model's thread. */
+.mesh {
+  position: relative; display: grid; gap: 14px; padding: 18px 20px; border-radius: var(--r-xl); color: var(--on); overflow: hidden; min-height: 196px;
+  background:
+    linear-gradient(180deg, rgba(6, 7, 11, .42) 0, rgba(6, 7, 11, 0) 44%, rgba(6, 7, 11, .46) 100%),
+    radial-gradient(70% 60% at 52% 58%, #05070a 0, var(--t-deep) 46%, var(--t-mesh) 82%, var(--t-mesh-hi) 110%);
+  box-shadow: 0 30px 60px -32px var(--t-mesh);
 }
-.tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
-.tag .icon { width: 13px; height: 13px; }
-.tag--owner { color: var(--you); font-weight: 500; }
-.you-pill {
-  display: inline-block; padding: 0 6px; border-radius: 999px;
-  background: var(--you); color: #fff;
-  font-size: 10px; font-weight: 600; line-height: 16px; letter-spacing: 0.02em; vertical-align: 1px;
-}
-.meter { position: relative; display: block; height: 5px; min-width: 48px; border-radius: 999px; background: rgba(14, 28, 33, 0.08); overflow: hidden; }
-.meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--c, var(--accent)); }
-.members-meter { display: grid; grid-template-columns: auto auto minmax(48px, 1fr); align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.members-meter .icon { color: var(--ink-3); }
-.members-meter b { font-weight: 500; }
+.mesh__c { text-align: center; align-self: center; }
+/* The canvas's auto column follows the row's buttons, so a Requested row's one button sat its cells 29 px right of the
+   rest. Open and Use take 114 px, and the buttons' text is fixed. */
+.lrow { grid-template-columns: 44px minmax(0, 1fr) 156px 58px 116px; }
+/* The canvas's inline styles on the Waiting for you card and its link; `Go` and `Who` draw larger on their own.
+   Positioned: .mesh is, so its shadow otherwise paints over this card's top. */
+.waiting-card { position: relative; display: grid; gap: 12px; }
+.waiting-card .go { font-size: 17px; }
+.waiting-card .go .ic { width: 18px; height: 18px; }
+/* With no download and nobody waiting there's no side column: the rows take its 300 px. */
+.mine:not(:has(> .mine__side)) { grid-template-columns: minmax(0, 1fr); }
+/* A real amount ("23.3 of 27 GB") is wider than the canvas's "24 of 27 GB": when it doesn't fit beside the icon, its unit
+   drops under the number, whole. The padding is the space an inline-block's start loses. */
+.tiles--mine .dn--m { flex: 1 1 0; min-width: 0; white-space: normal; text-align: right; }
+.tiles--mine .dn--m small { display: inline-block; padding-left: .25em; }
+/* A count too long for the line moves under the icon rather than out of the tile. */
+.tiles--mine .tile__foot { flex-wrap: wrap; }
+.tiles--mine .dn { margin-left: auto; }
 
-/* The thread motif: a three-strand braid in the loom's colour, drawn with a mask. */
-.braid {
-  position: absolute; left: 24px; right: 24px; top: -6px; height: 12px;
-  background: var(--c); pointer-events: none; opacity: 0.9;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.2'%3E%3Cpath d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.62' transform='translate(16 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.36' transform='translate(32 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 48px 12px repeat-x, linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
-  -webkit-mask-composite: source-in;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.2'%3E%3Cpath d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.62' transform='translate(16 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3Cpath stroke-opacity='.36' transform='translate(32 0)' d='M-48 6Q-36 1-24 6T0 6T24 6T48 6T72 6T96 6'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 48px 12px repeat-x, linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent);
-  mask-composite: intersect;
-}
-/* A plain thread for list rows. */
-.thread { width: 3px; align-self: stretch; border-radius: 3px; background: var(--c); flex: none; }
+/* Loom: comb, gauge, stack, bars ----------------------------------------- */
 
-.net-chip { display: inline-flex; align-items: center; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 18px; color: var(--ink-2); background: var(--wash); white-space: nowrap; }
-.badge {
-  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 999px;
-  background: var(--ink); color: #f4f8f8; font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
-}
-.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--accent); background: rgba(11, 124, 118, 0.08); white-space: nowrap; }
-.pill-btn { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 3px; border: 0; border-radius: 999px; background: var(--wash); font-size: 12px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
-.pill-btn:hover { color: var(--ink); background: rgba(14, 28, 33, 0.07); }
+.comb-card { display: grid; gap: 10px; width: min(340px, 100%); padding: 14px 16px; }
+.comb { display: flex; align-items: flex-end; gap: 2px; height: 74px; }
+.comb i { flex: 1 1 0; min-width: 1.5px; border-radius: 1px; background: rgba(255, 255, 255, .42); }
+.comb i.b { margin-left: 4px; }
+.comb i.on { background: var(--volt); box-shadow: 0 0 8px rgba(243, 246, 107, .55); }
 
-/* Status of a machine in a loom. */
-.status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; white-space: nowrap; }
-.status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; flex: none; background: rgba(14, 28, 33, 0.22); }
-.status--serving::before { background: var(--accent); box-shadow: 0 0 0 3px rgba(11, 124, 118, 0.14); }
-.status--downloading::before, .status--loading::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
-.status--paused::before, .status--waiting::before, .status--unknown::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
-.status--offline, .status--unknown { color: var(--ink-3); }
-.presence-note { margin: 0 0 10px; }
-.status--error { color: var(--bad); }
-.status-block { display: grid; gap: 3px; min-width: 0; }
-.status-block .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.status-block .meter { max-width: 120px; }
+.gauge { position: relative; height: 222px; margin: 0 auto; width: 340px; max-width: 100%; }
+.gauge__t { position: absolute; left: 50%; top: 200px; width: 4px; height: 24px; margin-left: -2px; border-radius: 2px; transform-origin: 50% 0; background: #dfe0e4; }
+.gauge__t.alt { background: #c7c8ce; }
+.gauge__t.you { background: var(--t); }
+.gauge__t.head { background: var(--now); height: 36px; }
+.gauge__a { position: absolute; width: 32px; height: 32px; margin: -16px 0 0 -16px; font-size: 11px; box-shadow: 0 0 0 3px #fff; }
+.gauge__c { position: absolute; left: 0; right: 0; top: 104px; display: grid; justify-items: center; gap: 2px; text-align: center; }
 
-/* Stacked segment bar: model split by layer, memory by loom. */
-.segs { display: flex; gap: 3px; }
-.segs__item { --seg: var(--c); flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-.segs__bar { height: 12px; border-radius: 3px; background: var(--seg); }
-.segs__item:first-child .segs__bar { border-top-left-radius: 999px; border-bottom-left-radius: 999px; }
-.segs__item:last-child .segs__bar { border-top-right-radius: 999px; border-bottom-right-radius: 999px; }
-.segs__item.is-you { --seg: var(--you); }
-.segs__item.is-pending .segs__bar {
-  background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--seg) 60%, #fff) 0 4px, color-mix(in srgb, var(--seg) 22%, #fff) 4px 8px);
-}
-.segs__item.is-free .segs__bar { background: rgba(14, 28, 33, 0.06); }
-.segs__cap { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.segs__cap b { font-weight: 500; color: var(--ink); }
-.segs__item.is-you .segs__cap b { color: var(--you); }
-.segs-scale { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--ink-3); }
+/* A loom's tab: on the canvas these blocks are .sheet's own children, with its 18 px between them. */
+#tab-panel, .panel-gap { display: flex; flex-direction: column; gap: 18px; }
+.presence-note { margin-bottom: 10px; }
+/* The This machine tile right-aligns its status; StatusPill's own block starts on the left. */
+.tile__stack .sblock { justify-items: end; }
 
-/* Tables: hairlines between rows, no outer box. */
-.table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 11px 14px; vertical-align: middle; }
-th:first-child, td:first-child { padding-left: 0; }
-th:last-child, td:last-child { padding-right: 0; }
-thead th { font-size: 12px; font-weight: 500; color: var(--ink-3); padding-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-tbody tr + tr > * { border-top: 1px solid var(--line); }
-tbody th { font-weight: 500; }
+.stack { display: grid; grid-template-columns: 34px minmax(0, 1fr); column-gap: 12px; position: relative; }
+.stack__axis { display: flex; flex-direction: column; font-size: 13px; font-variant-numeric: tabular-nums; }
+.stack__blocks { display: grid; gap: 3px; }
+.sblk { display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding: 10px 14px; border-radius: 14px; min-width: 0; }
+.sblk__top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-weight: 600; letter-spacing: -.02em; font-size: 15px; }
+.sblk__rule { border-top: 1px dashed currentColor; opacity: .3; }
+.sblk__sub { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.sblk--a { background: var(--peri); color: var(--peri-ink); }
+.sblk--b { background: var(--lemon); color: var(--lemon-ink); }
+.sblk--c { background: var(--mint); color: var(--mint-ink); }
+.stack__now { position: absolute; left: 34px; right: 0; height: 2px; background: var(--now); }
+.stack__now::before { content: ''; position: absolute; left: 0; top: -6px; border-left: 9px solid var(--now); border-top: 7px solid transparent; border-bottom: 7px solid transparent; }
+.stack__nowl { position: absolute; left: 50%; transform: translateX(-50%); top: -8px; padding: 0 7px; border-radius: 6px; background: var(--now); color: #fff; font-size: 11.5px; font-weight: 700; line-height: 18px; }
 
-.empty { padding: 36px 0; text-align: center; color: var(--ink-3); }
-.field-msg { min-height: 0; font-size: 12.5px; color: var(--bad); }
-.field-msg:empty { display: none; }
+.bars { display: flex; align-items: flex-end; gap: 6px; height: 196px; }
+.bar1 { flex: 1 1 0; min-width: 0; display: grid; justify-items: center; align-content: end; gap: 6px; height: 100%; font-size: 11.5px; }
+.bar1 i { display: block; width: 100%; max-width: 34px; border-radius: 10px; background: linear-gradient(180deg, rgba(255, 255, 255, .2), rgba(255, 255, 255, .06)); }
+.bar1 b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.bar1.on i { background: var(--volt); box-shadow: 0 0 26px rgba(243, 246, 107, .7), 0 0 6px rgba(243, 246, 107, .8); }
+.bar1.on b { font-weight: 700; }
+/* Ten bars at 1180: 6 px gaps leave 31.8 px, and "Daniel" stuck out 1 px. */
+.bars { gap: 4px; }
+/* The auto track follows the name, so a long one widened its column past the bar, and with 13 bars ran into the next name. */
+.bar1 { grid-template-columns: minmax(0, 1fr); }
+.bar1 span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 8 Discover --------------------------------------------------------------- */
+/* Ring tile */
+.rings { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.ring { display: grid; justify-items: center; gap: 2px; width: 118px; padding: 12px 8px 10px; border-radius: 22px; }
+.ring__box { position: relative; width: 76px; height: 70px; }
+.ring__svg { position: absolute; inset: 0; width: 76px; height: 76px; transform: rotate(135deg); }
+.ring__bg, .ring__fg { fill: none; stroke-width: 6; stroke-linecap: round; }
+.ring__bg { stroke: rgba(255, 255, 255, .2); }
+.ring__fg { stroke: var(--volt); }
+.ring__fg--cyan { stroke: var(--cyan); }
+.ring__fg--lime { stroke: var(--lime); }
+.ring__v { position: absolute; inset: 0 0 4px 0; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.ring__l { font-size: 12.5px; font-weight: 500; }
 
-.join-id { display: flex; align-items: flex-start; gap: 8px; }
-.join-id__field { display: grid; gap: 4px; }
-.join-id .input { width: 156px; text-transform: uppercase; }
-.join-id .input::placeholder { text-transform: none; }
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin-bottom: 26px; }
-.search { position: relative; flex: 1 1 260px; max-width: 420px; }
-.search .icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
-.search .input { padding-left: 38px; }
-.net-name { display: inline-flex; align-items: center; gap: 8px; }
-.toolbar__count { margin-left: auto; font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+/* Join check: one dial per check, then the result, then the detail. */
 
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(286px, 1fr)); gap: 26px 20px; }
-.card { display: flex; flex-direction: column; gap: 14px; padding: 22px 20px 16px; border-radius: 22px; min-width: 0; }
-.card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.card__name { font-size: 16.5px; line-height: 1.25; letter-spacing: -0.015em; min-width: 0; }
-.card__tags { display: flex; align-items: center; gap: 8px; flex: none; }
-.card__desc { margin-top: 3px; font-size: 13px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 12.5px; color: var(--ink-3); }
-.placeholder { color: var(--ink-3); font-weight: 400; }
-.reqs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 12.5px; }
-.reqs li { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.reqs li span { color: var(--ink-3); margin-right: 4px; }
-.reqs li.is-short { color: var(--bad); }
-.reqs li.is-short span { color: inherit; opacity: 0.8; }
-.card__foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
-.state { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; min-width: 0; }
-.state .icon { flex: none; }
-.state--qualify { color: var(--accent); }
-.state--below { color: var(--bad); }
-.state--full, .state--requested, .state--unknown { color: var(--ink-3); }
-.state--requested .dot, .state--unknown .dot { --c: var(--ink-3); }
-.state--member, .state--owner { color: var(--you); }
-.state--member .dot, .state--owner .dot { --c: var(--you); }
+.dials { display: flex; flex-wrap: wrap; gap: 14px 12px; margin-top: 22px; }
+/* Page puts its foot in .hero__foot, which has the 22 px above already; the canvas has .dials straight in .hero. */
+.hero__foot > .dials { flex: 1 1 100%; margin-top: 0; }
+.dialw { display: grid; justify-items: center; gap: 7px; width: 98px; font-size: 12.5px; font-weight: 500; text-align: center; }
+.dial { position: relative; display: grid; align-content: center; justify-items: center; width: 92px; height: 92px; border-radius: 50%; background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .12); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: var(--on); }
+.dial::before { content: ''; position: absolute; inset: 3px; border-radius: 50%; color: rgba(255, 255, 255, .62); background: repeating-conic-gradient(currentColor 0 2.4deg, transparent 2.4deg 15deg); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px)); mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 calc(100% - 6px)); }
+.dial b { font-family: var(--dots); font-weight: 800; font-size: 25px; line-height: 1; letter-spacing: -.02em; }
+/* Spec §10: the rounded dots, as on .dn. */
+.dial b { font-variation-settings: 'ROND' 1; }
+.dial small { font-size: 11.5px; line-height: 1.2; }
+.dial--pass::before { color: var(--lime); }
+.dial--fail { border-color: rgba(255, 120, 140, .6); background: rgba(190, 24, 58, .34); }
+.dial--fail::before { color: #ff8fa3; }
+.dial--wait { background: none; }
+.dial--wait::before { color: rgba(255, 255, 255, .3); }
+.dial--test::before { color: var(--volt); animation: sl-spin 2.4s linear infinite; }
+.result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; padding: 20px 24px; border-radius: var(--r-xl); box-shadow: var(--lift); }
+.result h2 { display: flex; align-items: center; gap: 10px; font-size: 28px; font-weight: 600; letter-spacing: -.035em; line-height: 1.1; }
+.result--pass { background: var(--night-2); color: var(--on); }
+.result--fail { background: #fff; color: var(--ink); }
+.result--fail h2 .ic { color: var(--rose-ink); }
+.result__act { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.shorts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 14px; }
+.shorts b { font-weight: 600; }
+.shorts span { font-weight: 600; }
 
-/* 9 Join check ------------------------------------------------------------- */
-
-.summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 36px; margin-bottom: 34px; }
-.checks-head { margin-bottom: 8px; }
-.checks th[scope='row'] { width: 26%; }
-.checks td { width: 26%; }
-.checks td.res-cell { width: auto; }
-.checks td b { display: block; font-weight: 500; }
-.checks td small { display: block; font-size: 11.5px; color: var(--ink-3); }
-.checks tr.is-fail td:nth-child(2) b { color: var(--bad); }
-.checks .group th { padding-top: 22px; padding-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); border-top: 0; }
-.checks tbody:first-of-type .group th { padding-top: 14px; }
-.checks .group + tr > * { border-top: 0; }
-.testing, .waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-3); }
-.res { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; white-space: nowrap; }
-.res--pass { color: var(--accent); }
-.res--fail { color: var(--bad); }
-
-.result { margin-top: 30px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 18px 28px; }
-.result h2 { display: flex; align-items: center; gap: 10px; font-size: 19px; letter-spacing: -0.02em; }
-.result--pass h2 .icon { color: var(--accent); }
-.result--fail h2 .icon { color: var(--bad); }
-.result p { margin-top: 4px; }
-.result__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.result__actions .btn--primary { min-width: 200px; }
-.shortfalls { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
-.shortfalls b { font-weight: 500; }
-.shortfalls .gap { color: var(--bad); font-weight: 500; }
-
-/* 10 My looms --------------------------------------------------------------- */
-
-.rows { display: grid; }
-.row {
-  display: grid; align-items: center; gap: 12px 24px;
-  grid-template-columns: 3px minmax(170px, 1.6fr) minmax(110px, 0.8fr) minmax(150px, 1.1fr) minmax(92px, 0.5fr) auto;
-  padding: 18px 0;
-}
-.row + .row { border-top: 1px solid var(--line); }
-.row__name h3 { font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 6px; }
-.row__actions { display: flex; gap: 8px; justify-content: flex-end; }
-
-/* 11 Loom -------------------------------------------------------------------- */
-
-.loom-head { margin-bottom: 26px; }
-.loom-head .title { margin-bottom: 12px; }
-.loom-head .facts { margin-top: 22px; }
-.id-value { display: inline-flex; align-items: center; gap: 8px; }
-.tabs-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 30px; }
-.panel-gap > * + * { margin-top: 38px; }
-
-.members .is-you > * { background: color-mix(in srgb, var(--you) 5%, transparent); }
-.members th:first-child, .members td:first-child { padding-left: 10px; }
-.members th:last-child, .members td:last-child { padding-right: 10px; }
-.members .is-you .who { color: var(--you); }
-.who { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.members td { color: var(--ink-2); }
-.members td.share { color: var(--ink); white-space: nowrap; }
-.members td.share small { color: var(--ink-3); margin-left: 6px; }
-
-.members td.act { text-align: right; white-space: nowrap; }
-.req-list { display: grid; }
-.req { display: grid; grid-template-columns: minmax(140px, 0.6fr) minmax(0, 2fr) auto; gap: 12px 28px; align-items: start; padding: 18px 0; }
-.req + .req { border-top: 1px solid var(--line); }
-.req__who { display: grid; gap: 1px; min-width: 0; }
-.req__who b { font-weight: 500; font-size: 15px; }
-.req .facts { gap: 10px 26px; font-size: 13px; }
-.req .chips { grid-column: 2; }
-.req__actions { grid-column: 3; grid-row: 1 / 3; display: grid; justify-items: end; gap: 8px; }
-.req__btns { display: flex; gap: 8px; }
-.req__actions .hint { max-width: 190px; text-align: right; }
-
-.use-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 36px; align-items: start; }
-.chat { display: flex; flex-direction: column; padding: 14px 18px 16px; border-radius: 22px; }
-.chat__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; }
-.chat__log { list-style: none; margin: 0; padding: 10px 4px 16px 0; display: flex; flex-direction: column; gap: 14px; min-height: 300px; max-height: 470px; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; }
-.msg { display: flex; flex-direction: column; gap: 4px; max-width: 86%; }
-.msg--you { align-self: flex-end; align-items: flex-end; }
-.msg__who { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
-.bubble { padding: 9px 13px; border-radius: 16px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
-.msg--you .bubble { background: var(--ink); color: #f4f8f8; border-bottom-right-radius: 6px; }
-.msg--model .bubble { background: rgba(14, 28, 33, 0.045); border-bottom-left-radius: 6px; }
-.bubble code { font-family: var(--font-mono); font-size: 12.5px; padding: 1px 5px; border-radius: 6px; background: rgba(14, 28, 33, 0.07); }
-.typing { display: inline-flex; align-items: center; gap: 8px; padding: 13px 14px; }
+/* Use tab */
+.use { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+.chat { display: flex; flex-direction: column; gap: 14px; min-height: 480px; }
+.chat__log { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+/* Spec §10: the log scrolls, and the card keeps its height. A zero basis adds nothing to .chat's height, so it stays at
+   its min-height or its row's. */
+.chat__log { flex: 1 1 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.msg { display: grid; gap: 6px; justify-items: start; max-width: 82%; }
+.msg--you { align-self: flex-end; justify-items: end; }
+.msg__who { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 12px; }
+.msg__who i { width: 7px; height: 7px; border-radius: 50%; background: var(--t); }
+.bubble { padding: 12px 16px; border-radius: 18px; background: var(--sheet); line-height: 1.5; overflow-wrap: anywhere; }
+.msg--you .bubble { background: var(--ink); color: #fff; }
+.bubble code { font-family: var(--mono); font-size: .92em; }
+/* A reply with no words yet; the canvas doesn't draw it. .bubble's padding stays. The dots dim, the words never do. */
+.typing { display: inline-flex; align-items: center; gap: 8px; }
 .typing__dots { display: inline-flex; gap: 4px; }
-.typing__label { font-size: 12.5px; line-height: 1; color: var(--ink-2); }
-.typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); animation: blink 1s infinite; }
-.typing i:nth-child(2) { animation-delay: 0.15s; }
-.typing i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes blink { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
-.chat__form { display: flex; gap: 8px; }
-.chat__form .input { flex: 1; min-width: 0; }
-.api { display: grid; gap: 16px; }
-.api .field { display: grid; gap: 6px; }
-.copy-field { display: flex; gap: 6px; }
-.copy-field .input { flex: 1; min-width: 0; }
-.code {
-  margin: 0; padding: 11px 13px; border-radius: 12px;
-  background: rgba(14, 28, 33, 0.04);
-  font: 11.5px/1.6 var(--font-mono); color: var(--ink-2);
-  overflow-x: auto; white-space: pre;
-}
+.typing__dots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: sl-blink 1s infinite; }
+.typing__dots i:nth-child(2) { animation-delay: .15s; }
+.typing__dots i:nth-child(3) { animation-delay: .3s; }
+.typing__label { font-size: 12.5px; line-height: 1; }
+@keyframes sl-blink { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.composer { display: flex; gap: 8px; align-items: center; padding: 6px; border-radius: 16px; background: var(--sheet); }
+.composer input { flex: 1 1 0; min-width: 0; height: 40px; padding: 0 10px; border: 0; background: none; font-size: 14px; }
+.composer input::placeholder { color: var(--placeholder); opacity: 1; }
 
-.form-grid { display: grid; gap: 18px; }
-.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.field > label, .label, legend.label { display: flex; align-items: center; gap: 6px; padding: 0; font-size: 13px; font-weight: 500; color: var(--ink-2); }
-.field__top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.field__top output { font-size: 13px; font-weight: 600; }
-.field > .seg { align-self: flex-start; }
-.label-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.create__form .label-row, .settings .label-row { margin-bottom: 14px; }
-.field .label-row, .create__form .field .label-row, .settings .field .label-row { margin-bottom: 0; }
-.label-row > h2.h2 { margin: 0; }
-.mem-line { margin-bottom: 10px; font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.mem-line b { color: var(--ink); font-weight: 600; }
-.mem-note { margin-top: 8px; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; }
-.gpu-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.gpu-row .input-unit { width: 108px; }
-.os-row { display: flex; flex-wrap: wrap; gap: 8px 20px; padding-top: 2px; }
-.cap-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px; align-items: center; gap: 14px; }
-.form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; }
-.settings { max-width: 620px; }
-.settings .h2 { margin-bottom: 14px; }
-.inline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.inline-row .input { width: auto; min-width: 200px; }
-.confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 13.5px; }
+/* Requests */
+.reqc { display: grid; gap: 14px; }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; font-size: 14px; }
+.facts dt { font-size: 12.5px; }
+.facts dd { font-weight: 500; }
+.okchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.okchips li { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border-radius: 7px; background: var(--mint); color: var(--mint-ink); font-size: 12.5px; font-weight: 500; }
 
-/* 12 Create ------------------------------------------------------------------- */
+/* The Memory given card of a short loom: the canvas's inline grid. */
+.memgiven { display: grid; gap: 14px; }
+.memgiven .chead { margin: 0; }
+/* A removal's confirm is a row of its own, tight under the member it names. */
+.tbl tbody .tbl__confirm { padding: 0 0 10px; border-top: 0; }
 
-.create { display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 44px; align-items: start; }
-.create__form section + section { margin-top: 36px; }
-.create__form .h2 { margin-bottom: 14px; }
-.create__submit { margin-top: 34px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.create__submit .btn--primary { min-width: 220px; }
-.create__preview { position: sticky; top: 0; display: grid; gap: 22px; padding-top: 6px; }
-.preview-label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink-3); }
-.model-list { display: grid; gap: 6px; border: 0; margin: 0; padding: 0; }
-.model-opt {
-  position: relative;
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 1px 12px;
-  padding: 9px 14px; border-radius: 14px; cursor: pointer;
-  transition: box-shadow 0.15s, background-color 0.15s;
-}
-.model-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.model-opt .dot { grid-row: 1 / 3; }
-.model-opt__name { font-weight: 500; font-size: 14px; }
-.model-opt__meta { grid-column: 2; font-size: 12px; color: var(--ink-3); }
-.model-opt__need { grid-column: 3; grid-row: 1 / 3; text-align: right; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.model-opt:hover { background: var(--wash); }
-.model-opt:has(input:checked) {
-  background: color-mix(in srgb, var(--c) 5%, #fff);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, #fff), 0 8px 18px -12px rgba(18, 44, 54, 0.35);
-}
-.model-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.capacity { display: grid; gap: 8px; --c: var(--accent); }
-.capacity.is-short { --c: var(--bad); }
-.capacity__title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; }
-.capacity.is-ok .capacity__title .icon { color: var(--accent); }
-.capacity.is-short .capacity__title { color: var(--bad); }
-.capacity__legend { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.created { display: grid; gap: 14px; justify-items: start; }
-.created__mark { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--accent); }
-.created h2 { font-size: 22px; letter-spacing: -0.02em; }
-.created h2:focus { outline: none; }
-.id-box { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.id-box__id { font-size: 26px; font-weight: 600; letter-spacing: 0.04em; }
+/* Settings and Create */
+.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; border-radius: 14px; background: var(--rose); color: var(--rose-ink); font-size: 14px; }
+.confirm--plain { background: var(--wash); color: var(--ink); }
+/* Wash is 5% ink, for a white card: on the deck's glass the same black text needs a white ground. */
+.deck .confirm--plain { background: #fff; }
+.create { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.create__side { display: grid; gap: 12px; min-width: 0; }
+.create__form { display: grid; gap: 14px; min-width: 0; }
+/* The canvas's inline style: the label sits on the hero, in the 76 px the sheet leaves clear. */
+.create__label { min-height: 22px; color: var(--on); font-weight: 500; }
+/* Empty until a submit stops: it stays in the tree to be announced, and takes no room. */
+.create__msg:not(:empty) { margin-bottom: 10px; }
+.mcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 8px; }
+.mcard { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 18px; min-height: 142px; padding: 14px 16px; border-radius: var(--r-l); background: linear-gradient(170deg, #fff 30%, var(--t-soft) 130%); border: 1.5px solid var(--line); cursor: pointer; }
+.mcard input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.mcard.is-on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.mcard:focus-within { outline: 2px solid var(--peri-ink); outline-offset: 2px; }
+.mcard__tick { position: absolute; top: 12px; right: 12px; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: #fff; }
+.mcard__meta { font-size: 12.5px; }
+.capacity { display: grid; gap: 10px; }
+.capacity__t { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; letter-spacing: -.02em; }
+.legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; font-size: 12.5px; }
 
-/* 13 This machine ---------------------------------------------------------- */
+/* Created */
+.done { position: relative; isolation: isolate; flex: 1; display: flex; flex-direction: column; overflow: hidden; color: var(--on); background: var(--night); padding: 16px var(--gutter) 40px; }
+.done__c { flex: 1; display: grid; align-content: end; gap: 22px; padding-top: 48px; }
+/* The sheet's numbers assume the bar inside .done (16 + 44 + .done__c's 48), and the bar is the shell's now: this keeps
+   the content at the canvas's 108 px instead of 4 px under the bar, as `.hero` does in shell.css. */
+.done { padding-top: 60px; }
+.idbox { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; padding: 18px 22px; width: fit-content; max-width: 100%; }
 
-.spec { display: flex; flex-wrap: wrap; gap: 18px 44px; margin: 0; }
-.spec dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.25; font-variant-numeric: tabular-nums; }
-.spec dd small { display: block; font-size: 12px; font-weight: 400; color: var(--ink-3); letter-spacing: 0; }
-.speed { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 44px; }
-.speed .stats dd { font-size: 22px; }
-.speed__when { font-size: 12.5px; color: var(--ink-3); }
-.config { display: grid; grid-template-columns: 3px minmax(0, 1fr); gap: 0 22px; padding: 22px 0; }
-.config + .config { border-top: 1px solid var(--line); }
-.config__head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 18px; }
-.config__head h3 { font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 6px; }
-.config__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 36px; }
-.disk td.size { text-align: right; white-space: nowrap; }
-.disk tfoot td { padding-top: 12px; border-top: 1px solid var(--line); font-weight: 600; }
-.disk th small { display: block; font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
-.disk td.disk__action { text-align: right; white-space: nowrap; }
-.disk__action .hint { margin-right: 10px; }
-.disk__confirm > td { border-top: 0; padding-top: 0; }
-.section-head h2:focus { outline: none; }
-.disk td a { color: inherit; }
+/* Machine hero */
 
-/* Layouts that follow the width of the main area, not the window. */
-@container (max-width: 900px) {
-  .row { grid-template-columns: 3px minmax(0, 1fr) auto; }
-  .row__cells { grid-column: 2 / -1; }
-  .use-grid { grid-template-columns: minmax(0, 1fr); }
-}
-@container (min-width: 901px) {
-  .row__cells { display: contents; }
-}
-@container (max-width: 900px) {
-  .row__cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; }
-  .row__actions { grid-column: 3; grid-row: 1; }
-  .row .thread { grid-row: 1 / 3; }
-}
-@container (max-width: 760px) {
-  .create { grid-template-columns: minmax(0, 1fr); }
-  .create__preview { position: static; }
-  .req { grid-template-columns: minmax(0, 1fr) auto; }
-  .req .facts, .req .chips { grid-column: 1 / -1; }
-  .req__actions { grid-column: 2; grid-row: 1; }
-  .config__grid { grid-template-columns: minmax(0, 1fr); }
-  .checks th[scope='row'], .checks td { width: auto; }
-}
-@container (max-width: 620px) {
-  .members .col-city { display: none; }
-  .row__cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.netp { display: grid; grid-template-columns: repeat(3, auto); gap: 14px 22px; padding: 16px 18px; align-items: end; }
+.netp__k { font-size: 12.5px; margin-bottom: 4px; }
+.netp__foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+/* Not on the artboard: Local network (AGENTS.md's Network name) and a failed test's message take a row of their own.
+   A name isn't a number, so it stays out of Doto. */
+.netp__wide { grid-column: 1 / -1; }
+.netp__name { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.netp__k .tip { margin-left: 2px; }
+
+/* This machine's sheet and deck: the canvas's inline styles. */
+.mem-note { margin-top: 10px; }
+.files { margin-top: 10px; }
+.files .tblw { padding: 16px 22px; }
+/* The loom's name over its chips. A pill can't wrap, so the status beside them can't shrink past it: it stuck out of the card by 13 px at 1000. */
+.cfg__who { display: grid; gap: 8px; min-width: 0; }
+.cfg__head .sblock { min-width: min-content; }
+/* At most two columns, however wide the deck's one card gets: at four, the two figures sat in the left half of the row. */
+.deck .cfg__grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(200px, calc(50% - 11px))), 1fr)); }
+/* The three choices need more than half a card: in one column they wrapped into a box of two rows. */
+.cfg__when { grid-column: 1 / -1; }
+.cfg__when .seg { justify-self: start; }
+/* The five tiles are 213 px in a 1180 window and 190 at their narrowest, and a real "12 cores" was 2 px over beside the
+   icon. The gap gives a little, and a figure that still doesn't fit moves under the icon whole: at 190 px, with the basis
+   at 0 as on My looms, "24.04" stayed beside the icon and broke in two. Only a label with no version still has to wrap. */
+.tiles--5 .tile__foot { flex-wrap: wrap; gap: 8px; }
+.tiles--5 .dn { flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: right; }
+.tiles--5 .dn small { display: inline-block; padding-left: .25em; }
+/* In a nowrap cell, the reason ran into On disk and its button. Loom names can be long, so it wraps beside the button, in
+   a set width: a shrink-to-fit box here counts as its longest word when the table sizes the column, and pushes the button out. */
+.files__reason { display: inline-block; width: 170px; margin: 0 10px 0 14px; white-space: normal; text-align: right; vertical-align: middle; }

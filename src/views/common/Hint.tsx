@@ -5,7 +5,7 @@ export function Hint({ about, children }: { about: string; children: ReactNode }
   const id = useId()
   return (
     <span className="tip">
-      <button type="button" className="tip__btn" aria-label={`About ${about}`} aria-describedby={id}>?</button>
+      <button type="button" className="tip__btn q" aria-label={`About ${about}`} aria-describedby={id}>?</button>
       <span className="sr" role="tooltip" id={id}>{children}</span>
     </span>
   )

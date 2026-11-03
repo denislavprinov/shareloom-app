@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Loom, Use · Shareloom</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/4ab28630733e9216d66b43090a963a6c">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Doto:ROND,wght@1,400..900&family=Geist:wght@300..800&family=Outfit:wght@300&display=swap">
+<style>
+body{margin:0}
+a{color:inherit}
+</style>
+</helmet>
+<div class="app">
+<section class="hero"><img class="hero__art" src="/_blob/6a2a3ffd177986e54efdb64e2dd11043" alt=""><div class="hero__scrim"></div><header class="bar"><a class="brand" href="Discover.dc.html" aria-label="Shareloom"><svg class="mark" viewBox="0 0 25 25" aria-hidden="true"><circle cx="7.5" cy="2.5" r="2.1"></circle><circle cx="17.5" cy="2.5" r="2.1"></circle><circle cx="2.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="7.5" r="2.1"></circle><circle cx="12.5" cy="7.5" r="2.1"></circle><circle cx="17.5" cy="7.5" r="2.1"></circle><circle cx="22.5" cy="7.5" r="2.1"></circle><circle cx="7.5" cy="12.5" r="2.1"></circle><circle cx="17.5" cy="12.5" r="2.1"></circle><circle cx="2.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="17.5" r="2.1"></circle><circle cx="12.5" cy="17.5" r="2.1"></circle><circle cx="17.5" cy="17.5" r="2.1"></circle><circle cx="22.5" cy="17.5" r="2.1"></circle><circle cx="7.5" cy="22.5" r="2.1"></circle><circle cx="17.5" cy="22.5" r="2.1"></circle></svg><span class="wordmark">Shareloom</span></a><nav class="nav" aria-label="Main"><a href="Discover.dc.html">Discover</a><a href="MyLooms.dc.html" aria-current="true">My looms<span class="nav__n">4</span><span class="badge" aria-label="2 join requests waiting">2</span></a><a href="Create.dc.html">Create loom</a><a href="Machine.dc.html">This machine</a></nav><div class="bar__end"><a class="mline" href="Machine.dc.html"><span class="online" aria-hidden="true"></span>Mira’s MacBook Pro · Online</a><button type="button" class="acct" aria-label="Account: Mira Lindqvist">ML</button></div></header>
+<div class="hero__body"><div class="hero__main"><p class="eyebrow"><span class="tag tag--owner-dark">Owner</span><i class="pipe"></i>Local network<i class="pipe"></i>Private</p><h1 class="display display--m">Berlin Indie <span class="dim">Hackers</span></h1><div class="row"><span class="mchip mchip--dark t5"><i></i>Qwen3 32B</span><span class="hint num">34.8 GB · 64 layers</span></div></div></div>
+<div class="hero__foot"><div class="seg seg--dark" role="group"><a href="LoomSplit.dc.html">Overview</a><a href="LoomUse.dc.html" class="is-on" aria-current="true">Use</a><a href="LoomRequests.dc.html">Requests <span class="badge">2</span></a><a href="LoomSettings.dc.html">Settings</a></div><div class="row"><span class="hint">Loom ID</span><span class="mono" style="font-size: 14px">LM-7K3Q-92XD</span><button type="button" class="btn btn--s btn--glass" aria-label="Copy loom ID"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"></path></svg>Copy</button></div></div></section>
+<div class="sheet">
+<div class="use">
+<section class="card chat t5" aria-label="Try Qwen3 32B"><div class="chead" style="margin-bottom: 0"><span class="mchip t5"><i></i>Qwen3 32B</span><span class="row"><span class="hint">5 machines serving</span><button type="button" class="q" aria-label="About the chat" title="The machine that answers can read your prompt.">?</button></span></div>
+<ol class="chat__log"><li class="msg msg--you"><span class="msg__who">You</span><p class="bubble">Regex for a German postcode?</p></li><li class="msg msg--model"><span class="msg__who"><i></i>Qwen3 32B</span><p class="bubble"><code>^\d{5}$</code>. Keep it as text, or 01067 (Dresden) loses its leading zero.</p></li><li class="msg msg--you"><span class="msg__who">You</span><p class="bubble">Commit message: added retry with backoff to the webhook sender.</p></li><li class="msg msg--model"><span class="msg__who"><i></i>Qwen3 32B</span><p class="bubble">Retry webhook delivery with exponential backoff</p></li><li class="msg msg--you"><span class="msg__who">You</span><p class="bubble">Shorter?</p></li><li class="msg msg--model"><span class="msg__who"><i></i>Qwen3 32B</span><p class="bubble">Add backoff to webhook retries</p></li></ol>
+<form class="composer"><label class="sr" for="chat-input">Message Qwen3 32B</label><input id="chat-input" placeholder="Message Qwen3 32B" autocomplete="off"><button type="button" class="btn btn--ink btn--s"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>Send</button></form></section>
+<section class="card card--night on-dark form" aria-labelledby="api-title"><div class="chead__t"><h2 class="h" id="api-title">Local API</h2><button type="button" class="q" aria-label="About the local API" title="OpenAI-compatible. Listens on this machine; requests go to the loom.">?</button></div>
+<div class="field"><label class="label" for="api-endpoint">Endpoint</label><div class="copyf"><input class="input input--dark mono" id="api-endpoint" readonly="readonly" value="http://127.0.0.1:4141/v1"><button type="button" class="btn btn--s btn--glass" aria-label="Copy endpoint"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"></path></svg>Copy</button></div></div>
+<div class="field"><label class="label" for="api-model">Model</label><div class="copyf"><input class="input input--dark mono" id="api-model" readonly="readonly" value="LM-7K3Q-92XD"><button type="button" class="btn btn--s btn--glass" aria-label="Copy model"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"></path></svg>Copy</button></div></div>
+<div class="field"><label class="label" for="api-key">API key<button type="button" class="q" aria-label="About the API key" title="Lets apps on this machine use your looms. Keep it private.">?</button></label><div class="copyf"><input class="input input--dark mono" id="api-key" readonly="readonly" value="sl-4Qm9T••••••••••••Hn3"><button type="button" class="btn btn--s btn--glass" aria-label="Show API key"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg></button><button type="button" class="btn btn--s btn--glass" aria-label="Copy api key"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"></path></svg>Copy</button></div></div>
+<div class="field"><div class="row row--between"><span class="label">curl</span><button type="button" class="btn btn--s btn--glass" aria-label="Copy curl command"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"></rect><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"></path></svg>Copy</button></div><pre class="code" tabindex="0"><code>curl http://127.0.0.1:4141/v1/chat/completions \
+  -H &quot;Authorization: Bearer $SHARELOOM_API_KEY&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{&quot;model&quot;: &quot;LM-7K3Q-92XD&quot;, &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Hello&quot;}]}'</code></pre></div></section>
+</div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1080}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

@@ -42,14 +42,47 @@ afterEach(() => {
 const chip = () => screen.getByRole('button', { name: /Mira Lindqvist/ })
 
 describe('AccountMenu', () => {
-  it('shows initials, name and email on the chip', () => {
+  it('shows initials on the button, and name and email in the menu', async () => {
+    const user = userEvent.setup()
     render(<AccountMenu />)
-    expect(chip()).toHaveClass('account', 'glass', 'glass--chip')
-    expect(within(chip()).getByText('ML')).toHaveClass('avatar')
-    expect(within(chip()).getByText('Mira Lindqvist')).toBeInTheDocument()
-    expect(within(chip()).getByText('mira@example.com')).toBeInTheDocument()
+    expect(chip()).toHaveClass('acct')
+    expect(chip()).toHaveTextContent(/^ML$/)
     expect(chip()).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+
+    await user.click(chip())
+    const panel = document.getElementById(chip().getAttribute('aria-controls')!)!
+    expect(within(panel).getByText('Mira Lindqvist')).toBeVisible()
+    expect(within(panel).getByText('mira@example.com')).toBeVisible()
+    expect(within(panel).getByText('ML')).toHaveClass('av', 'av--0')
+  })
+
+  it('account menu is hidden until opened', async () => {
+    const user = userEvent.setup()
+    render(<AccountMenu />)
+    const panel = document.querySelector('.amenu')
+    expect(panel).toHaveAttribute('hidden')
+    expect(panel).not.toBeVisible()
+
+    await user.click(chip())
+    expect(panel).not.toHaveAttribute('hidden')
+    expect(panel).toBeVisible()
+  })
+
+  it('the account button keeps an aria-label with the person’s name', () => {
+    render(<AccountMenu />)
+    expect(chip()).toHaveAttribute('aria-label', 'Account: Mira Lindqvist')
+  })
+
+  it('keeps Check for updates inert while one is running', async () => {
+    upd.state = { kind: 'checking' }
+    const user = userEvent.setup()
+    render(<AccountMenu />)
+    await user.click(chip())
+    const check = screen.getByRole('button', { name: 'Check for updates' })
+    expect(check).toHaveAttribute('aria-disabled', 'true')
+    await user.click(check)
+    expect(checkForUpdates).not.toHaveBeenCalled()
   })
 
   it('opens, signs out, and closes on Escape with focus back on the chip', async () => {
@@ -58,7 +91,7 @@ describe('AccountMenu', () => {
     await user.click(chip())
     expect(chip()).toHaveAttribute('aria-expanded', 'true')
     const panel = document.getElementById(chip().getAttribute('aria-controls')!)
-    expect(panel).toHaveClass('account-menu', 'glass')
+    expect(panel).toHaveClass('amenu')
     expect(panel).toBeVisible()
 
     await user.click(within(panel!).getByRole('button', { name: 'Sign out' }))
@@ -109,7 +142,7 @@ describe('AccountMenu', () => {
   it('shows the version and checks for updates on click', async () => {
     const user = userEvent.setup()
     render(<AccountMenu />)
-    await user.click(screen.getByRole('button', { name: /mira@example\.com/ }))
+    await user.click(chip())
     expect(await screen.findByText('Version 0.3.0')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Check for updates' }))
     expect(checkForUpdates).toHaveBeenCalledWith({ manual: true })
@@ -123,7 +156,7 @@ describe('AccountMenu', () => {
     upd.state = state
     const user = userEvent.setup()
     const { container } = render(<AccountMenu />)
-    await user.click(screen.getByRole('button', { name: /mira@example\.com/ }))
+    await user.click(chip())
     expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent(text)
   })
 })

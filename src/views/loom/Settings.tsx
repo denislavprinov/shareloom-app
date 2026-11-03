@@ -1,43 +1,45 @@
-// A loom's Settings tab (owners): who can join, the minimums, handing the loom over and closing it.
+// A loom's Settings tab (owners): who can join, handing the loom over and closing it.
 import { useRef, useState, type FormEvent } from 'react'
 import type { CatalogueModel } from '../../catalogue/catalogue'
-import { meetsMemoryFloor, memoryFloor } from '../../checks/memory'
+import { threadOf } from '../../components/art'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
-import { isSplit } from '../../data/layout'
 import { closeLoom, transferOwnership, updateLoom } from '../../data/looms'
-import type { Loom, LoomDoc, Member, Minimums } from '../../data/types'
+import type { Loom, LoomDoc, Member } from '../../data/types'
 import { announce } from '../common/announce'
-import { Hint } from '../common/Hint'
-import { CapField, clampInt, clampMinimums, MinimumsFields } from '../common/MinimumsFields'
+import { CapField, clampInt } from '../common/CapField'
 
 type Visibility = LoomDoc['visibility']
 
 const VISIBILITY: SegmentedOption<Visibility>[] = [{ value: 'public', label: 'Public' }, { value: 'private', label: 'Private' }]
 const VIS_HINT: Record<Visibility, string> = { public: 'Listed in Discover.', private: 'Joined by ID only.' }
-const DEFAULT_LINE = 'Current members stay, even below new minimums.'
 
 export function Settings({ loom, model, members }: { loom: Loom; model: CatalogueModel; members: Member[] }) {
   return (
-    <>
-      <SettingsForm loom={loom} model={model} />
-      <section className="section settings">
-        <h2 className="h2">Ownership</h2>
-        <Transfer loom={loom} members={members} />
-        <CloseLoom loom={loom} model={model} />
-      </section>
-    </>
+    <div className="cols">
+      <SettingsForm loom={loom} />
+      <div style={{ display: 'grid', gap: 14, minWidth: 0 }}>
+        <section className="card form">
+          <h2 className="h">Ownership</h2>
+          <Transfer loom={loom} members={members} />
+        </section>
+        <section className="card form">
+          <h2 className="h">Close this loom</h2>
+          <CloseLoom loom={loom} model={model} />
+        </section>
+      </div>
+    </div>
   )
 }
 
-/** Visibility, cap and minimums, saved together. The values sent are the ones the rules accept. */
-function SettingsForm({ loom, model }: { loom: Loom; model: CatalogueModel }) {
+/** Visibility and cap, saved together. The values sent are the ones the rules accept. */
+function SettingsForm({ loom }: { loom: Loom }) {
   const [visibility, setVisibility] = useState(loom.visibility)
   const [cap, setCap] = useState(loom.cap)
-  const [minimums, setMinimums] = useState(loom.minimums)
   const [line, setLine] = useState<{ text: string; warn: boolean } | null>(null)
   const [saving, setSaving] = useState(false)
   const inFlight = useRef(false)
   const minCap = Math.max(2, loom.memberCount)
+  const thread = threadOf(loom.modelId)
 
   /** A change makes the last message stale. */
   const edit = <T,>(set: (v: T) => void) => (v: T) => {
@@ -49,31 +51,16 @@ function SettingsForm({ loom, model }: { loom: Loom; model: CatalogueModel }) {
     announce(text)
   }
 
-  const problemOf = (m: Minimums): string | null => {
-    if (m.os.length === 0) return 'Pick at least one operating system.'
-    if (!isSplit(loom) && !meetsMemoryFloor(m, model.memoryGB)) {
-      return `Set the minimum memory to ${memoryFloor(m.gpu, model.memoryGB).gb} GB or more.`
-    }
-    return null
-  }
-
   async function save(e: FormEvent) {
     e.preventDefault()
     if (inFlight.current) return
-    // Enter submits without a blur, so a typed number may still be out of range.
+    // A member joining since the slide can raise the minimum above the amount held here.
     const nextCap = clampInt(cap, minCap, 64)
-    const next = clampMinimums(minimums, loom.network)
     setCap(nextCap)
-    setMinimums(next)
-    const problem = problemOf(next)
-    if (problem) {
-      say(problem, true)
-      return
-    }
     inFlight.current = true
     setSaving(true)
     try {
-      await updateLoom(loom.id, { visibility, cap: nextCap, minimums: next })
+      await updateLoom(loom.id, { visibility, cap: nextCap })
       say('Saved. Current members stay.', false)
     } catch (err) {
       console.warn('Saving the loom settings failed', err)
@@ -85,29 +72,21 @@ function SettingsForm({ loom, model }: { loom: Loom; model: CatalogueModel }) {
   }
 
   return (
-    <form className="settings" noValidate onSubmit={(e) => void save(e)}>
-      <section>
-        <h2 className="h2">Who can join</h2>
-        <div className="form-grid">
-          <div className="field">
-            <span className="label">Visibility</span>
-            <div className="inline-row">
-              <Segmented label="Visibility" className="seg--inset" value={visibility} options={VISIBILITY} onChange={edit(setVisibility)} />
-              <span className="hint">{VIS_HINT[visibility]}</span>
-            </div>
-          </div>
-          <CapField idPrefix="settings" value={cap} min={minCap} onChange={edit(setCap)} />
+    <form className={thread === null ? 'card form' : `card form t${thread}`} noValidate onSubmit={(e) => void save(e)}>
+      <h2 className="h">Who can join</h2>
+      <div className="field">
+        <span className="label">Visibility</span>
+        <div className="row">
+          <Segmented label="Visibility" value={visibility} options={VISIBILITY} onChange={edit(setVisibility)} />
+          <span className="hint">{VIS_HINT[visibility]}</span>
         </div>
-      </section>
-      <section className="section">
-        <div className="label-row"><h2 className="h2">Minimums</h2><Hint about="minimums">Checked before anyone joins.</Hint></div>
-        <div className="form-grid">
-          <MinimumsFields idPrefix="settings" network={loom.network} value={minimums} onChange={edit(setMinimums)} />
-        </div>
-      </section>
-      <div className="form-actions section">
-        <button className="btn btn--dark btn--sm" type="submit" disabled={saving}>Save changes</button>
-        <span className={line?.warn ? 'hint is-warn' : 'hint'} role="status">{line?.text ?? DEFAULT_LINE}</span>
+      </div>
+      <CapField idPrefix="settings" value={cap} min={minCap} onChange={edit(setCap)} />
+      <p className="hint">Anyone can ask to join, with whatever their machine can give. You see their offer in Requests. If every seat is taken and the loom is still short, raise the cap.</p>
+      <div className="row">
+        <button className="btn btn--ink" type="submit" disabled={saving}>Save changes</button>
+        {/* In the tree when empty, to be announced; the warning class only with text, or its dot shows with nothing beside it. */}
+        <span className={line?.warn ? 'hint hint--warn' : 'hint'} role="status">{line?.text}</span>
       </div>
     </form>
   )
@@ -141,30 +120,32 @@ function Transfer({ loom, members }: { loom: Loom; members: Member[] }) {
   }
 
   return (
-    <div className="field">
-      <label htmlFor="transfer-to">Transfer to</label>
-      <div className="inline-row">
-        <select
-          className="input input--sm" id="transfer-to" value={to?.uid ?? ''} disabled={!to}
-          onChange={(e) => {
-            setPicked(e.target.value)
-            setOpen(false)
-          }}
-        >
-          {others.map((m) => <option key={m.uid} value={m.uid}>{m.displayName}</option>)}
-        </select>
-        <button
-          type="button" className="btn btn--glass btn--sm" ref={button} disabled={!to}
-          aria-expanded={open} aria-controls="transfer-confirm" onClick={() => setOpen((o) => !o)}
-        >
-          Transfer
-        </button>
+    <>
+      <div className="field">
+        <label className="label" htmlFor="transfer-to">Transfer to</label>
+        <div className="copyf">
+          <select
+            className="input" id="transfer-to" value={to?.uid ?? ''} disabled={!to}
+            onChange={(e) => {
+              setPicked(e.target.value)
+              setOpen(false)
+            }}
+          >
+            {others.map((m) => <option key={m.uid} value={m.uid}>{m.displayName}</option>)}
+          </select>
+          <button
+            type="button" className="btn btn--line" ref={button} disabled={!to}
+            aria-expanded={open} aria-controls="transfer-confirm" onClick={() => setOpen((o) => !o)}
+          >
+            Transfer
+          </button>
+        </div>
+        {!to && <p className="hint">No other members yet.</p>}
       </div>
-      {!to && <p className="hint">No other members yet.</p>}
-      <div className="confirm" id="transfer-confirm" hidden={!open || !to}>
+      <div className="confirm confirm--plain" id="transfer-confirm" hidden={!open || !to}>
         <span>Make {to?.displayName} the owner? You stay a member.</span>
         <button
-          type="button" className="btn btn--glass btn--xs"
+          type="button" className="btn btn--line btn--s"
           onClick={() => {
             setOpen(false)
             button.current?.focus()
@@ -172,9 +153,9 @@ function Transfer({ loom, members }: { loom: Loom; members: Member[] }) {
         >
           Keep
         </button>
-        <button type="button" className="btn btn--dark btn--xs" disabled={busy} onClick={() => to && void transfer(to)}>Transfer</button>
+        <button type="button" className="btn btn--ink btn--s" disabled={busy} onClick={() => to && void transfer(to)}>Transfer</button>
       </div>
-    </div>
+    </>
   )
 }
 
@@ -203,17 +184,20 @@ function CloseLoom({ loom, model }: { loom: Loom; model: CatalogueModel }) {
   }
 
   return (
-    <div className="section">
-      <button
-        type="button" className="btn btn--glass btn--sm btn--danger" ref={button}
-        aria-expanded={open} aria-controls="close-confirm" onClick={() => setOpen((o) => !o)}
-      >
-        Close loom
-      </button>
-      <div className="confirm" id="close-confirm" hidden={!open}>
+    <>
+      <div>
+        <button
+          type="button" className="btn btn--danger" ref={button}
+          aria-expanded={open} aria-controls="close-confirm" onClick={() => setOpen((o) => !o)}
+        >
+          Close loom
+        </button>
+      </div>
+      {/* Plain, not the artboard's rose: this sits on a white card, where text is black. */}
+      <div className="confirm confirm--plain" id="close-confirm" hidden={!open}>
         <span>Stops {model.name} for all {loom.memberCount} members.</span>
         <button
-          type="button" className="btn btn--glass btn--xs"
+          type="button" className="btn btn--line btn--s"
           onClick={() => {
             setOpen(false)
             button.current?.focus()
@@ -221,8 +205,8 @@ function CloseLoom({ loom, model }: { loom: Loom; model: CatalogueModel }) {
         >
           Keep
         </button>
-        <button type="button" className="btn btn--dark btn--xs" disabled={busy} onClick={() => void close()}>Close for everyone</button>
+        <button type="button" className="btn btn--ink btn--s" disabled={busy} onClick={() => void close()}>Close for everyone</button>
       </div>
-    </div>
+    </>
   )
 }

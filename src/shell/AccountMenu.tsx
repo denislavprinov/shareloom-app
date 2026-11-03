@@ -33,8 +33,9 @@ function updateStatus(s: UpdaterState): string {
 }
 
 /**
- * The account chip and its menu: a disclosure, not an ARIA menu. Escape or a click outside closes it
- * and returns focus to the chip (a click that focused something else keeps that focus).
+ * The account button (initials only: name and email are in the menu) and its menu: a disclosure, not an ARIA menu.
+ * Escape or a click outside closes it and returns focus to the button (a click that focused something else keeps
+ * that focus).
  */
 export function AccountMenu() {
   const { user, displayName } = useSession()
@@ -80,22 +81,26 @@ export function AccountMenu() {
   }, [open])
 
   return (
-    <div className="account-wrap" ref={wrapRef}>
+    <div className="acct-wrap" ref={wrapRef}>
       <button
         type="button"
-        className="account glass glass--chip"
+        className="acct"
         ref={chipRef}
+        aria-label={`Account: ${displayName}`}
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="avatar" aria-hidden="true">{initialsOf(displayName)}</span>
-        <span className="account__text">
-          <b>{displayName}</b>
-          <span>{user.email}</span>
-        </span>
+        {initialsOf(displayName)}
       </button>
-      <div className="account-menu glass" id={panelId} hidden={!open}>
+      <div className="amenu" id={panelId} hidden={!open}>
+        <div className="who">
+          <span className="av av--0" aria-hidden="true">{initialsOf(displayName)}</span>
+          <span className="who__t">
+            <span className="who__n">{displayName}</span>
+            <span className="who__s">{user.email}</span>
+          </span>
+        </div>
         {version && <p className="hint">{`Version ${version}`}</p>}
         <button
           type="button"

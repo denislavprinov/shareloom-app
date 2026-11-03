@@ -60,6 +60,8 @@ pub struct LlamaServerArgs {
     pub rpc: Vec<u16>,
     pub devices: Vec<String>,
     pub tensor_split: Vec<u32>,
+    /// `--ctx-checkpoints`: llama.cpp's default of 32 per slot sits outside the given memory.
+    pub ctx_checkpoints: u32,
     pub extra: Vec<String>,
 }
 
@@ -83,6 +85,11 @@ impl LlamaServerArgs {
             "1",
             "--fit",
             "off",
+            // The default 8 GiB host cache sits outside the given memory.
+            "--cache-ram",
+            "0",
+            "--ctx-checkpoints",
+            &self.ctx_checkpoints.to_string(),
             "--no-webui",
             "--jinja",
             "--api-key",
@@ -1065,6 +1072,7 @@ mod tests {
             rpc: vec![],
             devices: vec![],
             tensor_split: vec![],
+            ctx_checkpoints: 4,
             extra: vec![],
         }
         .to_args();
@@ -1090,6 +1098,10 @@ mod tests {
                 "1",
                 "--fit",
                 "off",
+                "--cache-ram",
+                "0",
+                "--ctx-checkpoints",
+                "4",
                 "--no-webui",
                 "--jinja",
                 "--api-key",
@@ -1110,6 +1122,7 @@ mod tests {
             rpc: vec![50060, 50061],
             devices: strings(&["MTL0", "RPC0", "RPC1"]),
             tensor_split: vec![12, 12, 12],
+            ctx_checkpoints: 4,
             extra: strings(&["--chat-template", "chatml"]),
         }
         .to_args();
