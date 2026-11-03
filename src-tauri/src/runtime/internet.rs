@@ -533,14 +533,14 @@ fn launch_key() -> String {
 mod tests {
     use super::*;
 
-    use std::net::Ipv4Addr;
-
     use iroh::SecretKey;
     use tokio::net::TcpListener;
 
     use crate::runtime::catalogue;
     use crate::runtime::engine::ENGINE_BUILD;
-    use crate::runtime::sidecar::{BackoffPolicy, Health, ProcSpec, inherited_env};
+    use crate::runtime::sidecar::{
+        BackoffPolicy, Health, ProcSpec, bind_just_freed, inherited_env,
+    };
     use crate::runtime::types::{Layout, ModelConfig, NetworkMode, RunWhen};
 
     const LOOM: &str = "LM-7K2Q-9XWD";
@@ -628,7 +628,7 @@ mod tests {
         let spawn = move |args: LlamaServerArgs, events: mpsc::Sender<ProcEvent>| {
             let port = args.port;
             spawned(&shared).args.push(args);
-            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let listener = bind_just_freed(port);
             listener.set_nonblocking(true).unwrap();
             let listener = TcpListener::from_std(listener).unwrap();
             tokio::spawn(async move { while listener.accept().await.is_ok() {} });

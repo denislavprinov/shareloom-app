@@ -2512,7 +2512,9 @@ mod tests {
 
     use crate::runtime::catalogue;
     use crate::runtime::gate::DRAIN_SECS;
-    use crate::runtime::sidecar::{BackoffPolicy, Health, ProcSpec, inherited_env};
+    use crate::runtime::sidecar::{
+        BackoffPolicy, Health, ProcSpec, bind_just_freed, inherited_env,
+    };
     use crate::runtime::transport::{HelloReply, OpenError, read_frame, write_frame};
     use crate::runtime::types::{HeadRef, Layout, ModelConfig, NetworkMode, Peer, RunWhen};
 
@@ -2684,7 +2686,7 @@ mod tests {
         /// `sleep 30`, ready once a TCP connect to `port` succeeds: the fake listens there and echoes,
         /// standing in for the process's server.
         fn process(&self, port: u16, events: mpsc::Sender<ProcEvent>) -> Supervised {
-            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let listener = bind_just_freed(port);
             listener.set_nonblocking(true).unwrap();
             let listener = TcpListener::from_std(listener).unwrap();
             tokio::spawn(async move {
@@ -5663,9 +5665,7 @@ mod tests {
         settle().await;
 
         let port = calls(&log).heads[0].port;
-        let _listening = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap();
+        let _listening = bind_just_freed(port);
         assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
         let ready_at = head_ready_at(&runner);
 

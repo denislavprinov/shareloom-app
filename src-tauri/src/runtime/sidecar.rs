@@ -42,6 +42,26 @@ pub fn free_loopback_port() -> io::Result<u16> {
         .port())
 }
 
+/// Binds a port from `free_loopback_port`, for a fake standing in for the process. A process that
+/// another test spawns at that moment holds a copy of every open socket until its `exec` closes them
+/// (measured: a spawn takes 5 ms at most), so the listener that found the port can outlive its `drop`
+/// and the port reads as in use. The limit outlasts any child of these tests (`sleep 30`), should one
+/// ever keep its copy.
+#[cfg(test)]
+pub(crate) fn bind_just_freed(port: u16) -> TcpListener {
+    const LIMIT: Duration = Duration::from_secs(35);
+    let start = Instant::now();
+    loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => return listener,
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && start.elapsed() < LIMIT => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) => panic!("can't bind 127.0.0.1:{port}: {e}"),
+        }
+    }
+}
+
 /// `-ngl`: every layer on the GPU, or the first N.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ngl {
@@ -1346,6 +1366,22 @@ mod tests {
             }
         }
         assert_eq!(drain(rx).await, [ProcEvent::Exited]);
+    }
+
+    #[test]
+    fn a_held_port_binds_once_its_holder_lets_go() {
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(held);
+        });
+
+        let listener = bind_just_freed(port);
+
+        holder.join().unwrap();
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+        std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     }
 
     #[tokio::test]
