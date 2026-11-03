@@ -44,9 +44,12 @@ pub fn free_loopback_port() -> io::Result<u16> {
 
 /// Binds a port from `free_loopback_port`, for a fake standing in for the process. A process that
 /// another test spawns at that moment holds a copy of every open socket until its `exec` closes them
-/// (measured: a spawn takes 5 ms at most), so the listener that found the port can outlive its `drop`
-/// and the port reads as in use. The limit outlasts any child of these tests (`sleep 30`), should one
-/// ever keep its copy.
+/// (measured on an idle machine: a spawn holds it for about 5 ms, longest 5.1 ms; that isn't a bound),
+/// so the listener that found the port can outlive its `drop` and the port reads as in use. The limit
+/// outlasts any child of these tests, should one ever keep its copy: `sleep 30`, or the
+/// `sh -c 'trap "" TERM; sleep 60'` child, which a passing test kills within about 6 s. The same hold
+/// can make an unready port read as ready once, rarely and with no `AddrInUse` text; waiting until
+/// `connect` is refused would be the fix if that ever appears.
 #[cfg(test)]
 pub(crate) fn bind_just_freed(port: u16) -> TcpListener {
     const LIMIT: Duration = Duration::from_secs(35);

@@ -2859,7 +2859,12 @@ mod tests {
             let hangs = {
                 let mut calls = calls(&self.calls);
                 calls.dials.push(peer.node_id);
-                calls.dials_hang.contains(&peer.node_id)
+                let hangs = calls.dials_hang.contains(&peer.node_id);
+                // A dial that lands re-opens a closed connection, as `Transport::connection` does.
+                if !hangs && !calls.refuse.contains(&peer.node_id) {
+                    calls.rpc_closed.remove(&peer.node_id);
+                }
+                hangs
             };
             if hangs {
                 let _running = HangingDial::new(self.calls.clone());
@@ -2867,8 +2872,13 @@ mod tests {
             }
         }
 
+        /// A closed connection has no path to read, as `Transport::link` finds.
         fn link(&self, node: &EndpointId) -> PeerLink {
-            calls(&self.calls)
+            let calls = calls(&self.calls);
+            if calls.rpc_closed.contains(node) {
+                return PeerLink::Unknown;
+            }
+            calls
                 .links
                 .get(node)
                 .copied()

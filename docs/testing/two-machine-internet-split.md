@@ -325,7 +325,9 @@ owning task's code before the release.
       the other takes its place, one reload. Resume it. Expected: it reads "Standing by" and the head's
       pid is stable over 5 minutes. The exception: if the one left is relayed and the resumed one direct,
       the head moves back once, by itself, about 2 minutes after it read "Serving" (`chose` shows it);
-      that's the heal of step 19, not thrash.
+      that's the heal of step 19, not thrash. Watch for a head change right after a heal: its reload
+      reads `Loading`, and a head that isn't serving hands over to a bigger giver (once per term, by the
+      rule).
     - B keeps the head in the first part: a bug in the placement plan's Task 6, unless a machine that
       gives ≥ 7.3 GB and can't claim was online; the once-per-term limit explains that case.
 19. **Blips.** M2 head at 16 GB, M5 direct at 9.6 GB chosen, M3 Pro relayed at 9.6 GB standing by, from
