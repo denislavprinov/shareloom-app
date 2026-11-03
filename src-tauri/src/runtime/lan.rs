@@ -950,8 +950,9 @@ struct State {
     ready: Vec<LanWorker>,
     /// Split internet: the standby members told so since the head loaded.
     told: HashSet<String>,
-    /// Split internet: the head's `half_gb` when its alone load failed (a crash before the process
-    /// was ever ready). Until its given memory changes it takes workers, across head terms too.
+    /// Split internet: the head's `half_gb` when it failed alone: a crash before the process was ever
+    /// ready, or supervision giving up on it. Until its given memory changes it takes workers, across
+    /// head terms too.
     alone_failed: Option<i64>,
     /// Split internet: who may heal the loaded set away (`heal_due`): whoever was ready at the load,
     /// refused it or dropped out of the set, never a member that came online since. Empty after a heal.
@@ -1477,7 +1478,8 @@ struct Reload {
     /// The ready members outside the chosen set, in `rank` order: they refill the set when a worker
     /// refuses. Empty for a lan loom.
     standby: Vec<LanWorker>,
-    /// False once the head's alone load failed: it takes a worker even when it covers the model.
+    /// False once the head failed alone (`State.alone_failed`): it takes a worker even when it covers
+    /// the model.
     alone_ok: bool,
     /// An internet loom with the split layout (not `loom.is_split()`, which a lan loom is too): its
     /// workers get llama.cpp's exact layers and are refilled from `standby`.
@@ -1584,13 +1586,14 @@ impl Reload {
 /// A head's reloads, until the next arm, pause or stop. The first runs after the 5 s debounce. Another
 /// follows (debounced too) when the head's process crashes while it has workers: a worker that paused
 /// or left takes its RPC device with it, and the head's fingerprint can't see a pause. A split internet
-/// head alone whose process crashes before it was ever ready couldn't load the model: it takes a
-/// worker on that reload, and any later crash is supervision's. And one runs at once when a worker the
-/// last reload left out accepts a probe (after 30 s, doubling up to 8 min); a worker that keeps
-/// refusing never stops the running head. A split internet head with workers also looks at its set
-/// every `SET_TICK` (`check_set`). It picks its set again before each of these (`pick_set`). Everything
-/// here runs in the task `LanRunner.reload` holds, so an arm, a pause, a stop or leaving the head ends
-/// a wait at once, the debounce and the settle alike.
+/// head alone whose process crashes before it was ever ready couldn't load the model: it takes a worker
+/// on that reload, and any later crash is supervision's until supervision gives up; then, with a member
+/// ready, it takes a worker the same way. And one runs at once when a worker the last reload left out
+/// accepts a probe (after 30 s, doubling up to 8 min); a worker that keeps refusing never stops the
+/// running head. A split internet head with workers also looks at its set every `SET_TICK`
+/// (`check_set`). It picks its set again before each of these (`pick_set`). Everything here runs in the
+/// task `LanRunner.reload` holds, so an arm, a pause, a stop or leaving the head ends a wait at once,
+/// the debounce and the settle alike.
 async fn head_loop<E: LanEnv + 'static>(
     env: Arc<E>,
     state: Shared,
@@ -1660,30 +1663,50 @@ async fn head_loop<E: LanEnv + 'static>(
             tokio::select! {
                 () = crashed => {
                     let Some((id, _)) = &head else { return };
-                    let was_ready = {
-                        let state = lock(&state);
-                        match state.head.as_ref().filter(|h| state.epoch == epoch && h.id == *id) {
-                            Some(head) => head.was_ready,
-                            None => return,
+                    let alone = job.split_internet && job.workers.is_empty();
+                    let (was_ready, gave_up, takes_worker) = {
+                        let mut guard = lock(&state);
+                        let state = &mut *guard;
+                        let Some(current) = state
+                            .head
+                            .as_ref()
+                            .filter(|h| state.epoch == epoch && h.id == *id)
+                        else {
+                            return;
+                        };
+                        let was_ready = current.was_ready;
+                        let gave_up = current.health == Proc::GaveUp;
+                        // `reloading` in this loop is `watch`'s: it gave up with a member ready. Or the
+                        // process never got ready, the first time.
+                        let takes_worker = state.reloading
+                            || (alone && !was_ready && state.alone_failed.is_none());
+                        // Gave up with nobody ready: `error` stands, and a member that turns ready
+                        // re-arms it with a worker.
+                        if takes_worker || (alone && gave_up) {
+                            state.alone_failed = Some(half_gb(job.head.given_gb));
+                            state.chosen = None;
                         }
+                        (was_ready, gave_up, takes_worker)
                     };
-                    if job.split_internet && job.workers.is_empty() {
-                        let mut state = lock(&state);
-                        // A crash after it was ready, or a second failure: supervision has it.
-                        if was_ready || state.alone_failed.is_some() {
-                            continue;
-                        }
-                        state.alone_failed = Some(half_gb(job.head.given_gb));
-                        state.chosen = None;
-                        drop(state);
+                    if takes_worker {
                         // The next pick takes a worker.
                         job.alone_ok = false;
+                        let failed = if gave_up {
+                            "keeps stopping"
+                        } else {
+                            "couldn't load the model"
+                        };
                         log::info!(
-                            "lan loom {}: the head couldn't load the model alone, splitting",
+                            "lan loom {}: the head {failed} alone, splitting",
                             job.loom_id
                         );
                         debounce = true;
                         break;
+                    }
+                    // A crash after it was ready that supervision hasn't given up on, or a second
+                    // failure: supervision has it.
+                    if alone {
+                        continue;
                     }
                     if was_ready {
                         crash_resplits = 0;
@@ -2342,7 +2365,8 @@ async fn open_tunnels<E: LanEnv + 'static>(
 }
 
 /// Follows a process's events into its health while it is still this runner's head or worker. A head's
-/// crash (`Restarting`, `GaveUp`) also notifies `lost`.
+/// crash (`Restarting`, `GaveUp`) also notifies `lost`, and supervision's `GaveUp` on a head alone starts
+/// its re-split while a member is ready.
 async fn watch(
     state: Shared,
     id: u64,
@@ -2363,6 +2387,14 @@ async fn watch(
             head.was_ready |= health == Proc::Ready;
             if health == Proc::Ready {
                 head.ready_at = Some(Instant::now());
+            }
+            // A head alone that gave up takes a worker while a member is ready (`head_loop`). `status`
+            // reads under this lock, so `error` never shows first: `decideHead` would release on it,
+            // and a smaller head would hand back to this one, to load alone and crash again. Only a
+            // split internet head has a `chosen` set, and it is `None` once the head failed alone.
+            let loaded_alone = state.chosen.as_ref().is_some_and(Vec::is_empty);
+            if health == Proc::GaveUp && loaded_alone && !state.ready.is_empty() {
+                state.reloading = true;
             }
             if let (Some(lost), Proc::Restarting | Proc::GaveUp) = (&lost, health) {
                 lost.notify_one();
@@ -2620,6 +2652,8 @@ mod tests {
         /// While set, `spawn_head` binds no listener: the process never reads as ready, so a test can
         /// kill it before it was.
         heads_unready: bool,
+        /// While set, `spawn_head` supervises with this policy, so a test can reach a give-up quickly.
+        head_policy: Option<BackoffPolicy>,
         /// Each member's path; a member not listed reads `Direct { rtt_ms: 10 }`.
         links: HashMap<EndpointId, PeerLink>,
         /// Every dial, in order.
@@ -2685,7 +2719,12 @@ mod tests {
 
         /// `sleep 30`, ready once a TCP connect to `port` succeeds: the fake listens there and echoes,
         /// standing in for the process's server.
-        fn process(&self, port: u16, events: mpsc::Sender<ProcEvent>) -> Supervised {
+        fn process(
+            &self,
+            port: u16,
+            policy: BackoffPolicy,
+            events: mpsc::Sender<ProcEvent>,
+        ) -> Supervised {
             let listener = bind_just_freed(port);
             listener.set_nonblocking(true).unwrap();
             let listener = TcpListener::from_std(listener).unwrap();
@@ -2697,11 +2736,16 @@ mod tests {
                     });
                 }
             });
-            self.unready_process(port, events)
+            self.unready_process(port, policy, events)
         }
 
         /// `process` with nothing listening on `port`.
-        fn unready_process(&self, port: u16, events: mpsc::Sender<ProcEvent>) -> Supervised {
+        fn unready_process(
+            &self,
+            port: u16,
+            policy: BackoffPolicy,
+            events: mpsc::Sender<ProcEvent>,
+        ) -> Supervised {
             let (program, args) = long_running();
             let spec = ProcSpec {
                 program,
@@ -2711,7 +2755,7 @@ mod tests {
                 health: Health::Tcp { port },
                 log_name: "fake".into(),
             };
-            Supervised::spawn(spec, BackoffPolicy::default(), self.logs.path(), events)
+            Supervised::spawn(spec, policy, self.logs.path(), events)
         }
     }
 
@@ -2761,23 +2805,23 @@ mod tests {
 
         fn spawn_head(&self, args: LlamaServerArgs, events: mpsc::Sender<ProcEvent>) -> Supervised {
             let port = args.port;
-            let unready = {
+            let (unready, policy) = {
                 let mut calls = calls(&self.calls);
                 calls.heads.push(args);
                 calls.head_spawned.push(Instant::now());
-                calls.heads_unready
+                (calls.heads_unready, calls.head_policy.unwrap_or_default())
             };
             if unready {
-                self.unready_process(port, events)
+                self.unready_process(port, policy, events)
             } else {
-                self.process(port, events)
+                self.process(port, policy, events)
             }
         }
 
         fn spawn_worker(&self, args: RpcServerArgs, events: mpsc::Sender<ProcEvent>) -> Supervised {
             let port = args.port;
             calls(&self.calls).workers.push(args);
-            self.process(port, events)
+            self.process(port, BackoffPolicy::default(), events)
         }
 
         fn close_tunnel(&self, port: u16) {
@@ -4449,6 +4493,254 @@ mod tests {
         settle().await;
         assert_eq!(calls(&log).heads.len(), 1, "no re-split");
         assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    /// A split internet head alone among `peers`, serving 36 layers of a model it covers, whose
+    /// supervision gives up at its second exit.
+    #[cfg(unix)]
+    async fn serving_alone_until_it_gives_up(peers: &[Peer]) -> (LanRunner<FakeEnv>, SharedCalls) {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        calls(&log).head_policy = Some(BackoffPolicy {
+            give_up_after: 2,
+            ..BackoffPolicy::default()
+        });
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.to_vec()),
+                &model(36, 10.0),
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        (runner, log)
+    }
+
+    /// Crashes the ready head until supervision gives up. Nothing re-splits before that: the first exit
+    /// is supervision's, which restarts the same process.
+    #[cfg(unix)]
+    async fn crash_until_it_gives_up(runner: &LanRunner<FakeEnv>, log: &SharedCalls) {
+        let pid = kill_head(runner).await;
+        assert!(
+            eventually(|| head_pid(runner).is_some_and(|new| new != pid)).await,
+            "supervision restarts it first"
+        );
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(calls(log).heads.len(), 1, "no re-split before it gives up");
+        kill_head(runner).await;
+    }
+
+    /// What a status read gets the moment supervision's `GaveUp` lands, before `head_loop` can wake:
+    /// `watch` runs here with no `lost`, so nothing else moves. An `error` read in this window would
+    /// release the head (`decideHead`), whatever the re-split does next.
+    async fn status_as_it_gives_up(
+        runner: &LanRunner<FakeEnv>,
+    ) -> (LoomState, Option<[u32; 2]>, bool, Option<String>) {
+        let id = lock(&runner.state).head.as_ref().unwrap().id;
+        let (events, rx) = mpsc::channel(1);
+        events
+            .send(ProcEvent::GaveUp {
+                last_log: String::new(),
+            })
+            .await
+            .unwrap();
+        drop(events);
+        watch(runner.state.clone(), id, rx, None).await;
+        runner.status()
+    }
+
+    /// Final review I-1: a head that went ready alone and keeps crashing under load. Without this it
+    /// runs to `error`, releases, comes back as a smaller head's worker, gets the head back 2 idle
+    /// minutes later (`formerBack`), loads alone and crashes again, dark about 20 min in every 25.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_that_gives_up_takes_a_worker_and_stays_head() {
+        let peers = vec![
+            peer("machine-b", Some(16.0), true),
+            peer("machine-c", Some(8.0), true),
+        ];
+        let (mut runner, log) = serving_alone_until_it_gives_up(&peers).await;
+        let model = model(36, 10.0);
+
+        crash_until_it_gives_up(&runner, &log).await;
+        let killed = Instant::now();
+        let split = eventually(|| {
+            assert_ne!(
+                runner.status().0,
+                LoomState::Error,
+                "the head would release"
+            );
+            calls(&log).heads.len() == 2
+        });
+        assert!(split.await);
+        assert!(
+            killed.elapsed() < Duration::from_secs(8),
+            "one debounce: {:?}",
+            killed.elapsed()
+        );
+        assert_eq!(calls(&log).heads[1].rpc.len(), 1);
+        assert_eq!(lock(&runner.state).chosen, Some(ids(&["machine-b"])));
+        let serving = eventually(|| {
+            let (state, _, is_head, _) = runner.status();
+            assert_ne!(state, LoomState::Error, "the head would release");
+            assert!(is_head, "it stays head");
+            state == LoomState::Serving
+        });
+        assert!(serving.await);
+
+        // It stays split, as a failed load does.
+        runner
+            .apply(
+                &split_loom(Some(ME), peers.clone()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+
+        // A new given tries alone again.
+        runner
+            .apply(&split_loom_giving(24.0, peers), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        assert!(calls(&log).heads[2].rpc.is_empty());
+        assert_eq!(lock(&runner.state).alone_failed, None);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_giving_up_never_reads_error_with_a_member_ready() {
+        let peers = [peer("machine-b", Some(16.0), true)];
+        let (mut runner, _) = serving_alone_until_it_gives_up(&peers).await;
+        assert_eq!(
+            status_as_it_gives_up(&runner).await,
+            (LoomState::Loading, None, true, None)
+        );
+        runner.stop().await;
+    }
+
+    /// With nobody to split with it stays supervision's, as it always was: `error`, which releases the
+    /// head (`decideHead`), and no process of its own making. A member that turns ready re-arms it with
+    /// a worker, as after a failed load, rather than waiting out another round of supervision.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_that_gives_up_with_nobody_ready_ends_in_error() {
+        let (mut runner, log) = serving_alone_until_it_gives_up(&[]).await;
+        let model = model(36, 10.0);
+        let gave_up = (
+            LoomState::Error,
+            Some([0, 35]),
+            true,
+            Some(reasons::ENGINE_GAVE_UP.to_owned()),
+        );
+
+        crash_until_it_gives_up(&runner, &log).await;
+        assert!(eventually(|| runner.status() == gave_up).await);
+        assert_eq!(head_pid(&runner), None);
+
+        for _ in 0..3 {
+            runner
+                .apply(&split_loom(Some(ME), Vec::new()), &model, &Gate::Run, true)
+                .await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            settle().await;
+        }
+        assert_eq!(calls(&log).heads.len(), 1, "no further heads");
+        assert_eq!(runner.status(), gave_up);
+        assert_eq!(head_pid(&runner), None);
+
+        runner
+            .apply(
+                &split_loom(Some(ME), vec![peer("machine-b", Some(8.0), true)]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert_eq!(calls(&log).heads[1].rpc.len(), 1);
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_alone_giving_up_reads_error_with_nobody_ready() {
+        let (mut runner, _) = serving_alone_until_it_gives_up(&[]).await;
+        assert_eq!(
+            status_as_it_gives_up(&runner).await,
+            (
+                LoomState::Error,
+                Some([0, 35]),
+                true,
+                Some(reasons::ENGINE_GAVE_UP.to_owned())
+            )
+        );
+        runner.stop().await;
+    }
+
+    /// The release and the claim back, as `decideHead` does them: `alone_failed` outlives the term, so
+    /// the new term's arrival takes a worker. A new given then tries alone again.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn split_head_that_gave_up_alone_tries_alone_again_on_a_new_given() {
+        let (mut runner, log) = serving_alone_until_it_gives_up(&[]).await;
+        let model = model(36, 10.0);
+        crash_until_it_gives_up(&runner, &log).await;
+        assert!(eventually(|| runner.status().0 == LoomState::Error).await);
+
+        runner
+            .apply(&split_loom(None, Vec::new()), &model, &Gate::Run, true)
+            .await;
+        assert!(!runner.status().2, "it released");
+        runner
+            .apply(&split_loom(Some(ME), Vec::new()), &model, &Gate::Run, true)
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 2).await);
+        assert!(calls(&log).heads[1].rpc.is_empty(), "nobody to take");
+        assert_eq!(lock(&runner.state).chosen, None, "an arrival re-arms it");
+        assert!(lock(&runner.state).alone_failed.is_some());
+
+        runner
+            .apply(
+                &split_loom_giving(24.0, Vec::new()),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        assert!(eventually(|| calls(&log).heads.len() == 3).await);
+        assert!(calls(&log).heads[2].rpc.is_empty());
+        assert_eq!(lock(&runner.state).alone_failed, None);
+        assert_eq!(lock(&runner.state).chosen, Some(Vec::new()), "a loaded set");
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    /// A lan head's give-up reads as it always did, whoever else is online.
+    #[tokio::test(start_paused = true)]
+    async fn lan_head_giving_up_reads_error() {
+        let (env, _) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = lan_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+        runner
+            .apply(&loom, &model(36, 20.0), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        let (state, _, is_head, error) = status_as_it_gives_up(&runner).await;
+        assert_eq!(state, LoomState::Error);
+        assert!(is_head);
+        assert_eq!(error.as_deref(), Some(reasons::ENGINE_GAVE_UP));
         runner.stop().await;
     }
 

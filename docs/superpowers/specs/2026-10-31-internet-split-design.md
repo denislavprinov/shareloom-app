@@ -149,7 +149,9 @@ and networks and see which works better.
   The memory check has the lan rule's coarseness (KV cache and compute buffers don't divide exactly by
   given memory); accepted as for lan **[call]**. A head alone that fails to load before it was ever
   ready takes at least one worker at its next pick, and on every load after that, until its given
-  memory changes. With nobody ready it loads alone again, and a member that turns ready re-arms it.
+  memory changes. With nobody ready it loads alone again, and a member that turns ready re-arms it. A
+  head alone whose supervision gave up does the same when a member is ready, and stays head. With
+  nobody ready it reports the error and releases, and a member that turns ready takes the split.
 - **Sticky** **[call]**: once the set is loaded (a head alone is a loaded set), it changes when a
   chosen machine pauses or its RPC connection closes, the head changes, or the head's given memory
   crosses the model's. Presence going away alone doesn't end a worker whose RPC connection is open. A

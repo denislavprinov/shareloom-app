@@ -258,6 +258,12 @@ owning task's code before the release.
         keeps stopping" with a worker online, that's a bug in the placement plan's Task 1.
       - It loads, but answers fail with `Insufficient Memory` in the engine log: no crash reports this,
         so the head stays alone. Lower the slider and keep the margin.
+      - It loads, then the process dies during answers: expected, it reads "Engine stopped. Restarting."
+        and restarts alone, each time, with no reload and no head change. At the 8th exit in 20 min it
+        reads `Loading`, not "Engine keeps stopping" (`the head keeps stopping alone, splitting` in
+        `Shareloom.log`), takes a worker as above and stays head, split until its given memory changes.
+        Lower the slider and keep the margin. "Engine keeps stopping" with a member ready, or a head
+        change here, is a bug.
       - `cache_n` stays 0 on the thinking-off follow-ups: the reply didn't retokenise, or a state went
         missing. File it with the log. `cache_n` 0 only on the thinking-on follow-up: 4 checkpoints
         isn't enough, raise `alone_cache_args`'s count.
