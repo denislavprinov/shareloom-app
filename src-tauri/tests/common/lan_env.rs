@@ -158,6 +158,12 @@ impl LanEnv for Env {
             .expect("the tensor table task")
     }
 
+    /// Never from the variable, as `output_on_worker` above: a test that wants the flag passes it in
+    /// `head_extra`.
+    fn swa_full(&self) -> bool {
+        false
+    }
+
     fn hold_head(&self, head: &PeerAddr) {
         *self.hold.lock().unwrap() = Some(self.transport.hold(head.clone(), "split test".into()));
     }

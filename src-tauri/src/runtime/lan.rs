@@ -736,6 +736,11 @@ pub trait LanEnv: Send + Sync {
     fn link(&self, node: &EndpointId) -> PeerLink;
     /// This machine's RPC connection to `node` is open.
     fn rpc_open(&self, node: &EndpointId) -> bool;
+    /// The dev override `SHARELOOM_SPLIT_SWA_FULL` is on (`swa_full_args`). A test env answers for
+    /// itself: the tests of a binary share one environment.
+    fn swa_full(&self) -> bool {
+        swa_full_override(std::env::var_os("SHARELOOM_SPLIT_SWA_FULL").as_deref())
+    }
 }
 
 /// Each port's RPC device name: the first device named `RPC<i>` whose description is
@@ -2061,11 +2066,18 @@ async fn reload<E: LanEnv + 'static>(
         job.split_internet,
         !tunnels.ports.is_empty(),
     ));
-    extra.extend(swa_full_args(
+    let swa_full = swa_full_args(
         job.split_internet,
         !tunnels.ports.is_empty(),
-        swa_full_override(std::env::var_os("SHARELOOM_SPLIT_SWA_FULL").as_deref()),
-    ));
+        env.swa_full(),
+    );
+    if !swa_full.is_empty() {
+        log::info!(
+            "lan loom {}: SHARELOOM_SPLIT_SWA_FULL runs the head with --swa-full",
+            job.loom_id
+        );
+    }
+    extra.extend(swa_full);
     extra.extend(alone_cache_args(
         job.split_internet,
         !tunnels.ports.is_empty(),
@@ -2718,6 +2730,7 @@ mod tests {
         gpu: Option<String>,
         output: Option<OutputTensor>,
         no_rpc_devices: bool,
+        swa_full: bool,
         next_port: AtomicU16,
         logs: tempfile::TempDir,
     }
@@ -2735,6 +2748,7 @@ mod tests {
                     nbytes: 0,
                 }),
                 no_rpc_devices: false,
+                swa_full: false,
                 next_port: AtomicU16::new(41_000),
                 logs: tempfile::tempdir().unwrap(),
             };
@@ -2911,6 +2925,10 @@ mod tests {
 
         fn rpc_open(&self, node: &EndpointId) -> bool {
             !calls(&self.calls).rpc_closed.contains(node)
+        }
+
+        fn swa_full(&self) -> bool {
+            self.swa_full
         }
     }
 
@@ -6466,6 +6484,53 @@ mod tests {
                 runner.stop().await;
             }
         }
+    }
+
+    /// `extra` of the first head a loom gets, this machine giving 16 GB of a 36-layer model.
+    async fn first_head_extra(loom: &RuntimeLoom, memory_gb: f64, swa_full: bool) -> Vec<String> {
+        let (mut env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        env.swa_full = swa_full;
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        runner
+            .apply(loom, &model(36, memory_gb), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        let extra = calls(&log).heads[0].extra.clone();
+        runner.stop().await;
+        extra
+    }
+
+    /// The dev override reaches the command line of a split internet head with workers, and no other.
+    #[tokio::test(start_paused = true)]
+    async fn swa_full_override_reaches_only_a_split_internet_head_with_workers() {
+        let worker = || vec![peer("machine-b", Some(16.0), true)];
+        let split = split_loom(Some(ME), worker());
+
+        let off = first_head_extra(&split, 20.0, false).await;
+        assert_eq!(
+            first_head_extra(&split, 20.0, true).await,
+            [off, vec!["--swa-full".to_owned()]].concat(),
+            "at the end, and nothing else moves"
+        );
+        assert_eq!(
+            first_head_extra(&split, 10.0, true).await,
+            alone_cache_args(true, false),
+            "a split internet head alone"
+        );
+
+        let lan = lan_loom(Some(ME), worker());
+        assert_eq!(
+            first_head_extra(&lan, 20.0, true).await,
+            first_head_extra(&lan, 20.0, false).await,
+            "a lan head with a worker"
+        );
+        assert!(
+            first_head_extra(&lan_loom(Some(ME), Vec::new()), 10.0, true)
+                .await
+                .is_empty(),
+            "a lan head alone"
+        );
     }
 
     #[tokio::test(start_paused = true)]
