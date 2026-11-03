@@ -60,9 +60,12 @@ owning task's code before the release.
      and chat from B keeps working.
 7. **Worker lost mid-answer.** Send a long prompt from A, and while A streams the answer, force-quit
    B's app (Activity Monitor, Task Manager or `kill -9 <pid>`).
-   - Expected: the stream ends with the `upstream_failed` error event ("Something went wrong. Try
-     again.") instead of hanging. C joins the set (Overview: the layer bar over A and C), the loom
-     reloads and the next message is answered.
+   - Expected: the stream goes silent. B can read Offline at once, but the head keeps a worker whose
+     RPC connection is open, so its `llama-server` waits on B and nothing reloads until QUIC's 60 s idle
+     timeout closes the connection. About 60–75 s after the force-quit (from the timeouts, not measured)
+     the stream ends with the `upstream_failed` error event ("Something went wrong. Try again.") instead
+     of hanging. C joins the set (Overview: the layer bar over A and C), the loom reloads and the next
+     message is answered.
 8. **Head lost.** Relaunch B and wait until it shows "Standing by" (else only C is left beside the
    head), then quit the head's app on A (tray → Quit).
    - Expected: within about 10 s a new head is elected (the online member giving the most memory),
@@ -176,14 +179,15 @@ owning task's code before the release.
     - Bytes in unchanged: the flag isn't taking effect on this model; file it with A's engine log.
       Bytes gone but ms per token not lower: A's GPU is slower at the output multiplication than the
       link was; file it with both machines' models.
-15. **No state saves, before and after.** Run on a recurrent model (`qwen3.8-27b-q4km`), best with
-    one worker on the relay. Only the head needs the new build for this step; a worker uses the head's
-    flags and its own Use tab.
+15. **No state saves, before and after.** Run on a recurrent model (`qwen3.8-27b-q4km`), the head
+    giving under 22.2 GB, so the loom is a split with a worker, best with one worker on the relay. Only
+    the head needs the new build for this step; a worker uses the head's flags and its own Use tab.
     - Keep the head on the same machine: pause the loom on every worker first, because a worker claims
-      an empty head at once and the old head doesn't take it back. Then quit the app on the head,
-      start the new build, wait until it holds the head, and resume the workers.
+      an empty head at once, and whether it hands back depends on the hand-over rules. Then quit the
+      app on the head, start the new build, wait until it holds the head, and resume the workers.
     - Check the flags on the head: `ps ax | grep -- --ctx-checkpoints` shows `--ctx-checkpoints 0
-      --cache-ram 0`. A lan loom's head and a head serving alone don't have them.
+      --cache-ram 0`. A lan loom's head has neither; a head serving alone shows
+      `--cache-ram 0 --ctx-checkpoints 4`.
     - From a worker, run this once per prompt, in this order: the same short prompt twice, then a
       different one. Record first-token time (the time of the first `data:` line with `content` or
       `reasoning_content`), `prompt_ms` and `predicted_per_token_ms`.
@@ -251,7 +255,7 @@ owning task's code before the release.
         (the 5 s debounce, then up to 10 s for paths) and serves split. It stays split until its given
         memory changes; a new given that still covers the model tries alone again. Metal's limit is
         below what the model takes: keep the margin and record the total. If it instead reads "Engine
-        keeps stopping" with a worker online, that's a Task 1 bug.
+        keeps stopping" with a worker online, that's a bug in the placement plan's Task 1.
       - It loads, but answers fail with `Insufficient Memory` in the engine log: no crash reports this,
         so the head stays alone. Lower the slider and keep the margin.
       - `cache_n` stays 0 on the thinking-off follow-ups: the reply didn't retokenise, or a state went
@@ -259,8 +263,10 @@ owning task's code before the release.
         isn't enough, raise `alone_cache_args`'s count.
       - Footprint plus swap grows more than 2 GB past the given memory across the follow-ups: state is
         still outside the promise. File it with the footprint readings.
-    - If the M3 Pro's owner can, repeat on the M3 Pro with the M2 standing by. If the M2 is over 25%
-      faster, the first machine to claim isn't good enough: presence needs a GPU fact, a new plan.
+    - If the M3 Pro's owner can, repeat on the M3 Pro with the M2 standing by. A head that covers the
+      model never hands over, so press **Give 22.2 GB** on the M3 Pro, quit the M2 (tray → Quit), and
+      relaunch it once the M3 Pro holds the head. If the M2 is over 25% faster, the first machine to
+      claim isn't good enough: presence needs a GPU fact, a new plan.
 17. **Before and after, one relayed member.** M2 Pro head at 16 GB, M3 Pro relayed at 9.6 GB, M5 direct
     at 9.6 GB, one build on all three. On the head, `grep 'selected' Shareloom.log | tail` must show the
     M3 Pro on `relay` and the M5 `direct`. If the M3 Pro goes direct, block its outgoing UDP as in step
@@ -290,27 +296,32 @@ owning task's code before the release.
         Link-aware head election. Record how long it stayed.
 18. **Who becomes head.** On `qwen3-8b-q4km`, RAM minimum 8 GB: A 7.3 GB (holds the whole model), B
     4.8 GB, C quit.
-    - Each time the head moves below, record the outage: seconds from the old head's last answer, or the
-      release in its log, to the new head reading "Serving". Nothing answers in between.
+    - Each time the head moves below, record the outage: seconds from the old head's last answer, the
+      moment you quit it, or its `loom <id>: holding a connection to head <short>` line, to the new head
+      reading "Serving". Nothing answers in between. The release itself isn't logged: that line comes a
+      little after it, once the old head is the new head's worker.
     - Quit A (tray → Quit). Expected: B holds `head/{loomId}` and reads "Needs 3 GB more online".
       Relaunch A. Expected: within about 10 s of A's presence, B releases, A holds the head and serves
       alone, and B reads "Standing by".
     - **Gives more, not enough alone.** A 6 GB, C 5.5 GB, B quit. Quit A too: C holds the head and reads
       "Needs 2 GB more online". Start A. Expected: C hands over at once, A holds the head, and C is its
       worker.
-    - **Arrival.** Quit A, restart B and C so neither remembers A as a former head, with B at 5 GB and C
-      at 4.8 GB serving a split. Relaunch A at 7.3 GB. Expected: A reads "Standing by", and nothing
+    - **Arrival.** Before you quit A, move its slider to 7.3 GB: raising it after the relaunch is a
+      raise, and B would hand over. Quit A, restart B and C so neither remembers A as a former head, with
+      B at 5 GB and C at 4.8 GB serving a split. Relaunch A. Expected: A reads "Standing by", and nothing
       reloads over 5 minutes.
     - **Raise.** Then on C, raise the slider to 7.5 GB. Expected: within about 70 s (presence can lag
-      60 s), while idle, B hands over, C holds the head and serves alone, and A and B read "One machine
-      holds the model".
+      60 s), B hands over, C holds the head and serves alone, and A and B read "One machine holds the
+      model". This doesn't test the wait for idle: C is chosen, so its new given moves B's print, and B
+      reloads and hands over whatever its load. A chat under about 3 s old can read as idle (`load` 0),
+      so note any request that gets cut at a hand-over.
     - **No thrash.** A 4.8 GB, B 5 GB as head, C 4.8 GB: one of A and C is chosen. Pause it. Expected:
       the other takes its place, one reload. Resume it. Expected: it reads "Standing by" and the head's
       pid is stable over 5 minutes. The exception: if the one left is relayed and the resumed one direct,
       the head moves back once, by itself, about 2 minutes after it read "Serving" (`chose` shows it);
       that's the heal of step 19, not thrash.
-    - B keeps the head in the first part: a Task 6 bug, unless a machine that gives ≥ 7.3 GB and can't
-      claim was online; the once-per-term limit explains that case.
+    - B keeps the head in the first part: a bug in the placement plan's Task 6, unless a machine that
+      gives ≥ 7.3 GB and can't claim was online; the once-per-term limit explains that case.
 19. **Blips.** M2 head at 16 GB, M5 direct at 9.6 GB chosen, M3 Pro relayed at 9.6 GB standing by, from
     step 17's after state. On the M5:
     `networksetup -setairportpower en0 off; sleep <n>; networksetup -setairportpower en0 on`.
@@ -327,11 +338,15 @@ owning task's code before the release.
     - The head's Wi-Fi off for 120 s, M2 at 16 GB: expected, another member takes the head and is short
       (19.2 GB); when the M2 returns it gives more, so it takes the head back at once, and the split
       returns to M2 and M5.
-    - The same with the M2 at 22.2 GB and the others at 12 GB, so they serve without it: expected, they
-      serve split; when the M2 returns it reads "Standing by" for 2 idle minutes, then takes the head and
-      serves alone.
+    - The same with the M2 at 22.2 GB and the others at 12 GB, so they serve without it. Keep its Wi-Fi
+      off until they read "Serving", however long that takes: back while they still load, the head hands
+      over at once, which is correct. Expected: they serve split; when the M2 returns it reads "Standing
+      by" for 2 idle minutes, then takes the head and serves alone.
     - A reload at `n` = 20: the grace isn't holding: file it with `selected` lines. No move back within
-      5 minutes of idle: file it with the `chose` lines. Two moves back in one load: a Task 5 bug.
+      5 minutes of idle: file it with the `chose` lines. If the M5's presence didn't blink during the
+      120 s, that's the cause: a failed standby notice (the head logs `<M5> not told it stands by`) isn't
+      sent again until the member leaves the standby list, so nothing dials the M5, its link reads
+      `unknown` and it doesn't heal. Two moves back in one load: a bug in the placement plan's Task 5.
 20. **Thinking switch, follow-ups and quality.** On `qwen3.8-27b-q4km`, two machines on the direct
     path, the head on the build with the switch and **giving under 22.2 GB**, so the loom is a split
     with a worker (after the placement plan a covering head serves alone and this step would test the
