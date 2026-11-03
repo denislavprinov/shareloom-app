@@ -313,6 +313,24 @@ it('a split internet card covers from the model’s memory exactly, and offers w
   expect(within(card(splitLow.name)).getByRole('button', { name: 'Give 22.2 GB' })).toBeInTheDocument()
 })
 
+it('a split internet card’s offer never goes below the slider’s minimum', () => {
+  vi.useFakeTimers()
+  // Settings raised the minimums over the model: 32 GB of RAM floors the slider at 19.2 GB, over this 13.6 GB model.
+  const raised: Loom = { ...splitLow, minimums: { ...splitLow.minimums, ramGB: 32 } }
+  renderView(<MachineView />, {
+    looms: { mine: [my(raised, { model: GPT_OSS })] }, machine: { probe: probeOf(apple36), snapshot: apple36 },
+  })
+  const c = card(raised.name)
+  expect(within(c).getByRole('slider', { name: 'Memory to give' })).toHaveAttribute('min', '19.2')
+  expect(within(c).getByText('19.2 GB holds the whole model.')).toHaveClass('hint')
+
+  fireEvent.click(within(c).getByRole('button', { name: 'Give 19.2 GB' }))
+  act(() => vi.advanceTimersByTime(400))
+  expect(saveConfig).toHaveBeenCalledExactlyOnceWith(UID, sampleIdentity.machineId, raised.id, {
+    memoryGB: 19.2, gpuCapPct: 80, runWhen: 'always', paused: false,
+  })
+})
+
 it('a split internet card has no offer when this machine can’t hold the model', () => {
   renderView(<MachineView />, { looms: { mine: [my(splitLow, { model: GPT_OSS })] }, machine: { probe: probeOf(cpu16), snapshot: cpu16 } })
   const c = card(splitLow.name)

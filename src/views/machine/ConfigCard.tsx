@@ -98,18 +98,20 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
     : !bounds.ok ? <p className="hint is-warn">This machine can’t give the {gbText(bounds.min)} GB this loom needs.</p>
     : <p className="hint">{!split ? `Full copy needs ${gbText(model.memoryGB)} GB` : 'Layers follow the memory you give.'}</p>
   const splitInternet = split && loom.network === 'internet'
+  // The loom's minimums can sit above the model, and the offer stays on the slider.
+  const wholeGB = bounds && model ? Math.max(bounds.min, tenths(model.memoryGB)) : 0
   const wholeHint = !splitInternet || !bounds?.ok || !model ? null
     : gte(value.memoryGB, model.memoryGB) ? <p className="hint">Holds the whole model.</p>
     : gte(bounds.max, model.memoryGB) ? (
       <div className="inline-row">
-        <p className="hint">{`${gbText(model.memoryGB)} GB holds the whole model.`}</p>
+        <p className="hint">{`${gbText(wholeGB)} GB holds the whole model.`}</p>
         <button
           type="button" className="btn btn--glass btn--xs"
           onClick={() => {
-            change({ memoryGB: tenths(model.memoryGB) })
+            change({ memoryGB: wholeGB })
             memorySlider.current?.focus()   // the button goes with this click
           }}
-        >{`Give ${gbText(model.memoryGB)} GB`}</button>
+        >{`Give ${gbText(wholeGB)} GB`}</button>
       </div>
     )
     : null
