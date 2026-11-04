@@ -224,3 +224,141 @@ describe("carol's pending request", () => {
     await assertFails(updateDoc(doc(as('alice').db, requestPath('carol')), { ownerUid: 'bob' }))
   })
 })
+
+// Offers: what a joiner gives. The seeded loom is copies on `qwen3-8b-q4km` (7.3 GB), the fixtures' usable memory is 27 GB.
+describe('offers', () => {
+  const offer = (memoryGB: unknown, computePct: unknown = 100) => ({ offer: { memoryGB, computePct } })
+  const split = () => seed(env, { [loomPath]: fx.loom({ layout: 'split' }) })
+
+  it('offer range', async () => {
+    await split()
+    for (const computePct of [5, 9, 101, 50.5, '50', null]) await assertFails(requestAs('carol', offer(8, computePct)))
+    await assertSucceeds(requestAs('carol', offer(8, 10)))
+    await assertSucceeds(requestAs('dave', offer(8, 100)))
+  })
+
+  it('split offer bounds', async () => {
+    await split()
+    for (const memoryGB of [0.5, 0.9, 27.5, '8', null]) await assertFails(requestAs('carol', offer(memoryGB)))
+    await assertSucceeds(requestAs('carol', offer(1)))
+    await assertSucceeds(requestAs('dave', offer(27)))
+  })
+
+  it('split offer bounds: the top is the request’s own usable memory', async () => {
+    await split()
+    const machine = fx.snapshot({ machineId: 'm-carol', usableModelMemoryGB: 9 })
+    await assertFails(requestAs('carol', { machine, ...offer(9.5) }))
+    await assertSucceeds(requestAs('carol', { machine, ...offer(9) }))
+  })
+
+  it('copies offer equals model', async () => {
+    for (const memoryGB of [7.2, 7.4, 1, 27]) await assertFails(requestAs('carol', offer(memoryGB)))
+    await assertSucceeds(requestAs('carol', offer(7.3)))
+  })
+
+  it('a lan loom and a legacy internet loom read their layouts for the offer', async () => {
+    await seed(env, { [loomPath]: fx.legacyLoom({ network: 'lan', minimums: fx.minimums({ downMbps: null, upMbps: null, latencyMs: null }) }) })
+    await assertSucceeds(requestAs('carol', offer(8)))
+    await seed(env, { [loomPath]: fx.legacyLoom() })
+    await assertFails(requestAs('dave', offer(8)))
+    await assertSucceeds(requestAs('dave', offer(7.3)))
+  })
+
+  it('an offer is a map of exactly its two keys', async () => {
+    await assertFails(requestAs('carol', { offer: 7.3 }))
+    await assertFails(requestAs('carol', { offer: { memoryGB: 7.3 } }))
+    await assertFails(requestAs('carol', { offer: { computePct: 100 } }))
+    await assertFails(requestAs('carol', { offer: { memoryGB: 7.3, computePct: 100, gpu: true } }))
+  })
+
+  it('offerless request accepted', async () => {
+    await assertSucceeds(requestAs('carol'))
+  })
+
+  it('offer immutable while pending', async () => {
+    await seed(env, { [loomPath]: fx.loom({ layout: 'split' }),
+      [requestPath('carol')]: fx.offerRequest('carol', offer(8, 50)) })
+    const change = offer(9, 50)
+    const carol = doc(as('carol').db, requestPath('carol'))
+    const alice = doc(as('alice').db, requestPath('carol'))
+    await assertFails(updateDoc(carol, change))
+    await assertFails(requestAs('carol', change))
+    await assertFails(updateDoc(carol, { status: 'withdrawn', ...change }))
+    await assertFails(updateDoc(alice, change))
+    await assertFails(updateDoc(alice, { status: 'declined', decidedAt: serverTimestamp(), ...change }))
+  })
+
+  it('re-open checks the offer', async () => {
+    await seed(env, { [loomPath]: fx.loom({ layout: 'split' }),
+      [requestPath('carol')]: fx.offerRequest('carol', { status: 'withdrawn', ...offer(8, 50) }) })
+    await assertFails(requestAs('carol', offer(0.5)))
+    await assertFails(requestAs('carol', offer(8, 5)))
+    await assertSucceeds(requestAs('carol', offer(9, 60)))
+  })
+
+  it('re-open checks the offer after a decline too', async () => {
+    await seed(env, { [loomPath]: fx.loom({ layout: 'split' }),
+      [requestPath('carol')]: fx.offerRequest('carol', { status: 'declined', decidedAt: hoursAgo(25), ...offer(8, 50) }) })
+    await assertFails(requestAs('carol', offer(0.5)))
+    await assertFails(requestAs('carol', offer(8, 5)))
+    await assertSucceeds(requestAs('carol', offer(9, 60)))
+  })
+
+  // The owner's approval of carol's offer of 8 GB at 50% on a split loom with a total of 10 GB.
+  describe('approving', () => {
+    beforeEach(async () => {
+      await seed(env, { [loomPath]: fx.loom({ layout: 'split', givenTotalTenths: 100 }),
+        [requestPath('carol')]: fx.offerRequest('carol', offer(8, 50)) })
+    })
+
+    function approveOffer(memoryGB: number, computePct: number, total: unknown) {
+      const { db } = as('alice')
+      const batch = writeBatch(db)
+      batch.update(doc(db, requestPath('carol')), { status: 'approved', decidedAt: serverTimestamp() })
+      batch.set(doc(db, memberPath('carol')), fx.givenMember('carol', { givenMemoryGB: memoryGB, computePct,
+        joinedAt: serverTimestamp() }))
+      batch.update(doc(db, loomPath), { memberCount: increment(1), givenTotalTenths: total })
+      return batch.commit()
+    }
+
+    it('approve copies offer and adds total', async () => {
+      await assertFails(approveOffer(9, 50, 190))                   // total right for the amount: only the copy is wrong
+      await assertFails(approveOffer(8, 60, 180))
+      await assertFails(approveOffer(8, 50, 170))
+      await assertFails(approveOffer(8, 50, 181))
+      await assertFails(approveOffer(8, 50, 100))
+      await assertSucceeds(approveOffer(8, 50, 180))
+    })
+
+    it('approve adds to a total that is being incremented', async () => {
+      await assertSucceeds(approveOffer(8, 50, increment(80)))
+    })
+
+    it('approve reads a missing total as 0', async () => {
+      await seed(env, { [loomPath]: fx.loom({ layout: 'split' }) })
+      await assertFails(approveOffer(8, 50, 100))
+      await assertSucceeds(approveOffer(8, 50, 80))
+    })
+
+    it('old-shape approve', async () => {
+      await assertFails(approveBatch('alice', 'carol'))
+      await seed(env, { [requestPath('carol')]: fx.request('carol') })
+      await assertSucceeds(approveBatch('alice', 'carol'))
+    })
+
+    it('an offerless request cannot be approved with an amount', async () => {
+      await seed(env, { [requestPath('carol')]: fx.request('carol') })
+      await assertFails(approveOffer(8, 50, 180))
+    })
+
+    it('an offerless approve cannot move the total', async () => {
+      await seed(env, { [requestPath('carol')]: fx.request('carol') })
+      const { db } = as('alice')
+      const batch = writeBatch(db)
+      batch.update(doc(db, requestPath('carol')), { status: 'approved', decidedAt: serverTimestamp() })
+      batch.set(doc(db, memberPath('carol')), fx.member('carol', { joinedAt: serverTimestamp() }))
+      batch.update(doc(db, loomPath), { memberCount: increment(1), givenTotalTenths: 180 })
+      await assertFails(batch.commit())
+    })
+  })
+})

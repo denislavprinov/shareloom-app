@@ -181,19 +181,15 @@ pub fn output_on_head_args(
     }
 }
 
-/// The flags that stop a split internet head saving and restoring model state: context checkpoints
-/// and the prompt cache read a recurrent model's state from every worker by blocking RPC, on every
-/// request. On Qwen3.8 that is 49 MB per worker whatever the prompt's length, and it crossed a relayed
-/// worker's uplink for 127–207 s before the first token. The cost: a follow-up decodes the whole chat
-/// again. A lan link or a head alone moves that state cheaply or not at all, so both keep the reuse.
-pub fn no_state_saves_args(split_internet: bool, has_workers: bool) -> Vec<String> {
-    if split_internet && has_workers {
-        ["--ctx-checkpoints", "0", "--cache-ram", "0"]
-            .map(str::to_owned)
-            .into()
-    } else {
-        Vec::new()
-    }
+/// A head's `--ctx-checkpoints`: 0 stops a split internet head with workers saving and restoring
+/// model state. Context checkpoints read a recurrent model's state from every worker by blocking RPC,
+/// on every request. On Qwen3.8 that is 49 MB per worker whatever the prompt's length, and it crossed a
+/// relayed worker's uplink for 127–207 s before the first token. The cost: a follow-up decodes the whole
+/// chat again. A lan link or a head alone moves that state cheaply or not at all, so both keep 4,
+/// not the default 32 per slot, which sits outside the given memory. `--cache-ram 0` is on every
+/// `llama-server`, in `LlamaServerArgs::to_args`.
+pub fn no_state_saves_args(split_internet: bool, has_workers: bool) -> u32 {
+    if split_internet && has_workers { 0 } else { 4 }
 }
 
 /// Whether the dev override `SHARELOOM_SPLIT_OUTPUT_ON_WORKER` (runtime, any non-empty value) is set:
@@ -250,10 +246,10 @@ fn layer_counts(total: u32, givens: &[f64]) -> Vec<u32> {
     counts
 }
 
-/// The whole GB by which the given memory falls short of the model's, `None` when it covers it.
-pub fn memory_short_gb(model_gb: f64, givens: &[f64]) -> Option<u32> {
+/// The tenths of a GB by which the given memory falls short of the model's, `None` when it covers it.
+pub fn memory_short_tenths(model_gb: f64, givens: &[f64]) -> Option<u32> {
     let short = model_gb - givens.iter().sum::<f64>();
-    (short > GB_EPSILON).then(|| (short - GB_EPSILON).ceil() as u32)
+    (short > GB_EPSILON).then(|| ((short - GB_EPSILON) * 10.0).ceil() as u32)
 }
 
 /// A worker the head splits the model with.
@@ -349,13 +345,13 @@ pub struct Candidate {
 }
 
 /// A split internet loom's chosen set besides the head: `workers` by machine id, `standby` by given
-/// memory (most first), then machine id. `short_gb` is set when every ready member together still
-/// falls short of the model.
+/// memory (most first), then machine id. `short_tenths` is set when every ready member together
+/// still falls short of the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chosen {
     pub workers: Vec<String>,
     pub standby: Vec<String>,
-    pub short_gb: Option<u32>,
+    pub short_tenths: Option<u32>,
 }
 
 /// The fewest machines, at least two: the head, then the ready members with the most given memory
@@ -393,13 +389,13 @@ pub fn choose_set(
             .collect();
         if let Some(givens) = givens {
             let set: Vec<f64> = iter::once(head_gb).chain(givens).collect();
-            if memory_short_gb(model_gb, &set).is_none() {
+            if memory_short_tenths(model_gb, &set).is_none() {
                 let mut workers = current.to_vec();
                 workers.sort();
                 return Chosen {
                     standby: standby_without(&workers),
                     workers,
-                    short_gb: None,
+                    short_tenths: None,
                 };
             }
         }
@@ -407,7 +403,7 @@ pub fn choose_set(
     let mut givens = vec![head_gb];
     let mut workers = Vec::new();
     for c in &order {
-        if memory_short_gb(model_gb, &givens).is_none() && !workers.is_empty() {
+        if memory_short_tenths(model_gb, &givens).is_none() && !workers.is_empty() {
             break;
         }
         givens.push(c.given_gb);
@@ -416,7 +412,7 @@ pub fn choose_set(
     workers.sort();
     Chosen {
         standby: standby_without(&workers),
-        short_gb: memory_short_gb(model_gb, &givens),
+        short_tenths: memory_short_tenths(model_gb, &givens),
         workers,
     }
 }
@@ -456,6 +452,30 @@ pub fn split_role(
         workers: pick(&chosen.workers),
         standby: pick(&chosen.standby),
     }
+}
+
+/// How far the loom is from its model: this machine's given memory plus what the peers online and
+/// ready give.
+fn loom_short(loom: &RuntimeLoom, model_gb: f64) -> Option<u32> {
+    let ready = loom.peers.iter().filter(|p| p.online && p.ready);
+    let givens: Vec<f64> = iter::once(loom.config.memory_gb)
+        .chain(ready.filter_map(|p| p.given_memory_gb))
+        .collect();
+    memory_short_tenths(model_gb, &givens)
+}
+
+/// Which peers are ready. A lan head compares it only while short, so a resume re-arms at once instead
+/// of waiting for the probe; it never enters the fingerprint, or a short head would reload for nothing.
+fn ready_print(loom: &RuntimeLoom) -> u64 {
+    let mut peers: Vec<(&str, bool)> = loom
+        .peers
+        .iter()
+        .map(|p| (p.machine_id.as_str(), p.ready))
+        .collect();
+    peers.sort_unstable();
+    let mut hasher = DefaultHasher::new();
+    peers.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Given memory in half GBs, as the fingerprint rounds it.
@@ -793,8 +813,10 @@ struct State {
     epoch: u64,
     /// A head reload is armed and hasn't spawned or stopped short yet.
     reloading: bool,
-    /// The last reload found the memory short: `NEEDS_MORE_ONLINE`, filled in.
+    /// The last reload found the memory short: `reasons::needs_more`'s text.
     short: Option<String>,
+    /// How many tenths of a GB the ready members fall short of the model, as `apply` saw it last.
+    loom_short: Option<u32>,
     head: Option<HeadProc>,
     worker: Option<WorkerProc>,
     cap_pct: u8,
@@ -841,6 +863,8 @@ pub struct LanRunner<E: LanEnv> {
     state: Shared,
     /// The fingerprint of the head reload armed last; cleared by `stop`, a pause and a role change.
     armed: Option<u64>,
+    /// A lan head's `ready_print`: what the arm saw, then kept current until the head goes short.
+    armed_ready: u64,
     reload: Option<AbortOnDrop>,
     /// The head this machine holds a connection to (`LanEnv::hold_head`); it follows the role.
     held: Option<EndpointId>,
@@ -863,6 +887,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 epoch: 0,
                 reloading: false,
                 short: None,
+                loom_short: None,
                 head: None,
                 worker: None,
                 cap_pct: 100,
@@ -874,6 +899,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 told: HashSet::new(),
             })),
             armed: None,
+            armed_ready: 0,
             reload: None,
             held: None,
         }
@@ -894,6 +920,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
             let mut state = lock(&self.state);
             state.split_internet = split_internet;
             state.model = Some(model.clone());
+            state.loom_short = loom_short(loom, model.memory_gb);
             // The set the head loaded, which a refusal may have refilled from its standbys.
             if split_internet && let Some(print) = state.loaded_print.take() {
                 self.armed = Some(print);
@@ -946,8 +973,17 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 self.release_hold();
                 let worker = lock(&self.state).worker.take();
                 stop_worker(worker).await;
-                if self.armed != Some(print) {
+                // Kept current while not short: a head also goes short through `head_loop`'s
+                // re-split, with no `arm` and no `apply`.
+                let ready = ready_print(loom);
+                let short = lock(&self.state).short.is_some();
+                if self.armed != Some(print)
+                    || (!split_internet && short && self.armed_ready != ready)
+                {
+                    self.armed_ready = ready;
                     self.arm(print, loom, model, workers, standby.clone(), split_internet);
+                } else if !short {
+                    self.armed_ready = ready;
                 }
                 if split_internet {
                     self.tell_new_standby(standby);
@@ -983,7 +1019,10 @@ impl<E: LanEnv + 'static> LanRunner<E> {
         match state.current {
             Current::Stopped => (LoomState::Idle, None, false, None),
             Current::Paused => (LoomState::Paused, None, false, None),
-            Current::Idle(reason) => (LoomState::Idle, None, false, Some(reason.into())),
+            Current::Idle(reason) => {
+                let reason = state.loom_short.map_or(reason.into(), reasons::needs_more);
+                (LoomState::Idle, None, false, Some(reason))
+            }
             Current::Head => match (&state.short, &state.head) {
                 (Some(short), _) => (LoomState::Idle, None, true, Some(short.clone())),
                 (None, Some(head)) if !state.reloading => match head.health {
@@ -1001,7 +1040,21 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                         && worker
                             .pipes
                             .closed_for(head_gone_after(state.split_internet));
+                    // Unused here, or just let go: a short loom has no head's reload to wait for. An
+                    // output-only worker has no layers and an open pipe, and stays serving.
+                    let short_here = state.loom_short.filter(|_| {
+                        (worker.layers.is_none() && !worker.output)
+                            || worker.pipes.closed_for(DEBOUNCE)
+                    });
                     match (worker.health, worker.layers) {
+                        // Ahead of the standby arm, so a standby on a short loom drops presence
+                        // `standby`; only under `Ready`, so it hides no process state.
+                        (Proc::Ready, _) if short_here.is_some() => (
+                            LoomState::Idle,
+                            None,
+                            false,
+                            short_here.map(reasons::needs_more),
+                        ),
                         (Proc::Ready, _) if worker.standby => (
                             LoomState::Idle,
                             None,
@@ -1337,7 +1390,7 @@ impl Reload {
     }
 
     fn short(&self, workers: &[LanWorker]) -> Option<u32> {
-        memory_short_gb(self.model.memory_gb, &self.givens(workers))
+        memory_short_tenths(self.model.memory_gb, &self.givens(workers))
     }
 
     /// The armed workers that aren't in `open`.
@@ -1451,7 +1504,7 @@ enum Reloaded {
         lost: Option<Arc<Notify>>,
         left_out: Vec<LanWorker>,
     },
-    /// The memory is short (`NEEDS_MORE_ONLINE`); `left_out` might make it up.
+    /// The memory is short (`reasons::needs_more`); `left_out` might make it up.
     Short { left_out: Vec<LanWorker> },
     /// No free port for `llama-server`: the whole reload runs again later.
     NoPort,
@@ -1489,12 +1542,12 @@ async fn reload<E: LanEnv + 'static>(
     stop_head(old).await;
     let gpu = env.local_gpu().await;
     // Short even with every worker: no tunnel to open.
-    if let Some(gb) = job.short(&job.workers) {
-        return short(state, epoch, gb, Vec::new());
+    if let Some(tenths) = job.short(&job.workers) {
+        return short(state, epoch, tenths, Vec::new());
     }
     let (mut plan, mut tunnels, mut workers) = open_split(env, job, gpu.is_some()).await;
-    if let Some(gb) = job.short(&workers) {
-        return short(state, epoch, gb, job.left_out(&workers));
+    if let Some(tenths) = job.short(&workers) {
+        return short(state, epoch, tenths, job.left_out(&workers));
     }
     let mut names = Vec::new();
     if !tunnels.ports.is_empty() {
@@ -1508,8 +1561,8 @@ async fn reload<E: LanEnv + 'static>(
                 tunnels = Tunnels::new(env);
                 workers.clear();
                 plan = job.split(gpu.is_some(), &[]);
-                if let Some(gb) = job.short(&[]) {
-                    return short(state, epoch, gb, job.left_out(&[]));
+                if let Some(tenths) = job.short(&[]) {
+                    return short(state, epoch, tenths, job.left_out(&[]));
                 }
             }
         }
@@ -1523,19 +1576,11 @@ async fn reload<E: LanEnv + 'static>(
             return Reloaded::NoPort;
         }
     };
-    let mut extra = Vec::new();
-    extra.extend(output_on_head_args(
-        job.output,
-        gpu.as_deref(),
-        !tunnels.ports.is_empty(),
-    ));
+    let extra = output_on_head_args(job.output, gpu.as_deref(), !tunnels.ports.is_empty());
     if let Some(output) = job.output.filter(|_| !extra.is_empty()) {
         log::info!("{}", head_keeps_line(&job.loom_id, output));
     }
-    extra.extend(no_state_saves_args(
-        job.split_internet,
-        !tunnels.ports.is_empty(),
-    ));
+    let ctx_checkpoints = no_state_saves_args(job.split_internet, !tunnels.ports.is_empty());
     let args = LlamaServerArgs {
         model: env.model_path(&job.model),
         port,
@@ -1544,6 +1589,7 @@ async fn reload<E: LanEnv + 'static>(
         rpc: tunnels.ports.clone(),
         devices: gpu.into_iter().chain(names).collect(),
         tensor_split: plan.tensor_split,
+        ctx_checkpoints,
         extra,
     };
     let (events, rx) = mpsc::channel(16);
@@ -1655,8 +1701,8 @@ fn tell_standby<E: LanEnv + 'static>(
     }
 }
 
-fn short(state: &Mutex<State>, epoch: u64, gb: u32, left_out: Vec<LanWorker>) -> Reloaded {
-    if set_short(state, epoch, gb) {
+fn short(state: &Mutex<State>, epoch: u64, tenths: u32, left_out: Vec<LanWorker>) -> Reloaded {
+    if set_short(state, epoch, tenths) {
         Reloaded::Short { left_out }
     } else {
         Reloaded::Superseded
@@ -1664,13 +1710,13 @@ fn short(state: &Mutex<State>, epoch: u64, gb: u32, left_out: Vec<LanWorker>) ->
 }
 
 /// False when the epoch moved on.
-fn set_short(state: &Mutex<State>, epoch: u64, gb: u32) -> bool {
+fn set_short(state: &Mutex<State>, epoch: u64, tenths: u32) -> bool {
     let mut state = lock(state);
     if state.epoch != epoch {
         return false;
     }
     state.reloading = false;
-    state.short = Some(reasons::NEEDS_MORE_ONLINE.replace("{n}", &gb.to_string()));
+    state.short = Some(reasons::needs_more(tenths));
     state.forget_set();
     true
 }
@@ -2521,12 +2567,10 @@ mod tests {
 
     #[test]
     fn no_state_saves_only_for_a_split_internet_head_with_workers() {
-        assert_eq!(
-            no_state_saves_args(true, true),
-            ["--ctx-checkpoints", "0", "--cache-ram", "0"]
-        );
-        assert!(no_state_saves_args(true, false).is_empty(), "alone");
-        assert!(no_state_saves_args(false, true).is_empty(), "lan");
+        assert_eq!(no_state_saves_args(true, true), 0);
+        assert_eq!(no_state_saves_args(true, false), 4, "alone");
+        assert_eq!(no_state_saves_args(false, true), 4, "lan");
+        assert_eq!(no_state_saves_args(false, false), 4, "lan, alone");
     }
 
     #[test]
@@ -2566,11 +2610,20 @@ mod tests {
     }
 
     #[test]
-    fn memory_short_gb_rounds_up() {
-        assert_eq!(memory_short_gb(38.0, &[16.0, 16.0]), Some(6));
-        assert_eq!(memory_short_gb(38.0, &[24.0, 16.0]), None);
-        assert_eq!(memory_short_gb(38.0, &[16.0, 15.5]), Some(7));
-        assert_eq!(memory_short_gb(13.6, &[7.6]), Some(6));
+    fn memory_short_tenths_rounds_up() {
+        assert_eq!(memory_short_tenths(38.0, &[16.0, 16.0]), Some(60));
+        assert_eq!(memory_short_tenths(38.0, &[24.0, 16.0]), None);
+        assert_eq!(memory_short_tenths(38.0, &[16.0, 15.5]), Some(65));
+        assert_eq!(memory_short_tenths(13.6, &[7.6]), Some(60));
+    }
+
+    #[test]
+    fn short_is_in_tenths() {
+        assert_eq!(memory_short_tenths(7.3, &[6.1]), Some(12));
+        assert_eq!(memory_short_tenths(13.6, &[7.6]), Some(60));
+        // Rounding noise neither makes a loom short nor adds a tenth.
+        assert_eq!(memory_short_tenths(0.3, &[0.1, 0.2]), None);
+        assert_eq!(memory_short_tenths(0.4, &[0.1, 0.2]), Some(1));
     }
 
     #[test]
@@ -2672,7 +2725,7 @@ mod tests {
                 16.0,
                 vec![c("b", 16)],
                 None,
-                chosen(&["b"], &[], Some(8)),
+                chosen(&["b"], &[], Some(80)),
             ),
             // tie: machineId order
             (
@@ -2715,11 +2768,11 @@ mod tests {
                 chosen(&["c"], &[], None),
             ),
         ];
-        fn chosen(workers: &[&str], standby: &[&str], short_gb: Option<u32>) -> Chosen {
+        fn chosen(workers: &[&str], standby: &[&str], short_tenths: Option<u32>) -> Chosen {
             Chosen {
                 workers: ids(workers),
                 standby: ids(standby),
-                short_gb,
+                short_tenths,
             }
         }
         for (i, (model_gb, head_gb, ready, current, expected)) in rows.iter().enumerate() {
@@ -2926,6 +2979,201 @@ mod tests {
         assert_eq!(runner.head_port(), None);
     }
 
+    /// The head of a short loom, lan or split internet, loads once a member covers the model.
+    #[tokio::test(start_paused = true)]
+    async fn short_loom_starts_when_a_member_covers_it() {
+        for make in [lan_loom, split_loom] {
+            let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+            let mut runner = LanRunner::new(LOOM.into(), env);
+            let model = model(36, 20.0);
+            runner
+                .apply(&make(Some(ME), Vec::new()), &model, &Gate::Run, true)
+                .await;
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+            settle().await;
+            assert_eq!(
+                runner.status(),
+                (
+                    LoomState::Idle,
+                    None,
+                    true,
+                    Some("Needs 4 GB more online".into())
+                )
+            );
+            assert!(calls(&log).heads.is_empty());
+
+            let covered = make(Some(ME), vec![peer("machine-b", Some(4.0), true)]);
+            runner.apply(&covered, &model, &Gate::Run, true).await;
+            tokio::time::sleep(Duration::from_millis(4_900)).await;
+            settle().await;
+            assert!(calls(&log).heads.is_empty(), "the debounce");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            settle().await;
+            assert_eq!(calls(&log).heads.len(), 1, "one head after 5 s");
+            assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+            runner.stop().await;
+        }
+    }
+
+    /// A lan head short because its only peer paused, the peer's refusal already seen.
+    async fn lan_head_short_of_paused_b() -> (LanRunner<FakeEnv>, SharedCalls, Peer, CatalogueModel)
+    {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &["machine-b"]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let model = model(36, 20.0);
+        let mut b = peer("machine-b", Some(16.0), true);
+        b.ready = false;
+        runner
+            .apply(
+                &lan_loom(Some(ME), vec![b.clone()]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert_eq!(runner.status().3.as_deref(), Some("Needs 4 GB more online"));
+        (runner, log, b, model)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lan_short_head_rearms_when_a_peer_resumes() {
+        let (mut runner, log, mut b, model) = lan_head_short_of_paused_b().await;
+
+        // B resumes, long before the first probe at 30 s.
+        calls(&log).refuse.clear();
+        b.ready = true;
+        runner
+            .apply(&lan_loom(Some(ME), vec![b]), &model, &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert_eq!(calls(&log).heads[0].rpc.len(), 1);
+        assert!(probes(&log, "machine-b").is_empty(), "no probe wait");
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lan_short_head_stays_put_when_nothing_changed() {
+        let (mut runner, log, mut b, model) = lan_head_short_of_paused_b().await;
+        let short = runner.status();
+        let tunnels = calls(&log).tunnels.len();
+
+        // Nothing changed, then only an address: no reload (b is probed only after 30 s).
+        for _ in 0..2 {
+            runner
+                .apply(
+                    &lan_loom(Some(ME), vec![b.clone()]),
+                    &model,
+                    &Gate::Run,
+                    true,
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+            settle().await;
+            assert_eq!(calls(&log).tunnels.len(), tunnels);
+            assert_eq!(runner.status(), short);
+            b.node_addr = Some(addr_json("machine-b", 50_001));
+        }
+        runner.stop().await;
+    }
+
+    /// `ready` counts only while short: with memory to spare, a member's pause or resume is no reload.
+    #[tokio::test(start_paused = true)]
+    async fn lan_serving_head_with_memory_to_spare_ignores_ready_flips() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let model = model(36, 10.0);
+        let mut b = peer("machine-b", Some(16.0), true);
+        runner
+            .apply(
+                &lan_loom(Some(ME), vec![b.clone()]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        assert_eq!(calls(&log).heads.len(), 1);
+        assert_eq!(calls(&log).heads[0].rpc.len(), 1);
+        let tunnels = calls(&log).tunnels.len();
+
+        for ready in [false, true] {
+            b.ready = ready;
+            runner
+                .apply(
+                    &lan_loom(Some(ME), vec![b.clone()]),
+                    &model,
+                    &Gate::Run,
+                    true,
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+            settle().await;
+            assert_eq!(calls(&log).heads.len(), 1, "ready = {ready}");
+            assert_eq!(calls(&log).tunnels.len(), tunnels, "ready = {ready}");
+            assert_eq!(runner.status().0, LoomState::Serving, "ready = {ready}");
+        }
+        runner.stop().await;
+    }
+
+    /// The head went short through `head_loop`'s re-split, with no `arm`: B's pause was seen while the
+    /// head still served, so B's resume still counts as a change.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn lan_short_head_rearms_when_a_serving_worker_resumes() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let model = model(36, 20.0);
+        let mut b = peer("machine-b", Some(16.0), true);
+        runner
+            .apply(
+                &lan_loom(Some(ME), vec![b.clone()]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+
+        // B pauses: it refuses tunnels, and the head's llama-server dies with its RPC device.
+        b.ready = false;
+        runner
+            .apply(
+                &lan_loom(Some(ME), vec![b.clone()]),
+                &model,
+                &Gate::Run,
+                true,
+            )
+            .await;
+        calls(&log).refuse.insert(node("machine-b"));
+        let pid = head_proc(&runner).and_then(|(pid, _)| pid).unwrap();
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).unwrap();
+        assert!(
+            eventually(|| runner.status().3.as_deref() == Some("Needs 4 GB more online")).await
+        );
+
+        calls(&log).refuse.clear();
+        b.ready = true;
+        runner
+            .apply(&lan_loom(Some(ME), vec![b]), &model, &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        assert_eq!(calls(&log).heads.len(), 2);
+        assert!(probes(&log, "machine-b").is_empty());
+        assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+        runner.stop().await;
+    }
+
     #[tokio::test]
     async fn worker_reports_layers_from_head_hello() {
         let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
@@ -3035,6 +3283,216 @@ mod tests {
             runner.status(),
             (LoomState::Serving, Some([12, 23]), false, None)
         );
+        runner.stop().await;
+    }
+
+    /// A lan worker on `model(36, 40.0)`, its rpc-server ready: 16 GB here and 16 GB on the head.
+    async fn worker_on_a_short_loom() -> LanRunner<FakeEnv> {
+        let (env, _log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = lan_loom(
+            Some("machine-head"),
+            vec![peer("machine-head", Some(16.0), true)],
+        );
+        runner
+            .apply(&loom, &model(36, 40.0), &Gate::Run, false)
+            .await;
+        let short = (
+            LoomState::Idle,
+            None,
+            false,
+            Some("Needs 8 GB more online".into()),
+        );
+        assert!(eventually(|| runner.status() == short).await);
+        runner
+    }
+
+    /// The figure counts this machine and the peers online and ready, nobody else.
+    #[tokio::test]
+    async fn worker_without_layers_reports_short() {
+        let (env, _log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let mut paused = peer("machine-c", Some(8.0), true);
+        paused.ready = false;
+        let mut peers = vec![
+            peer("machine-head", Some(16.0), true),
+            paused,
+            peer("machine-off", Some(8.0), false),
+            peer("machine-none", None, true),
+        ];
+        let model = model(36, 38.5);
+        runner
+            .apply(
+                &lan_loom(Some("machine-head"), peers.clone()),
+                &model,
+                &Gate::Run,
+                false,
+            )
+            .await;
+        assert!(
+            eventually(|| runner.status()
+                == (
+                    LoomState::Idle,
+                    None,
+                    false,
+                    Some("Needs 6.5 GB more online".into())
+                ))
+            .await
+        );
+
+        // Machine-c resumes: 40 GB cover the model.
+        peers[1].ready = true;
+        runner
+            .apply(
+                &lan_loom(Some("machine-head"), peers),
+                &model,
+                &Gate::Run,
+                false,
+            )
+            .await;
+        assert_eq!(runner.status(), (LoomState::Idle, None, false, None));
+        runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn worker_with_open_pipes_stays_serving() {
+        let mut runner = worker_on_a_short_loom().await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link.stream(Some([18, 35])).await;
+        let _served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        let serving = (LoomState::Serving, Some([18, 35]), false, None);
+        assert_eq!(runner.status(), serving);
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(runner.status(), serving, "the pipe is still open");
+        tokio::time::resume();
+        runner.stop().await;
+    }
+
+    /// An output-only worker has no layers, and its open pipe keeps it serving.
+    #[tokio::test]
+    async fn output_only_worker_with_an_open_pipe_stays_serving() {
+        let (mut runner, _log) = split_worker().await;
+        let loom = split_loom(
+            Some("machine-head"),
+            vec![peer("machine-head", Some(16.0), true)],
+        );
+        runner
+            .apply(&loom, &model(36, 40.0), &Gate::Run, false)
+            .await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link
+            .stream_with(Hello {
+                layers: None,
+                output: true,
+                ..test_hello()
+            })
+            .await;
+        let served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        let serving = (LoomState::Serving, None, false, None);
+        assert_eq!(runner.status(), serving);
+        end_pipe(head_side, served).await;
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert_eq!(
+            runner.status().3.as_deref(),
+            Some("Needs 8 GB more online"),
+            "its pipe closed"
+        );
+        tokio::time::resume();
+        runner.stop().await;
+    }
+
+    /// The 5 s, not a head's whole reload: on a short loom nothing better is coming.
+    #[tokio::test]
+    async fn worker_with_closed_pipes_reports_short_after_5_s() {
+        let mut runner = worker_on_a_short_loom().await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link.stream(Some([18, 35])).await;
+        let served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        end_pipe(head_side, served).await;
+        let serving = (LoomState::Serving, Some([18, 35]), false, None);
+        assert_eq!(runner.status(), serving, "a reload's gap");
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert_eq!(runner.status(), serving);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(
+            runner.status(),
+            (
+                LoomState::Idle,
+                None,
+                false,
+                Some("Needs 8 GB more online".into())
+            )
+        );
+        tokio::time::resume();
+        runner.stop().await;
+    }
+
+    #[tokio::test]
+    async fn standby_on_a_short_loom_reads_short() {
+        let (mut runner, _log) = split_worker().await;
+        let link = Link::new().await;
+        let (mut head_side, hello, worker_side) = link
+            .stream_with(Hello {
+                layers: None,
+                standby: true,
+                ..test_hello()
+            })
+            .await;
+        let _served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+        let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        assert_eq!(reply, HelloReply::Ok);
+        assert_eq!(runner.status().3.as_deref(), Some("Standing by"));
+
+        let loom = split_loom(
+            Some("machine-head"),
+            vec![peer("machine-head", Some(16.0), true)],
+        );
+        runner
+            .apply(&loom, &model(36, 40.0), &Gate::Run, false)
+            .await;
+        assert_eq!(
+            runner.status(),
+            (
+                LoomState::Idle,
+                None,
+                false,
+                Some("Needs 8 GB more online".into())
+            )
+        );
+        runner.stop().await;
+    }
+
+    /// Short is an arm under `Proc::Ready`: outside it, it would hide what the process is doing.
+    #[tokio::test]
+    async fn gave_up_worker_keeps_its_error_on_a_short_loom() {
+        let mut runner = worker_on_a_short_loom().await;
+        let set_health = |health| {
+            lock(&runner.state).worker.as_mut().unwrap().health = health;
+        };
+        set_health(Proc::GaveUp);
+        assert_eq!(
+            runner.status(),
+            (
+                LoomState::Error,
+                None,
+                false,
+                Some("Engine keeps stopping".into())
+            )
+        );
+        set_health(Proc::Starting);
+        assert_eq!(runner.status(), (LoomState::Loading, None, false, None));
         runner.stop().await;
     }
 
@@ -3280,17 +3738,7 @@ mod tests {
             let (to_b, _) = last_tunnel(&calls, "machine-b");
             assert_eq!(to_b, (node("machine-b"), Some([18, 35]), false, false));
             let head = &calls.heads[0];
-            assert_eq!(
-                head.extra,
-                [
-                    "-ot",
-                    "^output\\.weight$=MTL0",
-                    "--ctx-checkpoints",
-                    "0",
-                    "--cache-ram",
-                    "0"
-                ]
-            );
+            assert_eq!(head.extra, ["-ot", "^output\\.weight$=MTL0"]);
             assert_eq!(head.extra[1].split_once('=').unwrap().1, head.devices[0]);
         }
         runner.stop().await;
@@ -3348,6 +3796,65 @@ mod tests {
         }
     }
 
+    /// What a head on `loom` launches with, for a model of `memory_gb`.
+    async fn head_args(loom: RuntimeLoom, memory_gb: f64) -> Vec<String> {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        runner
+            .apply(&loom, &model(36, memory_gb), &Gate::Run, true)
+            .await;
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        settle().await;
+        let args = calls(&log).heads[0].to_args();
+        runner.stop().await;
+        args
+    }
+
+    /// The value after each `flag`, so a flag given twice can't pass as once.
+    fn flag_values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_llama_server_pins_cache_ram() {
+        let b = || vec![peer("machine-b", Some(16.0), true)];
+        for (case, loom, memory_gb) in [
+            ("lan head", lan_loom(Some(ME), b()), 20.0),
+            ("split head", split_loom(Some(ME), b()), 20.0),
+            ("lan head alone", lan_loom(Some(ME), Vec::new()), 10.0),
+            ("split head alone", split_loom(Some(ME), Vec::new()), 10.0),
+        ] {
+            let args = head_args(loom, memory_gb).await;
+            assert_eq!(flag_values(&args, "--cache-ram"), ["0"], "{case}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_head_pins_checkpoints() {
+        let b = || vec![peer("machine-b", Some(16.0), true)];
+        for (case, loom, memory_gb, expected) in [
+            ("lan head", lan_loom(Some(ME), b()), 20.0, "4"),
+            ("split head", split_loom(Some(ME), b()), 20.0, "0"),
+            ("lan head alone", lan_loom(Some(ME), Vec::new()), 10.0, "4"),
+            (
+                "split head alone",
+                split_loom(Some(ME), Vec::new()),
+                10.0,
+                "4",
+            ),
+        ] {
+            let args = head_args(loom, memory_gb).await;
+            assert_eq!(
+                flag_values(&args, "--ctx-checkpoints"),
+                [expected],
+                "{case}"
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn head_without_an_output_tensor_leaves_it_on_the_last_worker() {
         let (mut env, log) = FakeEnv::new(Some("MTL0"), &[]);
@@ -3361,10 +3868,7 @@ mod tests {
         settle().await;
         {
             let calls = calls(&log);
-            assert_eq!(
-                calls.heads[0].extra,
-                ["--ctx-checkpoints", "0", "--cache-ram", "0"]
-            );
+            assert_eq!(calls.heads[0].extra, Vec::<String>::new());
             let (to_b, _) = last_tunnel(&calls, "machine-b");
             assert_eq!(to_b, (node("machine-b"), Some([18, 35]), true, false));
         }
@@ -3959,7 +4463,7 @@ mod tests {
                 LoomState::Idle,
                 None,
                 false,
-                Some(reasons::WAITING_FOR_HEAD.into())
+                Some("Needs 4 GB more online".into())
             )
         );
         runner

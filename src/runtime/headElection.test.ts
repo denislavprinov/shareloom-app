@@ -12,7 +12,7 @@ const headOf = (machineId: string): Head => ({ machineId, uid: 'u-x', since: 1 }
 type Input = Parameters<typeof decideHead>[0]
 const input = (over: Partial<Input> = {}): Input => ({
   loom: { network: 'lan', layout: 'split' }, machineId: ME, myState: 'serving', myGivenGB: 20, head: null,
-  presence: { [ME]: p(20), 'm-small': p(10) },
+  presence: { [ME]: p(20), 'm-small': p(10) }, givens: {},
   ...over,
 })
 
@@ -70,6 +70,20 @@ it('not a candidate when downloading, paused or error', () => {
   }
   expect(decideHead(input({ myState: null }))).toEqual({ kind: 'none' })
   expect(decideHead(input({ myGivenGB: 0 }))).toEqual({ kind: 'none' })
+})
+
+it('head election reads the member amount over presence', () => {
+  // Presence says the peer gives more; the approved amount says less, and the other way round.
+  expect(decideHead(input({ presence: { [ME]: p(20), 'm-big': p(24) }, givens: { 'm-big': 10 } }))).toEqual({ kind: 'claim' })
+  expect(decideHead(input({ presence: { [ME]: p(20), 'm-small': p(10) }, givens: { 'm-small': 30 } }))).toEqual({ kind: 'claim-after', ms: 3000 })
+  // The tie is on the amount too.
+  expect(decideHead(input({ machineId: 'm-b', myGivenGB: 20, presence: { 'm-b': p(20), 'm-a': p(5) }, givens: { 'm-a': 20 } }))).toEqual({ kind: 'claim-after', ms: 3000 })
+  expect(decideHead(input({ machineId: 'm-a', myGivenGB: 20, presence: { 'm-a': p(20), 'm-b': p(5) }, givens: { 'm-b': 20 } }))).toEqual({ kind: 'claim' })
+  // A legacy peer (null, or no entry) falls back to presence; an entry for a machine with no presence isn't a candidate.
+  expect(decideHead(input({ presence: { [ME]: p(20), 'm-big': p(24) }, givens: { 'm-big': null } }))).toEqual({ kind: 'claim-after', ms: 3000 })
+  expect(decideHead(input({ presence: { [ME]: p(20) }, givens: { 'm-gone': 64 } }))).toEqual({ kind: 'claim' })
+  // A paused peer stays out, whatever it was approved for.
+  expect(decideHead(input({ presence: { [ME]: p(20), 'm-paused': p(5, { state: 'paused' }) }, givens: { 'm-paused': 64 } }))).toEqual({ kind: 'claim' })
 })
 
 it('copies internet looms never elect; split internet looms do', () => {

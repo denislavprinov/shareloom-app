@@ -1,22 +1,33 @@
-// My looms: the looms this person is in (owned first) with this machine's part in each, then the looms they asked to join.
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+// My looms: the looms this person is in (owned first) with this machine's part in each, then the looms they asked to
+// join; beside them, the downloads running here and the requests waiting on the looms they own.
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { modelById } from '../../catalogue/catalogue'
+import { threadOf } from '../../components/art'
+import { Card } from '../../components/Card'
+import { DotNumeral } from '../../components/DotNumeral'
+import { Go } from '../../components/Go'
 import { Icon } from '../../components/Icon'
+import { MChip } from '../../components/MChip'
+import { Page } from '../../components/Page'
+import { Seats } from '../../components/Seats'
+import { Tile } from '../../components/Tile'
+import { Who } from '../../components/Who'
 import { isSplit } from '../../data/layout'
 import { withdrawJoinRequest } from '../../data/requests'
-import type { Loom } from '../../data/types'
+import type { JoinRequest, Loom } from '../../data/types'
 import { subscribeUsageForDay, usageDay } from '../../data/usage'
-import { go } from '../../shell/router'
 import { useSession } from '../../shell/session'
 import { announce } from '../common/announce'
-import { fmt, gbText } from '../common/format'
-import { Hint } from '../common/Hint'
+import { ago, fmt, gbText } from '../common/format'
 import { useLooms, type LoomsState, type MyLoom } from '../common/LoomsContext'
 import { useMachine } from '../common/MachineContext'
-import { MembersMeter, ModelChip, NetChip, StatusBlock } from '../common/parts'
+import { netLabel } from '../common/parts'
+import { usedHereGB } from '../common/runtimeLooms'
 import { myStatus, type StatusView } from '../common/status'
-import { threadVar } from '../common/threads'
+import { StatusPill } from '../common/StatusPill'
+import { modelRows, type ModelRow } from '../machine/modelRows'
 import { href } from '../routes'
+import { Mesh } from './Mesh'
 
 /** Today's `requestsServed` in one loom: this person's, and every member's together. */
 interface Served { mine: number; total: number }
@@ -58,6 +69,15 @@ function useServedToday(uid: string, loomIds: string[]): Record<string, Served> 
   return served.day === day ? served.byLoom : {}
 }
 
+const lrowClass = (modelId: string) => {
+  const thread = threadOf(modelId)
+  return thread === null ? 'lrow' : `lrow t${thread}`
+}
+
+function RowIcon() {
+  return <span className="itile itile--t itile--s" aria-hidden="true"><Icon name="looms" size={20} bold /></span>
+}
+
 function LoomRow({ m, requests, served, progress }: {
   m: MyLoom; requests: number; served: Served | undefined; progress: LoomsState['progress']
 }) {
@@ -70,57 +90,49 @@ function LoomRow({ m, requests, served, progress }: {
     sharePct: isSplit(loom) ? null : served && served.total > 0 ? Math.round((served.mine * 100) / served.total) : null,
   })
   return (
-    <article className="row" style={{ '--c': threadVar(loom.modelId) } as CSSProperties}>
-      <span className="thread" aria-hidden="true" />
-      <div className="row__name">
+    <article className={lrowClass(loom.modelId)}>
+      <RowIcon />
+      <div className="lrow__name">
         <h3>{loom.name}</h3>
-        <div className="card__meta">
-          <ModelChip model={chip} />
-          <NetChip loom={loom} />
+        <div className="lrow__chips">
+          <MChip model={chip} />
+          <span className="tag">{netLabel(loom, false)}</span>
           <span className={owner ? 'tag tag--owner' : 'tag'}>{owner ? 'Owner' : 'Member'}</span>
-          {loom.status === 'closed' && <span className="net-chip">Closed</span>}
+          {loom.status === 'closed' && <span className="tag">Closed</span>}
           {owner && requests > 0 && (
-            <button type="button" className="pill-btn" onClick={() => go(href.loom(loom.id, 'requests'))}>
+            <a className="pillbtn" href={href.loom(loom.id, 'requests')}>
               <span className="badge">{requests}</span>{' '}{requests === 1 ? 'request' : 'requests'}
-            </button>
+            </a>
           )}
         </div>
+        <Seats count={loom.memberCount} cap={loom.cap} />
       </div>
-      <div className="row__cells">
-        <div className="kv"><span>Members</span><MembersMeter count={loom.memberCount} cap={loom.cap} /></div>
-        <div className="kv"><span>This machine</span><StatusBlock status={status} /></div>
-        <div className="kv"><span>Served today</span><b className="num">{fmt(served?.mine ?? 0)}</b></div>
-      </div>
-      <div className="row__actions">
-        <button type="button" className="btn btn--glass btn--sm" onClick={() => go(href.loom(loom.id))}>
-          Open{' '}<span className="sr">{loom.name}</span>
-        </button>
-        <button type="button" className="btn btn--dark btn--sm" onClick={() => go(href.loom(loom.id, 'use'))}>
-          Use{' '}<span className="sr">{chip.name}</span>
-        </button>
+      <div className="lrow__cell"><span className="lrow__k">This machine</span><StatusPill status={status} /></div>
+      <div className="lrow__cell"><span className="lrow__k">Served</span><span className="lrow__served">{fmt(served?.mine ?? 0)}</span></div>
+      <div className="lrow__act">
+        <a className="btn btn--line btn--s" href={href.loom(loom.id)}>Open{' '}<span className="sr">{loom.name}</span></a>
+        <a className="btn btn--ink btn--s" href={href.loom(loom.id, 'use')}>Use{' '}<span className="sr">{chip.name}</span></a>
       </div>
     </article>
   )
 }
 
 /** A loom this person asked to join; the owner hasn't answered yet. */
-function WaitingRow({ loom, busy, onWithdraw }: { loom: Loom; busy: boolean; onWithdraw: () => void }) {
+function RequestedRow({ loom, busy, onWithdraw }: { loom: Loom; busy: boolean; onWithdraw: () => void }) {
   const chip = modelById(loom.modelId) ?? { id: loom.modelId, name: loom.modelId }
   const status: StatusView = { kind: 'waiting', label: 'Waiting for approval', sub: `${loom.ownerName} approves requests`, progress: null }
   return (
-    <article className="row" style={{ '--c': threadVar(loom.modelId) } as CSSProperties}>
-      <span className="thread" aria-hidden="true" />
-      <div className="row__name">
+    <article className={lrowClass(loom.modelId)}>
+      <RowIcon />
+      <div className="lrow__name">
         <h3>{loom.name}</h3>
-        <div className="card__meta"><ModelChip model={chip} /><NetChip loom={loom} /><span className="tag">Requested</span></div>
+        <div className="lrow__chips"><MChip model={chip} /><span className="tag">{netLabel(loom, false)}</span><span className="tag">Requested</span></div>
+        <Seats count={loom.memberCount} cap={loom.cap} />
       </div>
-      <div className="row__cells">
-        <div className="kv"><span>Members</span><MembersMeter count={loom.memberCount} cap={loom.cap} /></div>
-        <div className="kv"><span>This machine</span><StatusBlock status={status} /></div>
-        <div className="kv"><span>Served today</span><b className="num muted">–</b></div>
-      </div>
-      <div className="row__actions">
-        <button type="button" className="btn btn--glass btn--sm" disabled={busy} onClick={onWithdraw}>
+      <div className="lrow__cell"><span className="lrow__k">This machine</span><StatusPill status={status} /></div>
+      <div className="lrow__cell"><span className="lrow__k">Served</span><span className="lrow__served">–</span></div>
+      <div className="lrow__act">
+        <button type="button" className="btn btn--line btn--s" disabled={busy} onClick={onWithdraw}>
           Withdraw{' '}<span className="sr">request to {loom.name}</span>
         </button>
       </div>
@@ -128,14 +140,34 @@ function WaitingRow({ loom, busy, onWithdraw }: { loom: Loom; busy: boolean; onW
   )
 }
 
+/** A download's card. The share is of the size the core reports, as the row's pill says it; before its first report, of the catalogue's. */
+function meshOf(r: ModelRow, progress: LoomsState['progress']) {
+  const reported = progress[r.modelId]?.total ?? 0
+  const total = reported > 0 ? reported : (modelById(r.modelId)?.sizeGB ?? 0) * 1e9
+  const pct = total > 0 ? Math.min(100, Math.floor((r.bytes * 100) / total)) : 0
+  return { modelId: r.modelId, name: r.name, pct, detail: `${r.sizeText} · ${r.inUseBy.join(', ')}` }
+}
+
+const requestLine = (r: JoinRequest) => `${ago(r.createdAt.toDate())} · ${r.offer ? `offers ${gbText(r.offer.memoryGB)} GB` : 'No offer (older app)'}`
+
+/** The people waiting on one loom this person owns. */
+function WaitingForYou({ loom, requests }: { loom: Loom; requests: JoinRequest[] }) {
+  return (
+    <section className="card waiting-card">
+      <h2 className="two"><span>Waiting for you</span>{' '}<span>{loom.name}</span></h2>
+      {requests.map((r) => <Who key={r.uid} name={r.displayName} sub={requestLine(r)} />)}
+      <Go href={href.loom(loom.id, 'requests')}>Review requests</Go>
+    </section>
+  )
+}
+
 export function MyLooms() {
-  const { user } = useSession()
+  const { user, identity } = useSession()
   const uid = user.uid
-  const { ready, mine, pending, requestsByLoom, progress } = useLooms()
+  const { ready, mine, pending, requestsByLoom, pendingTotal, progress, diskUsage } = useLooms()
   const { probe } = useMachine()
   const [withdrawing, setWithdrawing] = useState<ReadonlySet<string>>(() => new Set())
   const inFlight = useRef(new Set<string>())   // by loom ID; a second click while one is in flight does nothing
-  const heading = useRef<HTMLHeadingElement>(null)
   const rows = useMemo(() => [...mine].sort(ownerFirst), [mine])
   const served = useServedToday(uid, mine.map((m) => m.loom.id))
 
@@ -146,7 +178,7 @@ export function MyLooms() {
     try {
       await withdrawJoinRequest(loomId, uid)
       announce('Request withdrawn')
-      heading.current?.focus()   // the row goes away with the request
+      document.querySelector<HTMLElement>('h1')?.focus()   // the row goes away with the request; `Page` owns the h1
     } catch (e) {
       console.warn('Withdrawing the request failed', e)
       announce('Couldn’t withdraw the request. Try again.')
@@ -158,41 +190,50 @@ export function MyLooms() {
 
   const owned = mine.filter((m) => m.role === 'owner').length
   const servedToday = mine.reduce((n, m) => n + (served[m.loom.id]?.mine ?? 0), 0)
-  // What this machine runs: open looms whose config isn't paused (closed looms aren't pushed to the core).
-  const given = mine.reduce((n, m) => (m.loom.status === 'open' && m.config && !m.config.paused ? n + m.config.memoryGB : n), 0)
+  const given = identity ? usedHereGB(mine, identity.machineId) : 0
+  const any = mine.length > 0 || pending.length > 0
+  const downloads = modelRows({ diskUsage, progress, mine }).filter((r) => r.state === 'downloading')
+  const waiting = rows.filter((m) => requestsByLoom[m.loom.id]?.length)
 
   return (
-    <>
-      <header className="view-head">
-        <div className="title"><h1 tabIndex={-1} ref={heading}>My looms</h1></div>
-        <div className="head-actions">
-          <button type="button" className="btn btn--glass btn--sm" onClick={() => go(href.discover())}>Find a loom</button>
-          <button type="button" className="btn btn--dark btn--sm" onClick={() => go(href.create())}><Icon name="plus" size={16} />Create loom</button>
+    <Page
+      art="all" title="My" titleSecond="looms" titleOneLine
+      eyebrow={ready && any && <>{owned} owned{' '}<i className="pipe" />{' '}{mine.length - owned} joined</>}
+      side={(
+        <div className="row">
+          <a className="btn btn--glass" href={href.discover()}>Find a loom</a>
+          <a className="btn btn--white" href={href.create()}><Icon name="plus" size={16} bold />Create loom</a>
         </div>
-      </header>
-      {ready && (mine.length === 0 && pending.length === 0 ? <p className="empty">No looms yet.</p> : (
+      )}
+    >
+      {ready && (!any ? <p className="empty">No looms yet.</p> : (
         <>
-          <dl className="stats">
-            <div className="kv"><dt>Looms</dt><dd>{mine.length} <small>{owned} owned</small></dd></div>
-            <div className="kv">
-              <dt>Served today <Hint about="served today">Requests this machine handled today, across your looms.</Hint></dt>
-              <dd>{fmt(servedToday)}</dd>
-            </div>
-            <div className="kv">
-              <dt>Memory given</dt>
-              <dd>{gbText(given)} <small>{probe ? `of ${gbText(probe.usableModelMemoryGB)} GB` : 'GB'}</small></dd>
-            </div>
-          </dl>
-          <div className="section rows">
-            {rows.map((m) => (
-              <LoomRow key={m.loom.id} m={m} requests={requestsByLoom[m.loom.id]?.length ?? 0} served={served[m.loom.id]} progress={progress} />
-            ))}
-            {pending.map(({ loom }) => (
-              <WaitingRow key={loom.id} loom={loom} busy={withdrawing.has(loom.id)} onWithdraw={() => void withdraw(loom.id)} />
-            ))}
+          <div className="tiles tiles--mine">
+            <Tile label="Looms" sub={`${owned} owned`} icon="looms" tone="peach"><DotNumeral value={mine.length} /></Tile>
+            <Tile label="Served" sub="today" icon="bars" tone="peri"><DotNumeral value={fmt(servedToday)} /></Tile>
+            <Tile label="Memory" sub="given" icon="ram" tone="lilac">
+              <DotNumeral value={gbText(given)} unit={probe ? `of ${gbText(probe.usableModelMemoryGB)} GB` : 'GB'} size="m" />
+            </Tile>
+            <Tile label="Requests" sub="waiting" icon="inbox" tone="mint"><DotNumeral value={pendingTotal} /></Tile>
+          </div>
+          <div className="mine">
+            <Card title="Your looms" hint="Served counts today">
+              {rows.map((m) => (
+                <LoomRow key={m.loom.id} m={m} requests={requestsByLoom[m.loom.id]?.length ?? 0} served={served[m.loom.id]} progress={progress} />
+              ))}
+              {pending.map(({ loom }) => (
+                <RequestedRow key={loom.id} loom={loom} busy={withdrawing.has(loom.id)} onWithdraw={() => void withdraw(loom.id)} />
+              ))}
+            </Card>
+            {(downloads.length > 0 || waiting.length > 0) && (
+              <div className="mine__side">
+                {downloads.map((r) => <Mesh key={r.modelId} {...meshOf(r, progress)} />)}
+                {waiting.map((m) => <WaitingForYou key={m.loom.id} loom={m.loom} requests={requestsByLoom[m.loom.id]} />)}
+              </div>
+            )}
           </div>
         </>
       ))}
-    </>
+    </Page>
   )
 }

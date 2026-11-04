@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs'
-import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing'
+import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing'
 import {
-  collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch,
+  collection, doc, getDoc, getDocs, increment, query, serverTimestamp, setDoc, updateDoc, where, writeBatch,
 } from 'firebase/firestore'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { clientFor, fx, LOOM, PROJECT_ID, seed, setupEnv } from './helpers.ts'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it } from 'vitest'
+import { clientFor, fx, LOOM, seed, setupEnv } from './helpers.ts'
 
 type Client = ReturnType<typeof clientFor>
 type Over = Partial<Record<string, unknown>>
@@ -43,10 +42,10 @@ const settings = (actor: string, data: Over): Promise<void> =>
   updateDoc(doc(as(actor).db, `looms/${LOOM}`), { ...data, updatedAt: serverTimestamp() })
 
 /** The transfer batch from alice: the loom's owner fields and, unless `roles` is false, both role changes. */
-function transferBatch(to: string, ownerName: string, roles = true): Promise<void> {
+function transferBatch(to: string, ownerName: string, roles = true, loom: Over = {}): Promise<void> {
   const { db } = as('alice')
   const batch = writeBatch(db)
-  batch.update(doc(db, `looms/${LOOM}`), { ownerUid: to, ownerName, updatedAt: serverTimestamp() })
+  batch.update(doc(db, `looms/${LOOM}`), { ownerUid: to, ownerName, updatedAt: serverTimestamp(), ...loom })
   if (roles) {
     batch.update(doc(db, `looms/${LOOM}/members/alice`), { role: 'member' })
     batch.update(doc(db, `looms/${LOOM}/members/${to}`), { role: 'owner' })
@@ -142,47 +141,11 @@ it('rejects a name of 2 or 41 chars and a description of 81', async () => {
 
 it('rejects an unknown modelId', async () => {
   await assertFails(createBatch('alice', { modelId: 'nope' }))
-  // holdsModel returns early on a lan loom, so only the catalogue gate denies this one.
   await assertFails(createBatch('alice', { network: 'lan', modelId: 'nope', minimums: fx.minimums({ ramGB: 4, ...lanSpeeds }) }))
 })
 
 it('rejects an extra field', async () => {
   await assertFails(createBatch('alice', { featured: true }))
-})
-
-it('internet floor: RAM 13 GB passes for memoryGB 7.3, 12 fails', async () => {
-  await assertSucceeds(createBatch('alice', { minimums: fx.minimums({ gpu: 'any', ramGB: 13 }) }, {}, 'LM-RAM1-0013'))
-  await assertFails(createBatch('alice', { minimums: fx.minimums({ gpu: 'any', ramGB: 12 }) }, {}, 'LM-RAM1-0012'))
-})
-
-it('internet floor: a VRAM minimum counts in full', async () => {
-  await assertSucceeds(createBatch('alice', { minimums: fx.minimums({ gpu: 'vram', vramGB: 8, ramGB: 8 }) }, {}, 'LM-VRAM-0008'))
-  await assertFails(createBatch('alice', { minimums: fx.minimums({ gpu: 'vram', vramGB: 7, ramGB: 64 }) }, {}, 'LM-VRAM-0007'))
-})
-
-describe('with a 7 GB probe model in the catalogue', () => {
-  const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8')
-  const load = (text: string) => initializeTestEnvironment({ projectId: PROJECT_ID, firestore: { rules: text } })
-
-  beforeAll(async () => {
-    const probe = rules.replace("{'qwen3-8b-q4km'", "{'probe-7': 7, 'qwen3-8b-q4km'")
-    expect(probe).not.toBe(rules)
-    await (await load(probe)).cleanup()
-  })
-  afterAll(async () => {
-    await (await load(rules)).cleanup()
-  })
-
-  it("internet floor rounds up for a size that isn't a multiple of 0.6 GB", async () => {
-    // ceil(7000 / 600) = 12; an integer division would give 11.
-    await assertFails(createBatch('alice', { modelId: 'probe-7', minimums: fx.minimums({ ramGB: 11 }) }, {}, 'LM-PRB7-0011'))
-    await assertSucceeds(createBatch('alice', { modelId: 'probe-7', minimums: fx.minimums({ ramGB: 12 }) }, {}, 'LM-PRB7-0012'))
-  })
-})
-
-it('LAN-mode memory floor not applied', async () => {
-  await assertSucceeds(createBatch('alice', { network: 'lan', layout: 'split', modelId: 'qwen3-32b-q8',
-    minimums: fx.minimums({ ramGB: 4, ...lanSpeeds }) }))
 })
 
 it('LAN looms have no speed minimums', async () => {
@@ -207,6 +170,47 @@ it('an owner member alone (no loom) is rejected', async () => {
   const { db } = as('alice')
   await assertFails(setDoc(doc(db, `looms/${NEW}/members/alice`), fx.member('alice', { role: 'owner',
     joinedAt: serverTimestamp() })))
+})
+
+// The owner's amount and the loom's total, written together. The default loom is copies on 7.3 GB.
+it("create total equals owner's given", async () => {
+  const given = { givenMemoryGB: 7.3, computePct: 100 }
+  await assertFails(createBatch('alice', { givenTotalTenths: 80 }, given))
+  await assertFails(createBatch('alice', { givenTotalTenths: 72 }, given))
+  await assertFails(createBatch('alice', {}, given))                // the amount with no total
+  await assertFails(createBatch('alice', { givenTotalTenths: 73 }))  // the total with no amount
+  await assertSucceeds(createBatch('alice', { givenTotalTenths: 73 }, given))
+})
+
+it("create checks the owner's amount as it checks an offer", async () => {
+  await assertFails(createBatch('alice', { givenTotalTenths: 80 }, { givenMemoryGB: 8, computePct: 100 }))    // copies: not the model
+  await assertFails(createBatch('alice', { givenTotalTenths: 73 }, { givenMemoryGB: 7.3, computePct: 5 }))
+  await assertFails(createBatch('alice', { layout: 'split', givenTotalTenths: 5 }, { givenMemoryGB: 0.5, computePct: 100 }))
+  await assertFails(createBatch('alice', { layout: 'split', givenTotalTenths: 275 }, { givenMemoryGB: 27.5, computePct: 100 }))
+  await assertSucceeds(createBatch('alice', { layout: 'split', givenTotalTenths: 270 }, { givenMemoryGB: 27, computePct: 10 }))
+})
+
+it('a member doc holds both amounts or neither', async () => {
+  await assertFails(createBatch('alice', { givenTotalTenths: 73 }, { givenMemoryGB: 7.3 }))
+  await assertFails(createBatch('alice', {}, { computePct: 100 }))
+})
+
+it('loom without minimums valid', async () => {
+  const { minimums: _m, ...loom } = fx.loom(stamps)
+  await assertSucceeds(createDoc('alice', loom))
+  await seed(env, { [`looms/${LOOM}`]: loom })
+  await assertSucceeds(settings('alice', { cap: 5 }))
+})
+
+it('minimums, when a loom carries them, still have to be valid', async () => {
+  await assertFails(createBatch('alice', { minimums: fx.minimums({ ramGB: 0 }) }))
+  await assertFails(createBatch('alice', { network: 'lan', layout: 'split', minimums: fx.minimums({ downMbps: 50 }) }))
+})
+
+it('non-member reads total', async () => {
+  await seed(env, { [`looms/${LOOM}`]: fx.loom({ givenTotalTenths: 146 }) })
+  await assertSucceeds(getDoc(doc(as('dave').db, `looms/${LOOM}`)))
+  await assertSucceeds(publicLooms('dave', 'public', 'open', 'internet'))
 })
 
 // Invariant 4: alice owns LOOM (memberCount 2, cap 4); bob is a member.
@@ -240,10 +244,6 @@ describe('an existing loom', () => {
     await assertFails(settings('alice', { cap: 2 }))
   })
 
-  it('raising an internet minimum below the floor is rejected', async () => {
-    await assertFails(settings('alice', { minimums: fx.minimums({ ramGB: 10 }) }))
-  })
-
   it('owner closes a loom; a closed loom never reopens', async () => {
     await assertSucceeds(settings('alice', { status: 'closed' }))
     await assertFails(settings('alice', { status: 'open' }))
@@ -274,6 +274,44 @@ describe('an existing loom', () => {
     await assertFails(transferBatch('bob', 'Robert'))
   })
 
+  it("owner settings can't touch total", async () => {
+    await seed(env, { [`looms/${LOOM}`]: fx.loom({ givenTotalTenths: 146 }) })
+    await assertFails(settings('alice', { givenTotalTenths: 200 }))
+    await assertFails(settings('alice', { cap: 5, givenTotalTenths: 200 }))
+    await assertFails(updateDoc(doc(as('alice').db, `looms/${LOOM}`), { givenTotalTenths: 200 }))
+    await assertSucceeds(settings('alice', { cap: 5 }))
+  })
+
+  it('legacy loom with minimums still updatable', async () => {
+    await assertSucceeds(settings('alice', { cap: 5 }))
+    await assertSucceeds(settings('alice', { minimums: fx.minimums({ ramGB: 4 }) }))
+  })
+
+  it('transfer and close keep total', async () => {
+    await seed(env, { [`looms/${LOOM}`]: fx.loom({ givenTotalTenths: 146 }),
+      [`looms/${LOOM}/members/alice`]: fx.givenMember('alice'), [`looms/${LOOM}/members/bob`]: fx.givenMember('bob') })
+    await assertFails(transferBatch('bob', 'Bob', true, { givenTotalTenths: 200 }))
+    await assertFails(settings('alice', { status: 'closed', givenTotalTenths: 200 }))
+    await assertSucceeds(settings('alice', { status: 'closed' }))
+    await seed(env, { [`looms/${LOOM}`]: fx.loom({ givenTotalTenths: 146 }) })
+    await assertSucceeds(transferBatch('bob', 'Bob'))
+  })
+
+  // The owner's memberCount drift is a known gap (`membershipCount`), so here only `is int` can deny the first write.
+  it('the total is a whole number of tenths', async () => {
+    await seed(env, { [`looms/${LOOM}`]: fx.loom({ givenTotalTenths: 100 }) })
+    const { db } = as('alice')
+    await assertFails(updateDoc(doc(db, `looms/${LOOM}`), { memberCount: increment(1), givenTotalTenths: 100.5 }))
+    await assertSucceeds(updateDoc(doc(db, `looms/${LOOM}`), { memberCount: increment(1), givenTotalTenths: 101 }))
+  })
+
+  it("the owner's count change and total move the same way", async () => {
+    await seed(env, { [`looms/${LOOM}`]: fx.loom({ givenTotalTenths: 100 }) })
+    const { db } = as('alice')
+    await assertFails(updateDoc(doc(db, `looms/${LOOM}`), { memberCount: increment(1), givenTotalTenths: 99 }))
+    await assertFails(updateDoc(doc(db, `looms/${LOOM}`), { memberCount: increment(-1), givenTotalTenths: 101 }))
+  })
+
   describe('layout on update', () => {
     it('never changes, and a legacy doc may not gain one', async () => {
       await assertFails(settings('alice', { layout: 'split' }))
@@ -281,10 +319,9 @@ describe('an existing loom', () => {
       await assertFails(settings('alice', { layout: 'copies' }))
     })
 
-    it('a legacy internet doc reads as copies: settings, floor and close still work', async () => {
+    it('a legacy internet doc reads as copies: settings and close still work', async () => {
       await seed(env, { [`looms/${LOOM}`]: fx.legacyLoom() })
       await assertSucceeds(settings('alice', { cap: 5 }))
-      await assertFails(settings('alice', { minimums: fx.minimums({ ramGB: 10 }) }))
       await assertSucceeds(settings('alice', { status: 'closed' }))
     })
 

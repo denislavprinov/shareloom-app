@@ -28,6 +28,7 @@ async fn engine_llama_server_serves_fixture_model() {
         rpc: vec![],
         devices: vec![],
         tensor_split: vec![],
+        ctx_checkpoints: 4,
         extra: vec!["--chat-template".into(), "chatml".into()],
     };
     let (env, cwd) = spawn_env(&engine, &dir.path().join("data"), std::env::vars());

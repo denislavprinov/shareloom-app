@@ -1,7 +1,11 @@
-// One loom's model configuration on this machine: memory to give, GPU cap, when to run, pause. A change shows at once
-// and is saved 400 ms after the last one; the background `runtime_sync` follows from the config subscription.
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
-import { tenths } from '../../checks/memory'
+// One loom's model configuration on this machine. What it gives was set before joining and only reads here; when to run
+// and pause can change. A change shows at once and is saved 400 ms after the last one; the background `runtime_sync`
+// follows from the config subscription.
+import { useEffect, useRef, useState } from 'react'
+import { computeName, feelsSlowAboveGB } from '../../checks/give'
+import { gte } from '../../checks/memory'
+import { threadOf } from '../../components/art'
+import { MChip } from '../../components/MChip'
 import { Segmented, type SegmentedOption } from '../../components/Segmented'
 import { saveConfig } from '../../data/configs'
 import { isSplit } from '../../data/layout'
@@ -11,14 +15,13 @@ import { announce } from '../common/announce'
 import { gbText } from '../common/format'
 import { Hint } from '../common/Hint'
 import { useLooms, type MyLoom } from '../common/LoomsContext'
-import { useMachine } from '../common/MachineContext'
-import { ModelChip, NetChip, StatusBlock } from '../common/parts'
-import { defaultConfig, memoryBounds } from '../common/runtimeLooms'
+import { layerShareGB } from '../common/loomState'
+import { netLabel } from '../common/parts'
 import { myStatus } from '../common/status'
-import { threadVar } from '../common/threads'
+import { StatusPill } from '../common/StatusPill'
 
-type Config = Omit<ModelConfig, 'updatedAt'>
 type RunWhen = ModelConfig['runWhen']
+type Choices = Pick<ModelConfig, 'runWhen' | 'paused'>
 
 const WHEN: SegmentedOption<RunWhen>[] = [
   { value: 'always', label: 'Always' },
@@ -32,28 +35,26 @@ const WHEN_HINT: Record<RunWhen, string> = {
 }
 const SAVE_DEBOUNCE_MS = 400
 const SAVE_FAILED = 'Couldn’t save. Try again.'
-const NO_CONFIG: Config = { memoryGB: 0, gpuCapPct: 80, runWhen: 'always', paused: false }
-
-/** Where the thumb sits, for the track's `--fill`. */
-const fill = (value: number, min: number, max: number) =>
-  ({ '--fill': `${max > min ? Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100)) : 100}%` }) as CSSProperties
+const NO_CHOICES: Choices = { runWhen: 'always', paused: false }
+const SET_WHEN = {
+  owner: 'Set when you created this loom. It can’t change.',
+  member: 'Set when you joined. To change it, leave the loom and ask to join again.',
+}
 
 export function ConfigCard({ entry }: { entry: MyLoom }) {
-  const { loom, model, runtime } = entry
+  const { loom, role, model, config, member, runtime } = entry
   const { user, identity } = useSession()
-  const usableGB = useMachine().probe?.usableModelMemoryGB ?? null
   const { progress } = useLooms()
-  const id = useId()
-  const [draft, setDraft] = useState<Config | null>(null)
+  const [draft, setDraft] = useState<Choices | null>(null)
   const [failed, setFailed] = useState(false)
   // The save waiting for its debounce: run at once if the card unmounts first.
   const pending = useRef<{ timer?: ReturnType<typeof setTimeout>; run?: () => void }>({})
 
-  const bounds = model && usableGB !== null ? memoryBounds(loom, loom.minimums, model, usableGB) : null
-  // Until the background writes its default config, show that default.
-  const base = entry.config ?? (model && usableGB !== null ? defaultConfig(loom, loom.minimums, model, usableGB) : NO_CONFIG)
-  const { memoryGB, gpuCapPct, runWhen, paused } = draft ?? base
-  const value: Config = { memoryGB, gpuCapPct, runWhen, paused }
+  // The member doc's amounts, or the config's for a member from before amounts. Every save carries them: `saveConfig` rejects no memory.
+  const memoryGB = member?.givenMemoryGB ?? config?.memoryGB ?? null
+  const gpuCapPct = member?.computePct ?? config?.gpuCapPct ?? null
+  const { runWhen, paused } = draft ?? config ?? NO_CHOICES
+  const editable = model !== undefined && memoryGB !== null && gpuCapPct !== null
 
   useEffect(() => {
     const p = pending.current
@@ -63,8 +64,9 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
     }
   }, [])
 
-  function change(patch: Partial<Config>) {
-    const next = { ...value, ...patch }
+  function change(patch: Partial<Choices>) {
+    if (memoryGB === null || gpuCapPct === null) return
+    const next = { runWhen, paused, ...patch }
     setDraft(next)
     setFailed(false)
     const uid = user.uid
@@ -80,89 +82,76 @@ export function ConfigCard({ entry }: { entry: MyLoom }) {
         announce(SAVE_FAILED)
       }
       if (machineId === null) fail(new Error('No machine identity yet'))
-      else saveConfig(uid, machineId, loom.id, next).catch(fail)
+      else saveConfig(uid, machineId, loom.id, { memoryGB, gpuCapPct, ...next }).catch(fail)
     }
     p.timer = setTimeout(p.run, SAVE_DEBOUNCE_MS)
   }
 
   const status = myStatus({
-    loom, runtime, paused: value.paused, progress: progress[loom.modelId] ?? null,
+    loom, runtime, paused, progress: progress[loom.modelId] ?? null,
     sizeGB: model?.sizeGB ?? 0, layerCount: model?.layers ?? 0, memberCount: loom.memberCount, cap: loom.cap, sharePct: null,
   })
   const split = isSplit(loom)
-  const share = !split ? <span>Full copy</span>
-    : runtime?.layers && model ? <span className="num">layers {runtime.layers[0]}–{runtime.layers[1]} of {model.layers}</span>
-    : null
-  const memHint = !bounds || !model ? null
-    : !bounds.ok ? <p className="hint is-warn">This machine can’t give the {gbText(bounds.min)} GB this loom needs.</p>
-    : <p className="hint">{!split ? `Full copy needs ${gbText(model.memoryGB)} GB` : 'Layers follow the memory you give.'}</p>
+  const layers = split && model ? runtime?.layers ?? null : null
+  const share = !split ? 'Full copy' : layers && model ? `layers ${layers[0]}–${layers[1]} of ${model.layers}` : null
+  const thread = threadOf(loom.modelId)
+  const compute = member ? computeName(member.machine) : 'GPU'
+  const slowGB = member && compute === 'CPU' ? feelsSlowAboveGB(member.machine.ramGB) : null
+  const setWhen = SET_WHEN[role]
 
   return (
-    <article className="config" style={{ '--c': threadVar(loom.modelId) } as CSSProperties}>
-      <span className="thread" aria-hidden="true" />
-      <div>
-        <header className="config__head">
-          <div>
-            <h3>{loom.name}</h3>
-            <div className="card__meta">
-              <ModelChip model={model ?? { id: loom.modelId, name: loom.modelId }} />
-              <NetChip loom={loom} />
-              {share}
-            </div>
-          </div>
-          <StatusBlock status={status} withSub={false} />
-        </header>
-        <div className="config__grid">
-          <div className="field">
-            <div className="field__top">
-              <label className="label" htmlFor={`${id}-mem`}>Memory to give</label>
-              <output htmlFor={`${id}-mem`}>{gbText(value.memoryGB)} GB</output>
-            </div>
-            <input
-              type="range" id={`${id}-mem`} min={bounds?.min ?? 0} max={bounds?.max ?? 0} step={0.1} value={value.memoryGB}
-              disabled={!bounds?.ok} style={fill(value.memoryGB, bounds?.min ?? 0, bounds?.max ?? 0)}
-              onChange={(e) => change({ memoryGB: tenths(Number(e.target.value)) })}
-            />
-            {memHint}
-          </div>
-          <div className="field">
-            <div className="field__top">
-              <span className="label-row">
-                <label className="label" htmlFor={`${id}-gpu`}>GPU use cap</label>
-                <Hint about="the GPU cap">Shareloom never uses more of the GPU than this.</Hint>
-              </span>
-              <output htmlFor={`${id}-gpu`}>{value.gpuCapPct}%</output>
-            </div>
-            <input
-              type="range" id={`${id}-gpu`} min={10} max={100} step={5} value={value.gpuCapPct} disabled={!model}
-              style={fill(value.gpuCapPct, 10, 100)} onChange={(e) => change({ gpuCapPct: Number(e.target.value) })}
-            />
-          </div>
-          <div className="field">
-            <span className="label">When to run</span>
-            <Segmented
-              label="When to run" className="seg--inset seg--sm" value={value.runWhen} options={WHEN} disabled={!model}
-              onChange={(v) => change({ runWhen: v })}
-            />
-            <p className="hint">{WHEN_HINT[value.runWhen]}</p>
-          </div>
-          <div className="field">
-            <div className="label-row">
-              <span className="label">Pause</span>
-              <Hint about="pausing">Paused looms free their memory.</Hint>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox" role="switch" checked={value.paused} disabled={!model}
-                onChange={(e) => change({ paused: e.target.checked })}
-              />
-              <span className="switch__track" aria-hidden="true" />
-              Pause in this loom
-            </label>
+    <article className={thread === null ? 'cfg gl gl--deep' : `cfg gl gl--deep t${thread}`}>
+      <header className="cfg__head">
+        <div className="cfg__who">
+          <h3>{loom.name}</h3>
+          <div className="row">
+            <MChip model={model ?? { id: loom.modelId, name: loom.modelId }} dark />
+            <span className="tag tag--dark">{netLabel(loom, false)}</span>
+            {compute === 'CPU' && <span className="tag tag--dark">On the CPU</span>}
+            {share && <span className="hint num">{share}</span>}
           </div>
         </div>
-        {failed && <p className="hint is-warn">{SAVE_FAILED}</p>}
+        <StatusPill status={status} withSub={status.kind === 'waiting'} />
+      </header>
+      <div className="cfg__grid">
+        <div className="field">
+          <div className="rulerf__top">
+            <span className="label">Memory given<Hint about="the memory you gave">{setWhen}</Hint></span>
+            <span className="rulerf__v">{memoryGB === null ? '–' : `${gbText(memoryGB)} GB`}</span>
+          </div>
+          {layers && model && <p className="hint">Holds {gbText(layerShareGB(layers, model))} GB of the model now.</p>}
+          {!split && model && <p className="hint">A full copy always takes {gbText(model.memoryGB)} GB.</p>}
+          {slowGB !== null && memoryGB !== null && !gte(slowGB, memoryGB) && (
+            <p className="hint hint--warn">Above {gbText(slowGB)} GB this machine may feel slow.</p>
+          )}
+        </div>
+        <div className="field">
+          <div className="rulerf__top">
+            <span className="label">{`${compute} given`}<Hint about={`the ${compute} you gave`}>{setWhen}</Hint></span>
+            <span className="rulerf__v">{gpuCapPct === null ? '–' : `${gpuCapPct}%`}</span>
+          </div>
+        </div>
+        <div className="field cfg__when">
+          <span className="label">When to run</span>
+          <Segmented
+            label="When to run" className="seg--dark seg--s" value={runWhen} options={WHEN} disabled={!editable}
+            onChange={(v) => change({ runWhen: v })}
+          />
+          <p className="hint">{WHEN_HINT[runWhen]}</p>
+        </div>
+        <div className="field">
+          <span className="label">Pause<Hint about="pausing">Paused looms free their memory.</Hint></span>
+          <label className="sw">
+            <input
+              type="checkbox" role="switch" checked={paused} disabled={!editable}
+              onChange={(e) => change({ paused: e.target.checked })}
+            />
+            <span className="sw__t" aria-hidden="true" />
+            Pause in this loom
+          </label>
+        </div>
       </div>
+      {failed && <p className="hint hint--warn">{SAVE_FAILED}</p>}
     </article>
   )
 }

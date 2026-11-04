@@ -29,7 +29,7 @@ const LOOM3 = 'LM-QQ77-RR66'
 const requestInput = (uid: string, o: Partial<JoinRequestDoc> = {}) => {
   const { displayName, nodeId, machine, checks } = fx.request(uid)
   return { displayName, nodeId, machine: machine as MachineSnapshot, checks, ...o } as
-    Pick<JoinRequestDoc, 'displayName' | 'nodeId' | 'machine' | 'checks'>
+    Pick<JoinRequestDoc, 'displayName' | 'nodeId' | 'machine' | 'checks' | 'offer'>
 }
 
 const readRequest = async (client: Client, uid: string, loomId = LOOM) =>
@@ -180,6 +180,69 @@ it('two approvals with seats free both succeed', async () => {
   expect((await getLoom(LOOM, alice))!.memberCount).toBe(4)
   expect(await readMember(alice, 'carol')).toMatchObject({ role: 'member' })
   expect(await readMember(alice, 'dave')).toMatchObject({ role: 'member' })
+})
+
+it('two approvals, seats free', async () => {
+  // The literal total of whichever approval loses is stale, so it goes through the denied-and-retry path.
+  await seed(env, {
+    [`looms/${LOOM}`]: fx.loom({ cap: 4, layout: 'split', givenTotalTenths: 100 }),
+    [`looms/${LOOM}/requests/carol`]: fx.offerRequest('carol', { offer: { memoryGB: 5.5, computePct: 80 } }),
+    [`looms/${LOOM}/requests/dave`]: fx.offerRequest('dave', { offer: { memoryGB: 7.3, computePct: 40 } }),
+  })
+  const alice = as('alice')
+  const results = await Promise.allSettled([approveJoinRequest(LOOM, { uid: 'carol' }, alice), approveJoinRequest(LOOM, { uid: 'dave' }, alice)])
+  expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled'])
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 4, givenTotalTenths: 228 })
+  expect(await readMember(alice, 'carol')).toMatchObject({ givenMemoryGB: 5.5, computePct: 80 })
+  expect(await readMember(alice, 'dave')).toMatchObject({ givenMemoryGB: 7.3, computePct: 40 })
+})
+
+it('approve refuses a changed offer', async () => {
+  const alice = as('alice')
+  const carol = as('carol')
+  await sendJoinRequest(LOOM, 'carol', requestInput('carol', { offer: { memoryGB: 7.3, computePct: 100 } }), carol)
+  const seen = await readRequest(alice, 'carol')
+
+  // Carol takes it back and sends another offer while the owner still looks at the first.
+  await withdrawJoinRequest(LOOM, 'carol', carol)
+  await sendJoinRequest(LOOM, 'carol', requestInput('carol', { offer: { memoryGB: 7.3, computePct: 50 } }), carol)
+
+  const stale = approveJoinRequest(LOOM, { uid: 'carol', createdAt: seen!.createdAt }, alice)
+  await expect(stale).rejects.toBeInstanceOf(DataError)
+  await expect(stale).rejects.toMatchObject({ code: 'offer-changed' })
+  expect(await readMember(alice, 'carol')).toBeUndefined()
+  expect(await readRequest(alice, 'carol')).toMatchObject({ status: 'pending', offer: { memoryGB: 7.3, computePct: 50 } })
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 2 })
+
+  // The offer the owner now sees goes through, at the amount they saw.
+  const fresh = await readRequest(alice, 'carol')
+  await approveJoinRequest(LOOM, { uid: 'carol', createdAt: fresh!.createdAt }, alice)
+  expect(await readMember(alice, 'carol')).toMatchObject({ givenMemoryGB: 7.3, computePct: 50 })
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 3, givenTotalTenths: 73 })
+})
+
+it('sendJoinRequest stores the offer, and an approval copies it to the member', async () => {
+  const alice = as('alice')
+  const carol = as('carol')
+  await sendJoinRequest(LOOM, 'carol', requestInput('carol', { offer: { memoryGB: 7.3, computePct: 60 } }), carol)
+  expect(await readRequest(carol, 'carol')).toMatchObject({ status: 'pending', offer: { memoryGB: 7.3, computePct: 60 } })
+
+  await approveJoinRequest(LOOM, { uid: 'carol' }, alice)
+  expect(await readMember(alice, 'carol')).toMatchObject({ givenMemoryGB: 7.3, computePct: 60 })
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 3, givenTotalTenths: 73 })
+})
+
+it('an offerless approval adds no amount and keeps the total', async () => {
+  await seed(env, {
+    [`looms/${LOOM}`]: fx.loom({ cap: 3, givenTotalTenths: 73 }),
+    [`looms/${LOOM}/requests/carol`]: fx.request('carol'),
+  })
+  const alice = as('alice')
+  await approveJoinRequest(LOOM, { uid: 'carol' }, alice)
+  const member = await readMember(alice, 'carol')
+  expect(member).not.toHaveProperty('givenMemoryGB')
+  expect(member).not.toHaveProperty('computePct')
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 3, givenTotalTenths: 73 })
 })
 
 it('declineJoinRequest sets declined and decidedAt', async () => {

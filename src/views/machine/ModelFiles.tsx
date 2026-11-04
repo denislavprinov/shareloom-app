@@ -87,23 +87,23 @@ export function ModelFiles({ freeDiskGB }: { freeDiskGB: number }) {
   // Not a model: shown while it downloads, left out of the total.
   const engine = downloading(progress[CUDA_PACK])
   return (
-    <section className="section">
-      <div className="section-head">
-        <h2 tabIndex={-1} ref={heading}>Downloaded models</h2>
+    <section className="sec files">
+      <div className="sec-head sec-head--on">
+        <h2 className="h" tabIndex={-1} ref={heading}>Downloaded models</h2>
         <span className="hint">They stay on this machine until you delete them.</span>
       </div>
-      <div className="table-wrap">
-        <table className="disk">
+      <div className="gl gl--deep tblw">
+        <table className="tbl tbl--glass">
           <thead>
             <tr>
               <th scope="col">Model</th>
               <th scope="col">Used by</th>
-              <th scope="col" style={{ textAlign: 'right' }}>On disk</th>
+              <th scope="col" className="r">On disk</th>
               <th scope="col"><span className="sr">Actions</span></th>
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 && <tr><td className="empty" colSpan={4}>No models downloaded yet.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={4}><p className="empty">No models downloaded yet.</p></td></tr>}
             {rows.map((r) => {
               const note = noteOf(r)
               const inUse = r.inUseBy.length > 0
@@ -112,9 +112,9 @@ export function ModelFiles({ freeDiskGB }: { freeDiskGB: number }) {
               return (
                 <Fragment key={r.modelId}>
                   <tr>
-                    <th scope="row">{r.name}{note && <small>{note}</small>}</th>
+                    <th scope="row"><b>{r.name}</b>{note && <small>{note}</small>}</th>
                     <td>
-                      {r.looms.length === 0 && <span className="muted">No loom</span>}
+                      {r.looms.length === 0 && 'No loom'}
                       {r.looms.map((l, i) => (
                         <Fragment key={l.id}>
                           {i > 0 && ', '}
@@ -123,11 +123,11 @@ export function ModelFiles({ freeDiskGB }: { freeDiskGB: number }) {
                         </Fragment>
                       ))}
                     </td>
-                    <td className="size num">{r.sizeText}</td>
-                    <td className="disk__action">
-                      {inUse && <span className="hint" id={reasonId}>In use by {r.inUseBy.join(', ')}</span>}
+                    <td className="r num">{r.sizeText}</td>
+                    <td className="act">
+                      {inUse && <span className="hint files__reason" id={reasonId}>In use by {r.inUseBy.join(', ')}</span>}
                       <button
-                        type="button" className="btn btn--glass btn--xs btn--danger" disabled={inUse || busy}
+                        type="button" className="btn btn--glass btn--s" disabled={inUse || busy}
                         aria-describedby={inUse ? reasonId : undefined}
                         aria-expanded={inUse ? undefined : open === r.modelId}
                         aria-controls={inUse ? undefined : confirmId}
@@ -141,12 +141,12 @@ export function ModelFiles({ freeDiskGB }: { freeDiskGB: number }) {
                     </td>
                   </tr>
                   {!inUse && (
-                    <tr className="disk__confirm" id={confirmId} hidden={open !== r.modelId}>
-                      <td colSpan={4}>
-                        <div className="confirm">
+                    <tr id={confirmId} hidden={open !== r.modelId}>
+                      <td className="tbl__confirm" colSpan={4}>
+                        <div className="confirm confirm--plain">
                           <span>{questionOf(r)}</span>
                           <button
-                            type="button" className="btn btn--glass btn--xs"
+                            type="button" className="btn btn--line btn--s"
                             onClick={() => {
                               setOpen(null)
                               opener.current?.focus()
@@ -154,7 +154,7 @@ export function ModelFiles({ freeDiskGB }: { freeDiskGB: number }) {
                           >
                             Keep
                           </button>
-                          <button type="button" className="btn btn--dark btn--xs" disabled={busy} onClick={() => void remove(r)}>
+                          <button type="button" className="btn btn--ink btn--s" disabled={busy} onClick={() => void remove(r)}>
                             {r.state === 'partial' ? 'Delete download' : 'Delete model'}
                           </button>
                         </div>
@@ -166,23 +166,23 @@ export function ModelFiles({ freeDiskGB }: { freeDiskGB: number }) {
             })}
             {engine && (
               <tr>
-                <th scope="row" colSpan={2}>GPU engine</th>
-                <td className="size num">{engine.text}</td>
+                <th scope="row" colSpan={2}><b>GPU engine</b></th>
+                <td className="r num">{engine.text}</td>
                 <td />
               </tr>
             )}
           </tbody>
           <tfoot>
             <tr>
-              <td>Total</td>
-              <td className="muted" style={{ fontWeight: 400 }}>{gbText(freeDiskGB)} GB free</td>
-              <td className="size num">{gbText(bytesToGB(total))} GB</td>
+              <td><b>Total</b></td>
+              <td>{gbText(freeDiskGB)} GB free</td>
+              <td className="r num"><b>{gbText(bytesToGB(total))} GB</b></td>
               <td />
             </tr>
           </tfoot>
         </table>
       </div>
-      {message && <p className="hint is-warn">{message}</p>}
+      {message && <p className="hint hint--warn">{message}</p>}
     </section>
   )
 }

@@ -21,7 +21,7 @@ export const viewRoutes: Record<RouteName, ComponentType> = {
 }
 
 export const href = {
-  discover: (q?: { qualify?: boolean }): string => (q?.qualify ? '#discover?qualify=1' : '#discover'),
+  discover: (q?: { need?: boolean }): string => (q?.need ? '#discover?need=1' : '#discover'),
   myLooms: (): string => '#my-looms',
   loom: (id: string, tab?: LoomTab): string => `#loom/${encodeURIComponent(id)}${tab ? `/${tab}` : ''}`,
   joinCheck: (id: string): string => `#join-check/${encodeURIComponent(id)}`,

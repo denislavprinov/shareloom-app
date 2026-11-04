@@ -12,7 +12,7 @@ const config = (o: Partial<ModelConfig> = {}): ModelConfig => ({
   memoryGB: 9.6, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: Timestamp.fromMillis(0), ...o,
 })
 const my = (loom: Loom, o: Partial<MyLoom> = {}): MyLoom => ({
-  loom, role: 'member', model: loom.modelId === LARGE.id ? LARGE : SMALL, config: config(), runtime: null, ...o,
+  loom, role: 'member', model: loom.modelId === LARGE.id ? LARGE : SMALL, config: config(), member: null, runtime: null, ...o,
 })
 
 const GB = 1e9

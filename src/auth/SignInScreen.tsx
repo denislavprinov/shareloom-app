@@ -1,19 +1,13 @@
-import { Logo } from '../components/Logo'
-import { isFirebaseConfigured } from '../lib/firebase'
+import { artUrl } from '../components/art'
 import { AuthForm } from './AuthForm'
 
-/** Signed out: the wordmark above the sign-in panel. */
+/** Signed out: the two columns on the sign-in art. */
 export function SignInScreen() {
   return (
-    <div className="signin-page">
-      <Logo />
-      <main className="signin glass" aria-labelledby="signin-title">
-        <AuthForm />
-        {!isFirebaseConfigured && (
-          <p className="signin__foot signin__dev">Firebase isn’t configured. Copy .env.example to .env.local.</p>
-        )}
-        <div className="spectrum" aria-hidden="true" />
-      </main>
-    </div>
+    <section className="signin">
+      <img className="signin__art" src={artUrl('signin')} alt="" />
+      <div className="signin__scrim" />
+      <AuthForm />
+    </section>
   )
 }

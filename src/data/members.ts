@@ -1,9 +1,12 @@
 import {
-  collection, collectionGroup, doc, increment, onSnapshot, query, updateDoc, where, writeBatch, type DocumentSnapshot,
+  collection, collectionGroup, doc, getDoc, increment, onSnapshot, query, updateDoc, where, writeBatch, type DocumentSnapshot,
 } from 'firebase/firestore'
 import { mirrorAcl } from './acl'
 import { dataContext, type DataContext, type SubOpts, type Unsubscribe } from './context'
 import type { Member, MemberDoc } from './types'
+
+/** An amount in GB as the loom total's integer tenths, rounded as the rules' `tenthsOf` does. */
+export const tenthsOf = (gb: number): number => Math.round(gb * 10)
 
 const toMember = (snap: DocumentSnapshot): Member => ({ ...(snap.data({ serverTimestamps: 'estimate' }) as MemberDoc), uid: snap.id })
 
@@ -28,11 +31,18 @@ export function subscribeMyMemberships(
   )
 }
 
-/** The leave/remove batch: the member doc, `memberCount - 1` and the request go together; then the `/acl` mirror. */
+/**
+ * The leave/remove batch: the member doc, `memberCount - 1`, the member's amount off the total and the request go
+ * together; then the `/acl` mirror. The amount is read first because it never changes once written. A stamp landing in
+ * between makes the read stale, and the rules deny the batch rather than let the total drift.
+ */
 async function dropMember(loomId: string, uid: string, ctx: DataContext): Promise<void> {
+  const memberRef = doc(ctx.db, 'looms', loomId, 'members', uid)
+  const member = (await getDoc(memberRef)).data() as MemberDoc | undefined
+  const t = tenthsOf(member?.givenMemoryGB ?? 0)
   const batch = writeBatch(ctx.db)
-  batch.delete(doc(ctx.db, 'looms', loomId, 'members', uid))
-  batch.update(doc(ctx.db, 'looms', loomId), { memberCount: increment(-1) })
+  batch.delete(memberRef)
+  batch.update(doc(ctx.db, 'looms', loomId), { memberCount: increment(-1), ...(t !== 0 && { givenTotalTenths: increment(-t) }) })
   batch.delete(doc(ctx.db, 'looms', loomId, 'requests', uid))
   await batch.commit()
   void mirrorAcl({ kind: 'remove', loomId, uid }, ctx)

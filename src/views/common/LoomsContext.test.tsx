@@ -8,7 +8,7 @@ import { subscribeMyPendingRequests, subscribeOwnerPendingRequests } from '../..
 import type { JoinRequest, Loom, ModelConfig, RuntimeStatus } from '../../data/types'
 import type { ModelFile } from '../../ipc/commands'
 import { clearMocks, emitMockEvent, mockCommands } from '../../ipc/mocks'
-import { apple36, fullLoom, internetPublic, lanPublic, models, privateLoom, requests } from './fixtures'
+import { apple36, fullLoom, internetPublic, lanPublic, members, models, privateLoom, requests } from './fixtures'
 import { LoomsProvider, useLooms, type LoomsState } from './LoomsContext'
 import { useMachine, type MachineState } from './MachineContext'
 import { renderView } from './test-utils'
@@ -31,6 +31,8 @@ const stop = { myLooms: vi.fn(), myPending: vi.fn(), ownerPending: vi.fn(), conf
 const LOOMS: Record<string, Loom> = Object.fromEntries([internetPublic, lanPublic, privateLoom, fullLoom].map((l) => [l.id, l]))
 
 const req = (loomId: string, uid: string): JoinRequest => ({ ...requests[0], loomId, uid })
+
+const member = members[1]
 
 const serving: RuntimeStatus['looms'][number] = {
   loomId: internetPublic.id, state: 'serving', load: 0.4, layers: null, isHead: false, error: null,
@@ -82,8 +84,8 @@ it('orders owned looms first', () => {
   render(tree())
   const retired: Loom = { ...lanPublic, id: 'LM-AAAA-BBBB', name: 'Archive', modelId: 'retired-model' }
   act(() => feed.myLooms([
-    { loom: lanPublic, role: 'member' }, { loom: privateLoom, role: 'owner' }, { loom: retired, role: 'member' },
-    { loom: fullLoom, role: 'member' }, { loom: internetPublic, role: 'owner' },
+    { loom: lanPublic, role: 'member', member }, { loom: privateLoom, role: 'owner', member }, { loom: retired, role: 'member', member },
+    { loom: fullLoom, role: 'member', member }, { loom: internetPublic, role: 'owner', member },
   ]))
   expect(looms.mine.map((m) => m.loom.name)).toEqual([
     'Saturday Robotics Club', 'Translators’ Guild', 'Archive', 'Indie Game Writers', 'Kreuzberg Flatshare',
@@ -97,11 +99,20 @@ it('orders owned looms first', () => {
   expect(looms.roleIn('LM-ZZZZ-ZZZZ')).toBeNull()
 })
 
+it('carries my member doc, and a stamp replaces it without a restart', () => {
+  render(tree())
+  act(() => feed.myLooms([{ loom: internetPublic, role: 'member', member }]))
+  expect(looms.mine[0].member).toEqual(member)
+  const stamped = { ...member, givenMemoryGB: 5.5, computePct: 80 }
+  act(() => feed.myLooms([{ loom: internetPublic, role: 'member', member: stamped }]))
+  expect(looms.mine[0].member).toEqual(stamped)
+})
+
 it('counts pending requests across owned looms', () => {
   render(tree())
   expect(subscribeOwnerPendingRequests).toHaveBeenCalledExactlyOnceWith('u-me', expect.any(Function))
   act(() => feed.myLooms([
-    { loom: internetPublic, role: 'owner' }, { loom: privateLoom, role: 'owner' }, { loom: lanPublic, role: 'member' },
+    { loom: internetPublic, role: 'owner', member }, { loom: privateLoom, role: 'owner', member }, { loom: lanPublic, role: 'member', member },
   ]))
   act(() => feed.ownerPending([req(internetPublic.id, 'u-clara'), req(privateLoom.id, 'u-kenji'), req(internetPublic.id, 'u-ana')]))
   expect(looms.pendingTotal).toBe(3)
@@ -111,7 +122,7 @@ it('counts pending requests across owned looms', () => {
 
 it('lists my pending requests with their looms, not looms I am in', async () => {
   render(tree())
-  act(() => feed.myLooms([{ loom: internetPublic, role: 'member' }]))
+  act(() => feed.myLooms([{ loom: internetPublic, role: 'member', member }]))
   act(() => feed.myPending([req(fullLoom.id, 'u-me'), req(internetPublic.id, 'u-me')]))
   await waitFor(() => expect(looms.pending).toHaveLength(1))
   await act(async () => {})
@@ -125,7 +136,7 @@ it('leaves closed looms out of requestsByLoom, pendingTotal and pending', async 
   vi.mocked(getLoom).mockImplementation(async (id) => ({ [closedLan.id]: closedLan, [fullLoom.id]: fullLoom })[id] ?? null)
   render(tree())
   act(() => feed.myLooms([
-    { loom: internetPublic, role: 'owner' }, { loom: closedOwned, role: 'owner' }, { loom: lanPublic, role: 'member' },
+    { loom: internetPublic, role: 'owner', member }, { loom: closedOwned, role: 'owner', member }, { loom: lanPublic, role: 'member', member },
   ]))
   // The last two are on looms I no longer own: handed over (still a member), and left.
   act(() => feed.ownerPending([
@@ -144,7 +155,7 @@ it('leaves closed looms out of requestsByLoom, pendingTotal and pending', async 
 it('configsReady turns true only after the first configs snapshot', () => {
   const config: ModelConfig = { memoryGB: 9, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: at }
   const { rerender } = render(tree('u-me', null))
-  act(() => feed.myLooms([{ loom: internetPublic, role: 'member' }]))
+  act(() => feed.myLooms([{ loom: internetPublic, role: 'member', member }]))
   expect(looms.configsReady).toBe(false)
   expect(subscribeConfigs).not.toHaveBeenCalled()
   expect(looms.mine[0].config).toBeNull()
@@ -168,7 +179,7 @@ it('configsReady turns true only after the first configs snapshot', () => {
 
 it('applies runtime://status events', async () => {
   render(tree())
-  act(() => feed.myLooms([{ loom: internetPublic, role: 'owner' }, { loom: lanPublic, role: 'member' }]))
+  act(() => feed.myLooms([{ loom: internetPublic, role: 'owner', member }, { loom: lanPublic, role: 'member', member }]))
   await waitFor(() => expect(looms.runtimeStatus).toEqual({ looms: [], nodeAddr: null }))
   expect(looms.mine.map((m) => m.runtime)).toEqual([null, null])
 
@@ -302,7 +313,7 @@ it('renderView provides the fixture defaults, the overrides and the hash', async
     return <button type="button" onClick={onClick}>Go</button>
   }
   const { user } = renderView(<Both />, {
-    looms: { mine: [{ loom: internetPublic, role: 'owner', model: models[0], config: null, runtime: null }] },
+    looms: { mine: [{ loom: internetPublic, role: 'owner', model: models[0], config: null, member: null, runtime: null }] },
     hash: '#my-looms',
   })
   expect(machine?.snapshot).toEqual(apple36)

@@ -7,6 +7,7 @@ import { writeUsage } from '../data/usage'
 import { useSession } from '../shell/session'
 import type { LoomFeeds } from '../views/common/background'
 import { useLooms } from '../views/common/LoomsContext'
+import { approvedAmounts } from '../views/common/runtimeLooms'
 import { decideHead } from './headElection'
 import { presenceFromStatus } from './presenceFromStatus'
 import { startUsageWriter } from './usageWriter'
@@ -15,7 +16,8 @@ const warn = (what: string) => (e: unknown) => console.warn(`${what} failed`, e)
 
 /**
  * One presence writer per loom this machine holds, fed every runtime status; the writer throttles and arms
- * `onDisconnect`. A writer stops (and removes its node) when its loom is no longer held here.
+ * `onDisconnect`. A writer stops (and removes its node) when its loom is no longer held here. It publishes the approved
+ * amount, so peers on an older app plan with it.
  */
 export function usePresenceSync({ held }: LoomFeeds): void {
   const { user, identity } = useSession()
@@ -47,11 +49,11 @@ export function usePresenceSync({ held }: LoomFeeds): void {
       if (!map.has(loomId)) map.set(loomId, createPresenceWriter(loomId, machineId, uid))
     }
     if (runtimeStatus === null) return
-    for (const { loom, config } of mine) {
+    for (const { loom, config, member } of mine) {
       const w = map.get(loom.id)
       const s = runtimeStatus.looms.find((r) => r.loomId === loom.id)
       if (!w || !s || config === null) continue
-      w.write(presenceFromStatus(s, loom, config, runtimeStatus.nodeAddr))
+      w.write(presenceFromStatus(s, loom, { ...config, memoryGB: approvedAmounts(member, config).memoryGB }, runtimeStatus.nodeAddr))
     }
   }, [held, mine, runtimeStatus, uid, machineId])
 }
@@ -73,16 +75,17 @@ export function useHeadElection(feeds: LoomFeeds): void {
   const inputs = useMemo(() => {
     const out = new Map<string, HeadInput>()
     if (machineId === null) return out
-    for (const { loom, config } of mine) {
+    for (const { loom, config, member } of mine) {
       if (!isSplit(loom) || !feeds.held.looms.has(loom.id)) continue
       const head = feeds.head[loom.id]
       const presence = feeds.presence[loom.id]
       if (head === undefined || presence === undefined) continue
       const myState = runtimeStatus?.looms.find((r) => r.loomId === loom.id)?.state ?? null
-      out.set(loom.id, { loom, machineId, myState, myGivenGB: config?.memoryGB ?? 0, head, presence })
+      const givens = Object.fromEntries((feeds.members[loom.id] ?? []).map((m) => [m.machineId, m.givenMemoryGB ?? null]))
+      out.set(loom.id, { loom, machineId, myState, myGivenGB: member?.givenMemoryGB ?? config?.memoryGB ?? 0, head, presence, givens })
     }
     return out
-  }, [mine, runtimeStatus, feeds.held, feeds.head, feeds.presence, machineId])
+  }, [mine, runtimeStatus, feeds.held, feeds.head, feeds.presence, feeds.members, machineId])
 
   const latest = useRef(inputs)
   useEffect(() => {

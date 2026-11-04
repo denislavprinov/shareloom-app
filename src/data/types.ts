@@ -24,7 +24,7 @@ export interface MachineSnapshot {          // what the probe found; also stored
   cpuModel: string; cpuCores: number;
   gpuModel: string | null; vramGB: number | null; unifiedMemory: boolean;
   ramGB: number;
-  usableModelMemoryGB: number;              // apple: 0.75 * ram; gpu: vram; cpu-only: 0.6 * ram
+  usableModelMemoryGB: number;              // the limit. apple: min(0.8 * ram, device total); accelerator: its total; none: 0.8 * ram; device list failed: apple 0.75 * ram, nvidia vram, else 0.6 * ram
   freeDiskGB: number;                       // in the app's model directory
   networkId: string | null;                 // hex(sha256(gateway MAC + subnet))[0..16]; null when offline
   networkName: string | null;               // only where the OS gives it without extra permissions
@@ -54,7 +54,8 @@ export interface LoomDoc {
   visibility: 'public' | 'private';
   cap: number;                              // 2..64, >= memberCount
   memberCount: number;                      // changed only in membership batches
-  minimums: Minimums;
+  minimums?: Minimums;                      // legacy, never read by the new app
+  givenTotalTenths?: number;                // int, tenths of a GB, sum of members' givenMemoryGB; missing reads as 0
   ownerUid: string; ownerName: string;
   status: 'open' | 'closed';
   createdAt: Timestamp; updatedAt: Timestamp;
@@ -68,6 +69,8 @@ export interface MemberDoc {
   machine: Pick<MachineSnapshot, 'name' | 'os' | 'cpuModel' | 'gpuModel' | 'ramGB' | 'usableModelMemoryGB'>;
   city: string | null;
   joinedAt: Timestamp;
+  givenMemoryGB?: number;                   // both or neither; written once
+  computePct?: number;                      // int 10..100; the existing duty-cycle cap
 }
 
 // looms/{loomId}/requests/{uid}            one doc per person per loom
@@ -80,6 +83,7 @@ export interface JoinRequestDoc {
   checks: Partial<Record<CheckId, { value: string; minimum: string; pass: boolean }>>;  // a map, so rules can test each key
   allPass: true;
   createdAt: Timestamp; decidedAt: Timestamp | null;
+  offer?: { memoryGB: number; computePct: number };
 }
 export type CheckId = 'cpu' | 'gpu' | 'ram' | 'os' | 'down' | 'up' | 'latency' | 'same-network' | 'whole-model' | 'disk';
 

@@ -4,7 +4,7 @@ import { deleteApp, getApp } from 'firebase/app'
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { modelById, type CatalogueModel } from '../catalogue/catalogue'
-import { evaluateChecks } from '../checks/evaluate'
+import { evaluateFit } from '../checks/fit'
 import type { Unsubscribe } from '../data/context'
 import { createLoom, getLoom, subscribeMyLooms, type MemberSeed, type NewLoom } from '../data/looms'
 import { subscribeMembers } from '../data/members'
@@ -12,7 +12,7 @@ import {
   approveJoinRequest, sendJoinRequest, subscribeMyPendingRequests, subscribeMyRequest, subscribePendingRequests,
   withdrawJoinRequest,
 } from '../data/requests'
-import type { JoinRequest, JoinRequestDoc, Loom, Member, Minimums } from '../data/types'
+import type { JoinRequest, JoinRequestDoc, Loom, Member } from '../data/types'
 import { sampleIdentity } from '../ipc/mocks'
 import { auth } from '../lib/firebase'
 import { apple36 } from './common/fixtures'
@@ -25,13 +25,9 @@ function catalogueModel(id: string): CatalogueModel {
 // firestore.rules accepts only catalogue IDs.
 const model = catalogueModel('qwen3-8b-q4km')
 
-// The internet floor for 7.3 GB is RAM 13; apple36 (with its speed) passes every row.
-const minimums: Minimums = {
-  cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ['macos', 'windows', 'linux'], downMbps: 50, upMbps: 10, latencyMs: 150,
-}
 const loomInput = (cap: number): NewLoom => ({
   name: 'Flow test', description: 'Request to member.', modelId: model.id, network: 'internet', layout: 'copies',
-  visibility: 'private', cap, minimums,
+  visibility: 'private', cap,
 })
 
 const PASSWORD = 'flow-test-password'
@@ -69,13 +65,13 @@ function watch<T>(subscribe: (cb: (v: T) => void) => Unsubscribe): () => T | und
 }
 
 /** What Create passes as the owner: the machine, this machine's node ID, no city. */
-const seedOf = (u: User): MemberSeed => ({ uid: u.uid, displayName: u.displayName, machine: apple36, nodeId: sampleIdentity.nodeId, city: null })
+const seedOf = (u: User): MemberSeed => ({ uid: u.uid, displayName: u.displayName, machine: apple36, nodeId: sampleIdentity.nodeId, city: null, given: null })
 
 /** The join check: evaluate this machine against the loom, then send the request with its checks. */
-async function requestToJoin(loomId: string, u: User): Promise<void> {
-  const ev = evaluateChecks({ network: 'internet', layout: 'copies', minimums, model, machine: apple36, modelOnDiskGB: 0, sameNetwork: null })
+async function requestToJoin(loomId: string, u: User, offer?: JoinRequestDoc['offer']): Promise<void> {
+  const ev = evaluateFit({ network: 'internet', layout: 'copies', model, machine: apple36, modelOnDiskGB: 0, sameNetwork: null, giveGB: model.memoryGB })
   expect(ev.allPass).toBe(true)
-  await sendJoinRequest(loomId, u.uid, { displayName: u.displayName, nodeId: sampleIdentity.nodeId, machine: apple36, checks: ev.checks })
+  await sendJoinRequest(loomId, u.uid, { displayName: u.displayName, nodeId: sampleIdentity.nodeId, machine: apple36, checks: ev.checks, offer })
 }
 
 const statusOf = (get: () => JoinRequest | null | undefined): JoinRequestDoc['status'] | null | undefined => get()?.status
@@ -119,6 +115,29 @@ describe('request to member on the emulators', () => {
     await signInAs(joiner)
     const myLooms = watch<{ loom: Loom; role: 'owner' | 'member' }[]>((cb) => subscribeMyLooms(joiner.uid, cb))
     await vi.waitFor(() => expect(myLooms()?.find((e) => e.loom.id === loomId)?.role).toBe('member'), WAIT)
+  })
+
+  it('an offer reaches the member and the loom’s total, approved from the request the owner sees', async () => {
+    const owner = await newUser('owner')
+    const joiner = await newUser('joiner')
+
+    await signInAs(owner)
+    const loomId = await createLoom(loomInput(8), { ...seedOf(owner), given: { memoryGB: model.memoryGB, computePct: 100 } })
+    expect(await getLoom(loomId)).toMatchObject({ givenTotalTenths: 73 })
+
+    await signInAs(joiner)
+    await requestToJoin(loomId, joiner, { memoryGB: model.memoryGB, computePct: 60 })
+
+    await signInAs(owner)
+    const pending = watch<JoinRequest[]>((cb) => subscribePendingRequests(loomId, cb))
+    await vi.waitFor(() => expect(pending()).toHaveLength(1), WAIT)
+    const [req] = pending() ?? []
+    await approveJoinRequest(loomId, req)
+
+    expect(await getLoom(loomId)).toMatchObject({ memberCount: 2, givenTotalTenths: 146 })
+    const members = watch<Member[]>((cb) => subscribeMembers(loomId, cb))
+    await vi.waitFor(() => expect(members()?.find((m) => m.uid === joiner.uid))
+      .toMatchObject({ givenMemoryGB: model.memoryGB, computePct: 60 }), WAIT)
   })
 
   it('withdraw then request again works; approving into a full loom is rejected', async () => {

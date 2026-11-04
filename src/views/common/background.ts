@@ -1,12 +1,13 @@
 // Work that runs while signed in, whatever the view: the LAN beacon for the lan looms this machine holds, the full
-// desired runtime state for the core, a default config for each new membership here, and stale member node IDs;
-// then the runtime's presence, split-loom head election and hourly usage (src/runtime/hooks.ts), and the `/acl` repair
-// of the looms I own.
+// desired runtime state for the core, a config for each new membership here, the one-time stamp of a member doc from
+// before amounts, and stale member node IDs; then the runtime's presence, split-loom head election and hourly usage
+// (src/runtime/hooks.ts), and the `/acl` repair of the looms I own.
 import type { Unsubscribe } from 'firebase/firestore'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { aclDrifted, repairAcl, subscribeAcl, type AclEntry } from '../../data/acl'
 import { saveConfig } from '../../data/configs'
 import { isSplit } from '../../data/layout'
+import { stampGiven } from '../../data/looms'
 import { subscribeMembers, updateMyMember } from '../../data/members'
 import { subscribeHead, subscribePresence } from '../../data/presence'
 import type { Head, Member, Presence, RuntimeLoom } from '../../data/types'
@@ -17,10 +18,12 @@ import { useSession } from '../../shell/session'
 import { isUpdating, onUpdatingChange } from '../../update/updater'
 import { useLooms } from './LoomsContext'
 import { useMachine } from './MachineContext'
-import { buildRuntimeLooms, defaultConfig } from './runtimeLooms'
+import { buildRuntimeLooms, legacyAmounts } from './runtimeLooms'
 
 export const RESUBSCRIBE_DELAYS_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const
 const SYNC_DEBOUNCE_MS = 500
+// A runtime status renews `mine` every 10 s while a loom serves, and a stamp the rules refuse stays refused, so a retry waits.
+const STAMP_RETRY_MS = 60_000
 
 const warn = (what: string) => (e: unknown) => console.warn(`${what} failed`, e)
 
@@ -245,8 +248,16 @@ export function useRuntimeSync({ members, presence, head, held }: LoomFeeds): vo
 }
 
 /**
- * Gives each loom this machine holds without a config doc a default one, once, as soon as the configs, the probe and
- * its members are in.
+ * What a write to one membership is guarded on. A leave and rejoin in one app run is a new membership of the same loom:
+ * keyed on the loom alone, it would skip the write and the old membership's `paused` would come back.
+ */
+const membershipKey = (loomId: string, member: Member | null) => `${loomId} ${member?.joinedAt.toMillis() ?? ''}`
+
+/**
+ * Gives each loom this machine holds a config from my member doc, once, as soon as the configs, the probe and its members
+ * are in: when it has none, or when the one it has is older than my joining. Config docs outlive a membership, so a
+ * person who rejoins would otherwise get the old membership's `paused` and `runWhen`. A member doc from before amounts
+ * seeds what its stamp will be; under 1 GB there's nothing to seed.
  */
 export function useDefaultConfigs(held: HeldHere): void {
   const { user, identity } = useSession()
@@ -254,18 +265,52 @@ export function useDefaultConfigs(held: HeldHere): void {
   const usableGB = useMachine().probe?.usableModelMemoryGB ?? null
   const uid = user.uid
   const machineId = identity?.machineId ?? null
-  const written = useRef(new Set<string>())   // loom IDs written or in flight
+  const written = useRef(new Set<string>())   // membership keys written or in flight
 
   useEffect(() => {
     if (!configsReady || machineId === null || usableGB === null) return
-    for (const { loom, model, config } of mine) {
-      if (config !== null || model === undefined || !held.looms.has(loom.id) || written.current.has(loom.id)) continue
-      const c = defaultConfig(loom, loom.minimums, model, usableGB)
-      if (c.memoryGB <= 0) continue   // saveConfig would throw
-      written.current.add(loom.id)
-      saveConfig(uid, machineId, loom.id, c).catch((e: unknown) => {
+    for (const { loom, model, config, member } of mine) {
+      const current = config !== null && (member === null || config.updatedAt.toMillis() >= member.joinedAt.toMillis())
+      const key = membershipKey(loom.id, member)
+      if (current || member === null || model === undefined || !held.looms.has(loom.id) || written.current.has(key)) continue
+      const legacy = legacyAmounts({ loom, model, member, config, usableGB })
+      const amounts = member.givenMemoryGB !== undefined && member.computePct !== undefined
+        ? { memoryGB: member.givenMemoryGB, gpuCapPct: member.computePct }
+        : legacy && { memoryGB: legacy.memoryGB, gpuCapPct: legacy.computePct }
+      if (amounts === null) continue
+      written.current.add(key)
+      saveConfig(uid, machineId, loom.id, { ...amounts, runWhen: 'always', paused: false }).catch((e: unknown) => {
         warn('Saving a default config')(e)
-        written.current.delete(loom.id)   // the next snapshot tries again
+        written.current.delete(key)   // the next snapshot tries again
+      })
+    }
+  }, [configsReady, mine, held, uid, machineId, usableGB])
+}
+
+/**
+ * Stamps my member doc from before amounts, once, on the machine it names. It waits for the configs, the identity and the
+ * probe: `config` is null until the configs arrive, and an amount worked out without one is written for good.
+ */
+export function useStampGiven(held: HeldHere): void {
+  const { user, identity } = useSession()
+  const { configsReady, mine } = useLooms()
+  const usableGB = useMachine().probe?.usableModelMemoryGB ?? null
+  const uid = user.uid
+  const machineId = identity?.machineId ?? null
+  const written = useRef(new Set<string>())   // membership keys written or in flight
+
+  useEffect(() => {
+    if (!configsReady || machineId === null || usableGB === null) return
+    for (const { loom, model, config, member } of mine) {
+      if (member === null || member.givenMemoryGB !== undefined || member.machineId !== machineId) continue
+      const key = membershipKey(loom.id, member)
+      if (model === undefined || !held.looms.has(loom.id) || written.current.has(key)) continue
+      const amounts = legacyAmounts({ loom, model, member, config, usableGB })
+      if (amounts === null) continue
+      written.current.add(key)
+      stampGiven(loom.id, uid, amounts).catch((e: unknown) => {
+        warn('Stamping my amounts')(e)
+        setTimeout(() => written.current.delete(key), STAMP_RETRY_MS)
       })
     }
   }, [configsReady, mine, held, uid, machineId, usableGB])
@@ -319,6 +364,7 @@ export function BackgroundSync(): null {
   useLanAnnounce(feeds.held)
   useRuntimeSync(feeds)
   useDefaultConfigs(feeds.held)
+  useStampGiven(feeds.held)
   usePresenceSync(feeds)
   useHeadElection(feeds)
   useUsageWriter()

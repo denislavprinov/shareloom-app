@@ -3,7 +3,7 @@ import { act, cleanup } from '@testing-library/react'
 import type { User } from 'firebase/auth'
 import { Timestamp } from 'firebase/firestore'
 import { claimHead, createPresenceWriter, releaseHead, type PresenceInput } from '../data/presence'
-import type { Head, Loom, ModelConfig, Presence, RuntimeStatus } from '../data/types'
+import type { Head, Loom, Member, ModelConfig, Presence, RuntimeStatus } from '../data/types'
 import { writeUsage } from '../data/usage'
 import { clearMocks, mockCommands, sampleIdentity } from '../ipc/mocks'
 import { useSession } from '../shell/session'
@@ -21,8 +21,8 @@ const ME = sampleIdentity.machineId
 const [sofia, mira] = members
 const config: ModelConfig = { memoryGB: 20, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: Timestamp.fromMillis(0) }
 
-const my = (loom: Loom, c: ModelConfig | null = config): MyLoom => ({
-  loom, role: 'member', model: models.find((m) => m.id === loom.modelId), config: c, runtime: null,
+const my = (loom: Loom, c: ModelConfig | null = config, member: Member | null = null): MyLoom => ({
+  loom, role: 'member', model: models.find((m) => m.id === loom.modelId), config: c, member, runtime: null,
 })
 
 type LoomStatus = RuntimeStatus['looms'][number]
@@ -115,6 +115,14 @@ it('writes presence for each open loom from runtime status', () => {
   expect(createPresenceWriter).toHaveBeenCalledTimes(2)
 })
 
+it('presence publishes the approved amount, not the config', () => {
+  const status: RuntimeStatus = { nodeAddr: null, looms: [st(internetPublic.id), st(lanPublic.id)] }
+  const mine = [my(internetPublic, config, { ...mira, givenMemoryGB: 5.5, computePct: 60 }), my(lanPublic, config, mira)]
+  renderView(tree({ mine, runtimeStatus: status }, feedsOf([internetPublic.id, lanPublic.id])))
+  expect(writers[internetPublic.id].write).toHaveBeenLastCalledWith(expect.objectContaining({ givenMemoryGB: 5.5 }))
+  expect(writers[lanPublic.id].write).toHaveBeenLastCalledWith(expect.objectContaining({ givenMemoryGB: 20 }))   // legacy: the config
+})
+
 it('stops the presence writer when a loom leaves', () => {
   const status: RuntimeStatus = { nodeAddr: null, looms: [st(internetPublic.id), st(lanPublic.id)] }
   const { rerender, unmount } = renderView(tree(
@@ -164,6 +172,23 @@ it('claims after 3 s when no one else did, and releases the head when paused', a
   await advance(0)
   expect(releaseHead).toHaveBeenCalledTimes(1)
   expect(releaseHead).toHaveBeenCalledWith(lanPublic.id, ME)
+})
+
+it('the head election reads my member amount and the members feed over presence and config', async () => {
+  const peer = { ...sofia, givenMemoryGB: 3, computePct: 80 }
+  const presence = { [ME]: online(20), [nvidia.machineId]: online(10, sofia.uid) }
+  const feedsWith = (list: Member[]) => ({ ...lanFeeds(null, presence), members: { [lanPublic.id]: list } })
+
+  // My approved 5 is below the peer's presence of 10, though my config says 20: I wait.
+  const small = { ...mira, givenMemoryGB: 5, computePct: 80 }
+  const { rerender } = renderView(tree({ mine: [my(lanPublic, config, small)], runtimeStatus: lanStatus() }, feedsWith([sofia, small])))
+  await advance(0)
+  expect(claimHead).not.toHaveBeenCalled()
+
+  // The peer's approved 3 is below my 5, though its presence says 10: I claim now, with no wait left to run.
+  rerender(tree({ mine: [my(lanPublic, config, small)], runtimeStatus: lanStatus() }, feedsWith([peer, small])))
+  await advance(0)
+  expect(claimHead).toHaveBeenCalledExactlyOnceWith(lanPublic.id, ME, mira.uid)
 })
 
 it('claims the head of a split internet loom, never of a copies one', async () => {

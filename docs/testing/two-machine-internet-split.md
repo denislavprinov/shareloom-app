@@ -19,10 +19,11 @@ owning task's code before the release.
 - **The model:** `qwen3-8b-q4km` (a 5 GB file, 7.3 GB of memory, 36 layers). Each machine has the
   memory and disk for a whole copy, so the same A and B also run `two-machine-internet.md`; the
   split still uses both of them (fewest machines, at least two).
-- **Disk:** a split loom's Disk check asks for `sizeGB + min(sizeGB, usableModelMemoryGB)` free,
-  less what's already here of the model: the whole file plus the worker's tensor cache.
-- **Memory to give** (This machine): A gives more than B (for example A 10 GB, B 8 GB), so A is the
-  first head and B the worker.
+- **Disk:** a split loom's Disk check asks for `sizeGB + min(sizeGB, giveGB)` free, less what's
+  already here of the model: the whole file plus the worker's tensor cache for the amount given.
+- **Memory given:** chosen at Create (A) and at the join check (B, C). It can't change on This
+  machine afterwards, so choose it in step 1 (C in step 6). A gives more than B (for example A 10
+  GB, B 8 GB), so A is the first head and B the worker.
 
 ## Steps
 
@@ -34,8 +35,8 @@ owning task's code before the release.
      Downloaded models list shows "x of y GB" while it downloads, then the full size.
 2. **Head and split.** Wait until both machines serve, then open the loom's Overview.
    - Expected: the machine giving more memory (A) holds `head/{loomId}` in RTDB and runs
-     `shareloom-llama-server`; B runs `shareloom-rpc-server`. The Overview shows the layer bar over
-     A and B ("36 layers · 2 machines"), although each could hold the model alone.
+     `shareloom-llama-server`; B runs `shareloom-rpc-server`. The Overview's Model split stacks A
+     and B, their ranges covering layers 0–35, although each could hold the model alone.
 3. **Pre-seed.** Before the first load, watch B's `<app data dir>/rpc-cache/rpc/`; during the load,
    watch A's network traffic (Activity Monitor → Network, or `nettop -p <pid>` on the head's
    `shareloom-llama-server`). Record the first-load time, from both machines downloaded to the loom
@@ -59,8 +60,8 @@ owning task's code before the release.
 7. **Worker lost mid-answer.** Send a long prompt from A, and while A streams the answer, force-quit
    B's app (Activity Monitor, Task Manager or `kill -9 <pid>`).
    - Expected: the stream ends with the `upstream_failed` error event ("Something went wrong. Try
-     again.") instead of hanging. C joins the set (Overview: the layer bar over A and C), the loom
-     reloads and the next message is answered.
+     again.") instead of hanging. C joins the set (Overview: the Model split stacks A and C), the
+     loom reloads and the next message is answered.
 8. **Head lost.** Relaunch B and wait until it shows "Standing by" (else only C is left beside the
    head), then quit the head's app on A (tray → Quit).
    - Expected: within about 10 s a new head is elected (the online member giving the most memory),
@@ -138,8 +139,8 @@ owning task's code before the release.
     - Expected on each machine: `iroh address: +Relay https://relay-next.loomshare.app/`, and
       `iroh net report: udp_v4 true, global_v4 Some(…), … relay Some(https://relay-next.loomshare.app/) <n> ms`.
       `udp_v4 false` means UDP 7842 is closed on the new host: fix the firewall and rerun. Run This
-      machine's speed test on both: it must finish and clear the loom's minimums (defaults 50 Mbps
-      down, 10 up, 150 ms).
+      machine's speed test on both: it must finish. Looms have no minimums, so its numbers stop
+      nothing; the join check only shows them to the owner.
     - Expected once both serve: `iroh rpc to <B>: selected relay https://relay-next.loomshare.app/ rtt <n> ms`.
       If a line says `selected direct`, step 11's conclusion was wrong: rerun step 11. Record that
       rtt, each side's net report ms, and ms/token as in step 11. Compare with the "before", in the
@@ -180,8 +181,9 @@ owning task's code before the release.
     - Keep the head on the same machine: pause the loom on every worker first, because a worker claims
       an empty head at once and the old head doesn't take it back. Then quit the app on the head,
       start the new build, wait until it holds the head, and resume the workers.
-    - Check the flags on the head: `ps ax | grep -- --ctx-checkpoints` shows `--ctx-checkpoints 0
-      --cache-ram 0`. A lan loom's head and a head serving alone don't have them.
+    - Check the flags on the head: `ps ax | grep -- --ctx-checkpoints` shows `--ctx-checkpoints 0` and
+      `--cache-ram 0`. A lan loom's head and a head serving alone show `--ctx-checkpoints 4` and
+      `--cache-ram 0`.
     - From a worker, run this once per prompt, in this order: the same short prompt twice, then a
       different one. Record first-token time (the time of the first `data:` line with `content` or
       `reasoning_content`), `prompt_ms` and `predicted_per_token_ms`.

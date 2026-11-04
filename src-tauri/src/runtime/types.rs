@@ -135,7 +135,7 @@ pub struct RuntimeStatus {
 pub mod reasons {
     pub const WAITING_FOR_HEAD: &str = "Waiting for a head";
     pub const NEEDS_MORE_ONLINE: &str = "Needs {n} GB more online";
-    pub const GIVE_AT_LEAST: &str = "Give at least {n} GB to serve";
+    pub const GIVE_AT_LEAST: &str = "Needs {n} GB on this machine";
     pub const ON_BATTERY: &str = "On battery";
     pub const IN_USE: &str = "In use";
     pub const NO_IDLE: &str = "Can't tell when idle here";
@@ -147,6 +147,19 @@ pub mod reasons {
     pub const UNKNOWN_MODEL: &str = "Unknown model. Update the app.";
     pub const NOT_SERVING: &str = "Not serving";
     pub const STANDING_BY: &str = "Standing by";
+    /// A loom past this machine's memory limit. `src/views/common/status.ts` reads this text.
+    pub const WAITS_FOR_ROOM: &str = "This loom waits until you pause one";
+
+    /// `NEEDS_MORE_ONLINE` for a shortfall in tenths of a GB, printed as the UI's `gbText` prints it:
+    /// 12 is "1.2", 60 is "6".
+    pub fn needs_more(tenths: u32) -> String {
+        let gb = if tenths.is_multiple_of(10) {
+            (tenths / 10).to_string()
+        } else {
+            format!("{}.{}", tenths / 10, tenths % 10)
+        };
+        NEEDS_MORE_ONLINE.replace("{n}", &gb)
+    }
 }
 
 #[cfg(test)]
@@ -281,7 +294,7 @@ mod tests {
         let table = [
             (WAITING_FOR_HEAD, "Waiting for a head"),
             (NEEDS_MORE_ONLINE, "Needs {n} GB more online"),
-            (GIVE_AT_LEAST, "Give at least {n} GB to serve"),
+            (GIVE_AT_LEAST, "Needs {n} GB on this machine"),
             (ON_BATTERY, "On battery"),
             (IN_USE, "In use"),
             (NO_IDLE, "Can't tell when idle here"),
@@ -297,5 +310,13 @@ mod tests {
         for (actual, expected) in table {
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn needs_more_prints_like_gbtext() {
+        assert_eq!(reasons::needs_more(12), "Needs 1.2 GB more online");
+        assert_eq!(reasons::needs_more(60), "Needs 6 GB more online");
+        assert_eq!(reasons::needs_more(1), "Needs 0.1 GB more online");
+        assert_eq!(reasons::needs_more(105), "Needs 10.5 GB more online");
     }
 }

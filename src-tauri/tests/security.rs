@@ -95,6 +95,7 @@ impl Machine {
             model_dir,
             log_dir: log_dir.clone(),
             models: vec![fixture()],
+            memory_limit_gb: 1000.0,
         };
         let runtime = Runtime::start_for_tests(dirs, engine, secret, relay).await;
         Machine {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LoomDoc, Presence, RuntimeStatus } from '../../data/types'
-import { memberStatus, myStatus } from './status'
+import { WAITS_FOR_ROOM, memberStatus, myStatus } from './status'
 
 type Runtime = RuntimeStatus['looms'][number]
 
@@ -51,6 +51,15 @@ describe('myStatus', () => {
     expect(mine({ loom: { network: 'internet', layout: 'split' }, runtime: runtime({ state: 'serving', layers: [0, 7], isHead: true }) }).sub).toBe('layers 0–7 of 62 · head')
   })
 
+  it('waits-for-room reads as waiting', () => {
+    expect(WAITS_FOR_ROOM).toBe('This loom waits until you pause one')
+    expect(mine({ runtime: runtime({ state: 'paused', error: WAITS_FOR_ROOM }) }))
+      .toEqual({ kind: 'waiting', label: 'Waiting', sub: 'This loom waits until you pause one', progress: null })
+    expect(mine({ runtime: runtime({ state: 'paused', error: 'On battery' }) }))
+      .toEqual({ kind: 'paused', label: 'Paused', sub: 'On battery', progress: null })
+    expect(mine({ paused: true, runtime: runtime({ state: 'paused', error: WAITS_FOR_ROOM }) })).toMatchObject({ kind: 'paused', label: 'Paused' })
+  })
+
   it('loading and error', () => {
     expect(mine({ runtime: runtime({ state: 'loading' }) })).toMatchObject({ kind: 'loading', label: 'Loading' })
     expect(mine({ runtime: runtime({ state: 'error', error: 'Model file is damaged' }) }))
@@ -60,7 +69,7 @@ describe('myStatus', () => {
 
 describe('memberStatus', () => {
   const member = (p: Presence | undefined, loom: Pick<LoomDoc, 'network' | 'layout'> = { network: 'internet', layout: 'copies' }, sharePct: number | null = null) =>
-    memberStatus({ loom, presence: p, known: true, layerCount: 62, sharePct })
+    memberStatus({ loom, presence: p, known: true, layerCount: 62, sharePct, short: null })
 
   it('member without presence is Offline', () => {
     expect(member(undefined)).toEqual({ kind: 'offline', label: 'Offline', sub: '', progress: null })
@@ -69,8 +78,8 @@ describe('memberStatus', () => {
   it('is Unknown while presence can’t be read, whatever was last seen', () => {
     const unknown = { kind: 'unknown', label: 'Unknown', sub: '', progress: null }
     const loom = { network: 'internet', layout: 'copies' } as const
-    expect(memberStatus({ loom, presence: undefined, known: false, layerCount: 62, sharePct: null })).toEqual(unknown)
-    expect(memberStatus({ loom, presence: presence({ state: 'serving' }), known: false, layerCount: 62, sharePct: null })).toEqual(unknown)
+    expect(memberStatus({ loom, presence: undefined, known: false, layerCount: 62, sharePct: null, short: null })).toEqual(unknown)
+    expect(memberStatus({ loom, presence: presence({ state: 'serving' }), known: false, layerCount: 62, sharePct: null, short: null })).toEqual(unknown)
   })
 
   it('maps the presence state like this machine’s, without a meter', () => {
@@ -85,5 +94,32 @@ describe('memberStatus', () => {
   it('a standby member reads Standing by', () => {
     expect(member(presence({ state: 'idle', standby: true }))).toEqual({ kind: 'waiting', label: 'Standing by', sub: '', progress: null })
     expect(member(presence({ state: 'idle' })).label).toBe('Idle')
+  })
+
+  describe('while the loom is short', () => {
+    const NEEDS = 'Needs 1.2 GB more'
+    const short = (p: Presence | undefined, known = true) =>
+      memberStatus({ loom: { network: 'internet', layout: 'split' }, presence: p, known, layerCount: 64, sharePct: null, short: NEEDS })
+    const idle = { kind: 'waiting', label: 'Idle', sub: NEEDS, progress: null }
+
+    it('short overrides a serving presence', () => {
+      expect(short(presence({ state: 'serving', layers: [0, 40] }))).toEqual(idle)
+    })
+
+    it('short overrides whatever only says the model was placed', () => {
+      expect(short(presence({ state: 'loading' }))).toEqual(idle)
+      expect(short(presence({ state: 'idle' }))).toEqual(idle)
+      expect(short(presence({ state: 'idle', standby: true }))).toEqual(idle)
+    })
+
+    it('Unknown, Offline and Paused keep their own', () => {
+      expect(short(presence({ state: 'serving' }), false)).toEqual({ kind: 'unknown', label: 'Unknown', sub: '', progress: null })
+      expect(short(undefined)).toEqual({ kind: 'offline', label: 'Offline', sub: '', progress: null })
+      expect(short(presence({ state: 'paused' }))).toEqual({ kind: 'paused', label: 'Paused', sub: '', progress: null })
+    })
+
+    it('a download is still a download', () => {
+      expect(short(presence({ state: 'downloading' }))).toEqual({ kind: 'downloading', label: 'Downloading', sub: '', progress: null })
+    })
   })
 })

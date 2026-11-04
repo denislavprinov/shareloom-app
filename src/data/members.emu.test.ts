@@ -3,7 +3,7 @@ import { get, ref, type Database } from 'firebase/database'
 import { doc, getDoc, Timestamp } from 'firebase/firestore'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { clientFor, fx, LOOM, seed, seedRtdb, setupEnv } from '../../firebase/tests/helpers'
-import { getLoom, subscribeMyLooms, transferOwnership, updateLoom } from './looms'
+import { getLoom, stampGiven, subscribeMyLooms, transferOwnership, updateLoom } from './looms'
 import { leaveLoom, removeMember, subscribeMembers, subscribeMyMemberships, updateMyMember } from './members'
 import { approveJoinRequest, sendJoinRequest } from './requests'
 import type { JoinRequestDoc, Loom, MachineSnapshot, Member, MemberDoc } from './types'
@@ -92,6 +92,79 @@ it('removeMember by the owner does the same', async () => {
 
   await sendJoinRequest(LOOM, 'bob', requestInput('bob'), bob)
   expect(await readRequest(bob, 'bob')).toMatchObject({ status: 'pending' })
+})
+
+it('leave and remove decrement', async () => {
+  // alice 7.3 (not counted here), bob 5.5, carol 8.2: each drop takes off exactly that member's amount.
+  await seed(env, {
+    [`looms/${LOOM}`]: fx.loom({ layout: 'split', memberCount: 3, givenTotalTenths: 210 }),
+    [`looms/${LOOM}/members/alice`]: fx.givenMember('alice'),
+    [`looms/${LOOM}/members/bob`]: fx.givenMember('bob', { givenMemoryGB: 5.5, computePct: 80 }),
+    [`looms/${LOOM}/members/carol`]: fx.givenMember('carol', { givenMemoryGB: 8.2, computePct: 40 }),
+  })
+  const alice = as('alice')
+  await leaveLoom(LOOM, 'bob', as('bob'))
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 2, givenTotalTenths: 155 })
+  await removeMember(LOOM, 'carol', alice)
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 1, givenTotalTenths: 73 })
+})
+
+it('unstamped leave leaves the total', async () => {
+  await seed(env, {
+    [`looms/${LOOM}`]: fx.loom({ memberCount: 3, givenTotalTenths: 73 }),
+    [`looms/${LOOM}/members/alice`]: fx.givenMember('alice'),
+    [`looms/${LOOM}/members/carol`]: fx.member('carol'),
+  })
+  const alice = as('alice')
+  await leaveLoom(LOOM, 'bob', as('bob'))
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 2, givenTotalTenths: 73 })
+  await removeMember(LOOM, 'carol', alice)
+  expect(await getLoom(LOOM, alice)).toMatchObject({ memberCount: 1, givenTotalTenths: 73 })
+})
+
+it('an unstamped leave adds no total to a loom without one', async () => {
+  const bob = as('bob')
+  await leaveLoom(LOOM, 'bob', bob)
+  expect(await getLoom(LOOM, bob)).not.toHaveProperty('givenTotalTenths')
+})
+
+it('stamp idempotent', async () => {
+  await seed(env, { [`looms/${LOOM}`]: fx.loom({ layout: 'split', givenTotalTenths: 73 }) })
+  const bob = as('bob')
+  const before = await getLoom(LOOM, bob)
+  await stampGiven(LOOM, 'bob', { memoryGB: 5.5, computePct: 80 }, bob)
+  const stamped = await getLoom(LOOM, bob)
+  expect(stamped).toMatchObject({ givenTotalTenths: 128 })
+  expect(stamped!.updatedAt).toEqual(before!.updatedAt)   // the stamp moves only the total
+  expect(await readMember(bob, 'bob')).toMatchObject({ givenMemoryGB: 5.5, computePct: 80 })
+
+  // Other amounts, so a second write would show; the rules would deny it too, and this call doesn't reject.
+  await stampGiven(LOOM, 'bob', { memoryGB: 9, computePct: 50 }, bob)
+  expect(await getLoom(LOOM, bob)).toEqual(stamped)
+  expect(await readMember(bob, 'bob')).toMatchObject({ givenMemoryGB: 5.5, computePct: 80 })
+})
+
+it('a member who already has an amount never gets stamped', async () => {
+  await seed(env, {
+    [`looms/${LOOM}`]: fx.loom({ layout: 'split', givenTotalTenths: 73 }),
+    [`looms/${LOOM}/members/bob`]: fx.givenMember('bob'),
+  })
+  const bob = as('bob')
+  await stampGiven(LOOM, 'bob', { memoryGB: 5.5, computePct: 80 }, bob)
+  expect(await getLoom(LOOM, bob)).toMatchObject({ givenTotalTenths: 73 })
+  expect(await readMember(bob, 'bob')).toMatchObject({ givenMemoryGB: 7.3, computePct: 100 })
+})
+
+it('two stamps at once: the loser is denied or finds it done, and the total counts one', async () => {
+  await seed(env, { [`looms/${LOOM}`]: fx.loom({ layout: 'split', givenTotalTenths: 73 }) })
+  const bob = as('bob')
+  const results = await Promise.allSettled([
+    stampGiven(LOOM, 'bob', { memoryGB: 5.5, computePct: 80 }, bob),
+    stampGiven(LOOM, 'bob', { memoryGB: 5.5, computePct: 80 }, as('bob')),
+  ])
+  for (const r of results) if (r.status === 'rejected') expect(r.reason).toMatchObject({ code: 'permission-denied' })
+  expect(results.some((r) => r.status === 'fulfilled')).toBe(true)
+  expect(await getLoom(LOOM, bob)).toMatchObject({ givenTotalTenths: 128 })
 })
 
 it('subscribeMembers and subscribeMyMemberships list members and my looms', async () => {

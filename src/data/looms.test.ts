@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest'
 import type { DataContext } from './context'
-import { memberDocFrom, subscribeMyLooms, type MemberSeed } from './looms'
+import { givenTotalGB, memberDocFrom, subscribeMyLooms, type MemberSeed } from './looms'
 import type { MachineSnapshot, Member } from './types'
 
 type Listener = { next: (snap: unknown) => void; error: (e: Error) => void }
-type Memberships = (m: { loomId: string; member: Pick<Member, 'role'> }[]) => void
+type Memberships = (m: { loomId: string; member: Pick<Member, 'role' | 'givenMemoryGB' | 'computePct'> }[]) => void
 const fake = vi.hoisted(() => ({
   loomListeners: new Map<string, Listener>(),
   memberships: (() => {}) as Memberships,   // the callback subscribeMyLooms hands to subscribeMyMemberships
@@ -30,7 +30,7 @@ const machine: MachineSnapshot = {
   ramGB: 36, usableModelMemoryGB: 27, freeDiskGB: 412, networkId: '3f9a1c0d5e7b2a46', networkName: null,
   speed: null, appVersion: '0.1.0',
 }
-const seed: MemberSeed = { uid: 'mira', displayName: 'Mira', machine, nodeId: 'a'.repeat(64), city: 'Lisbon' }
+const seed: MemberSeed = { uid: 'mira', displayName: 'Mira', machine, nodeId: 'a'.repeat(64), city: 'Lisbon', given: null }
 
 it('memberDocFrom picks exactly the six machine fields', () => {
   const member = {
@@ -45,6 +45,19 @@ it('memberDocFrom picks exactly the six machine fields', () => {
   expect(memberDocFrom(request, 'member')).toEqual({ ...member, city: null, role: 'member' })
 })
 
+it('memberDocFrom writes the amounts only when the seed has them', () => {
+  expect(memberDocFrom(seed, 'owner')).not.toHaveProperty('givenMemoryGB')
+  expect(memberDocFrom(seed, 'owner')).not.toHaveProperty('computePct')
+  expect(memberDocFrom({ ...seed, given: { memoryGB: 5.5, computePct: 80 } }, 'member'))
+    .toMatchObject({ givenMemoryGB: 5.5, computePct: 80 })
+})
+
+it('givenTotalGB is the tenths as GB, and a missing total is 0', () => {
+  expect(givenTotalGB({ givenTotalTenths: 228 })).toBe(22.8)
+  expect(givenTotalGB({ givenTotalTenths: 0 })).toBe(0)
+  expect(givenTotalGB({})).toBe(0)
+})
+
 it('subscribeMyLooms keeps emitting when one loom listener fails', () => {
   const cb = vi.fn()
   const onError = vi.fn()
@@ -57,8 +70,29 @@ it('subscribeMyLooms keeps emitting when one loom listener fails', () => {
 
   expect(onError).toHaveBeenCalledWith(denied)
   // A doc without `layout` (or `network`) reads as copies.
-  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio', layout: 'copies', id: 'LM-AAAA-1111' }, role: 'owner' }])
+  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio', layout: 'copies', id: 'LM-AAAA-1111' }, role: 'owner', member: { role: 'owner' } }])
 
   fake.loomListeners.get('looms/LM-AAAA-1111')?.next({ ...loomA, data: () => ({ name: 'Studio 2' }) })
-  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio 2', layout: 'copies', id: 'LM-AAAA-1111' }, role: 'owner' }])
+  expect(cb).toHaveBeenLastCalledWith([{ loom: { name: 'Studio 2', layout: 'copies', id: 'LM-AAAA-1111' }, role: 'owner', member: { role: 'owner' } }])
+})
+
+it('subscribeMyLooms re-emits the new member when my member doc changes', () => {
+  const cb = vi.fn()
+  subscribeMyLooms('mira', cb, { ctx: {} as DataContext })
+  fake.memberships([{ loomId: 'LM-CCCC-3333', member: { role: 'member' } }])
+  const listener = fake.loomListeners.get('looms/LM-CCCC-3333')
+  listener?.next({ exists: () => true, id: 'LM-CCCC-3333', data: () => ({ name: 'Lab' }) })
+  expect(cb.mock.lastCall?.[0][0].member).toEqual({ role: 'member' })
+
+  // The stamp lands: the loom hasn't changed, and the same listener stays.
+  const stamped = { role: 'member', givenMemoryGB: 5.5, computePct: 80 } as const
+  const emits = cb.mock.calls.length
+  fake.memberships([{ loomId: 'LM-CCCC-3333', member: stamped }])
+  expect(cb).toHaveBeenCalledTimes(emits + 1)
+  expect(cb.mock.lastCall?.[0][0].member).toEqual(stamped)
+  expect(fake.loomListeners.get('looms/LM-CCCC-3333')).toBe(listener)
+
+  // A later loom snapshot keeps the new member.
+  listener?.next({ exists: () => true, id: 'LM-CCCC-3333', data: () => ({ name: 'Lab 2' }) })
+  expect(cb.mock.lastCall?.[0][0]).toMatchObject({ loom: { name: 'Lab 2' }, member: stamped })
 })

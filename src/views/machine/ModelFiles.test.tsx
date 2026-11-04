@@ -18,7 +18,7 @@ const config = (o: Partial<ModelConfig> = {}): ModelConfig => ({
   memoryGB: 9.6, gpuCapPct: 80, runWhen: 'always', paused: false, updatedAt: Timestamp.fromMillis(0), ...o,
 })
 const my = (loom: Loom, o: Partial<MyLoom> = {}): MyLoom => ({
-  loom, role: 'member', model: loom.modelId === LARGE.id ? LARGE : SMALL, config: config(), runtime: null, ...o,
+  loom, role: 'member', model: loom.modelId === LARGE.id ? LARGE : SMALL, config: config(), member: null, runtime: null, ...o,
 })
 const GB = 1e9
 const file = (modelId: string, gb: number, complete = true): ModelFile => ({ modelId, bytes: gb * GB, complete })
@@ -47,9 +47,11 @@ it('lists each model with its looms and size, and totals them', () => {
     mine: [my(internetPublic, { runtime: run(internetPublic.id) }), my(privateLoom)],
     diskUsage: [file(SMALL.id, 5), file('old-model-7b', 4.4)],
   } })
-  expect(screen.getByRole('heading', { level: 2, name: 'Downloaded models' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { level: 2, name: 'Downloaded models' }).closest('.sec-head')).toHaveClass('sec-head--on')
   expect(screen.getByText('They stay on this machine until you delete them.')).toHaveClass('hint')
   const table = screen.getByRole('table')
+  expect(table).toHaveClass('tbl', 'tbl--glass')
+  expect(table.closest('.tblw')).toHaveClass('gl', 'gl--deep')
   expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Model', 'Used by', 'On disk', 'Actions'])
   expect(row('Qwen3 8B').cells[1]).toHaveTextContent('Translators’ Guild, Saturday Robotics Club (not on this machine)')
   expect(within(row('Qwen3 8B')).getByRole('link', { name: 'Translators’ Guild' })).toHaveAttribute('href', `#loom/${internetPublic.id}`)
@@ -89,7 +91,7 @@ it('Delete asks first, and Keep goes back', async () => {
   const button = screen.getByRole('button', { name: 'Delete Qwen3 8B' })
   await user.click(button)
   expect(button).toHaveAttribute('aria-expanded', 'true')
-  expect(screen.getByText('Delete Qwen3 8B? A loom that needs it downloads 5 GB again.').closest('.confirm')).toBeInTheDocument()
+  expect(screen.getByText('Delete Qwen3 8B? A loom that needs it downloads 5 GB again.').closest('.confirm')).toHaveClass('confirm--plain')
   expect(deleteModel).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Keep' }))
   expect(screen.queryByRole('button', { name: 'Keep' })).toBeNull()
@@ -126,7 +128,7 @@ it('a refused delete says to try again and the second try works', async () => {
   await user.click(screen.getByRole('button', { name: 'Delete Qwen3 8B' }))
   await user.click(screen.getByRole('button', { name: 'Delete model' }))
   const message = screen.getByText('Still in use by a loom. Try again in a moment.')
-  expect(message).toHaveClass('hint', 'is-warn')
+  expect(message).toHaveClass('hint', 'hint--warn')
   expect(announce).toHaveBeenCalledWith('Still in use by a loom. Try again in a moment.')
   expect(screen.getByRole('heading', { level: 2, name: 'Downloaded models' })).toHaveFocus()
   expect(reprobe).toHaveBeenCalledOnce()
@@ -146,7 +148,7 @@ it('any other failure names the model', async () => {
   const { user } = renderView(<ModelFiles freeDiskGB={412} />, { looms: { diskUsage: [file(SMALL.id, 5)], deleteModel } })
   await user.click(screen.getByRole('button', { name: 'Delete Qwen3 8B' }))
   await user.click(screen.getByRole('button', { name: 'Delete model' }))
-  expect(screen.getByText('Couldn’t delete Qwen3 8B. Try again.')).toHaveClass('hint', 'is-warn')
+  expect(screen.getByText('Couldn’t delete Qwen3 8B. Try again.')).toHaveClass('hint', 'hint--warn')
   expect(warn).toHaveBeenCalled()
 })
 

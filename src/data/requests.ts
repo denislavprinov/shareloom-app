@@ -1,11 +1,12 @@
 import {
   collection, collectionGroup, doc, getDoc, onSnapshot, query, runTransaction, serverTimestamp, setDoc, updateDoc, where,
-  type DocumentSnapshot, type Firestore,
+  type DocumentSnapshot, type Firestore, type Timestamp,
 } from 'firebase/firestore'
 import { mirrorAcl } from './acl'
 import { dataContext, type DataContext, type SubOpts, type Unsubscribe } from './context'
 import { DataError } from './errors'
 import { getLoom, memberDocFrom } from './looms'
+import { tenthsOf } from './members'
 import type { JoinRequest, JoinRequestDoc, LoomDoc } from './types'
 
 export const REREQUEST_AFTER_MS = 24 * 3600 * 1000
@@ -27,7 +28,8 @@ export function canRequestAgainAt(req: JoinRequestDoc | null): Date | null {
 
 /** Creates or re-opens `requests/{uid}` with one `setDoc`, after the checks and the loom's status. */
 export async function sendJoinRequest(
-  loomId: string, uid: string, r: Pick<JoinRequestDoc, 'displayName' | 'nodeId' | 'machine' | 'checks'>,
+  loomId: string, uid: string,
+  r: Pick<JoinRequestDoc, 'displayName' | 'nodeId' | 'machine' | 'checks'> & { offer?: JoinRequestDoc['offer'] },
   ctx: DataContext = dataContext(),
 ): Promise<void> {
   if (Object.values(r.checks).some((c) => c && !c.pass)) throw new DataError('checks-failed')
@@ -36,7 +38,7 @@ export async function sendJoinRequest(
   if (loom.status === 'closed') throw new DataError('loom-closed')
   await setDoc(requestRef(ctx.db, loomId, uid), {
     uid, ownerUid: loom.ownerUid, status: 'pending', displayName: r.displayName, nodeId: r.nodeId, machine: r.machine,
-    checks: r.checks, allPass: true, createdAt: serverTimestamp(), decidedAt: null,
+    checks: r.checks, allPass: true, createdAt: serverTimestamp(), decidedAt: null, ...(r.offer && { offer: r.offer }),
   })
 }
 
@@ -48,10 +50,17 @@ export async function declineJoinRequest(loomId: string, uid: string, ctx: DataC
   await updateDoc(requestRef(ctx.db, loomId, uid), { status: 'declined', decidedAt: serverTimestamp() })
 }
 
-/** One approval transaction: the request, the member doc and `memberCount + 1`, after re-reading the loom and request. */
-function approveOnce(loomId: string, uid: string, ctx: DataContext): Promise<void> {
+/** What the owner approves: `createdAt` is the request they saw, left out when they saw none. */
+type Approval = Pick<JoinRequest, 'uid'> & { createdAt?: Timestamp }
+
+/**
+ * One approval transaction: the request, the member doc with the request's offer, and the loom's `memberCount + 1` and
+ * total, after re-reading the loom and request. Both loom values are literals, so a stale loser is denied (see
+ * `approveJoinRequest`). A request re-sent since the owner saw it is `offer-changed`.
+ */
+function approveOnce(loomId: string, r: Approval, ctx: DataContext): Promise<void> {
   const loomDoc = loomRef(ctx.db, loomId)
-  const requestDoc = requestRef(ctx.db, loomId, uid)
+  const requestDoc = requestRef(ctx.db, loomId, r.uid)
   return runTransaction(ctx.db, async (tx) => {
     const loomSnap = await tx.get(loomDoc)
     const requestSnap = await tx.get(requestDoc)
@@ -60,23 +69,27 @@ function approveOnce(loomId: string, uid: string, ctx: DataContext): Promise<voi
     if (loom.status !== 'open') throw new DataError('loom-closed')
     const request = requestSnap.data() as JoinRequestDoc | undefined
     if (request?.status !== 'pending') throw new DataError('not-pending')
+    if (r.createdAt && !request.createdAt.isEqual(r.createdAt)) throw new DataError('offer-changed')
     if (loom.memberCount >= loom.cap) throw new DataError('loom-full')
     tx.update(requestDoc, { status: 'approved', decidedAt: serverTimestamp() })
-    tx.set(doc(ctx.db, 'looms', loomId, 'members', uid),
-      { ...memberDocFrom({ ...request, city: null }, 'member'), joinedAt: serverTimestamp() })
-    tx.update(loomDoc, { memberCount: loom.memberCount + 1 })
+    tx.set(doc(ctx.db, 'looms', loomId, 'members', r.uid),
+      { ...memberDocFrom({ ...request, city: null, given: request.offer ?? null }, 'member'), joinedAt: serverTimestamp() })
+    tx.update(loomDoc, {
+      memberCount: loom.memberCount + 1,
+      givenTotalTenths: (loom.givenTotalTenths ?? 0) + tenthsOf(request.offer?.memoryGB ?? 0),
+    })
   })
 }
 
 /**
- * Approves a pending request, then fires the `/acl` mirror. Two approvals racing for the last seat: the loser's commit
- * is refused with `permission-denied` (its `memberCount + 1` is stale) and not retried, so it is re-checked here:
- * `loom-full` when full, `not-pending` when the request was decided meanwhile, else one more attempt with a fresh count.
+ * Approves a pending request, then fires the `/acl` mirror. Two approvals racing: the loser's commit is refused with
+ * `permission-denied` (its `memberCount + 1` and total are stale) and not retried, so it is re-checked here: `loom-full`
+ * when full, `not-pending` when the request was decided meanwhile, else one more attempt with fresh values.
  */
-export async function approveJoinRequest(loomId: string, r: Pick<JoinRequest, 'uid'>, ctx: DataContext = dataContext()): Promise<void> {
+export async function approveJoinRequest(loomId: string, r: Approval, ctx: DataContext = dataContext()): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      await approveOnce(loomId, r.uid, ctx)
+      await approveOnce(loomId, r, ctx)
       break
     } catch (e) {
       if (!isDenied(e)) throw e

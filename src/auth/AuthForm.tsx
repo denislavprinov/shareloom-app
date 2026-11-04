@@ -12,6 +12,8 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { authErrorMessage } from './errors'
 import { signInWithGoogle } from './google'
 import { auth, isFirebaseConfigured } from '../lib/firebase'
+import { Icon } from '../components/Icon'
+import { Logo } from '../components/Logo'
 import { Segmented, type SegmentedOption } from '../components/Segmented'
 
 type Mode = 'signin' | 'signup' | 'reset'
@@ -29,19 +31,20 @@ const MIN_PASSWORD = 8
 /** Reset codes reported as success, so a reset never reveals whether (or how) an account exists. */
 const QUIET_RESET = new Set(['auth/user-not-found', 'auth/user-disabled'])
 
-const copy: Record<Mode, { title: string; lede: string; submit: string }> = {
+/** `title`: the heavy line, then the light one. */
+const copy: Record<Mode, { title: [string, string]; lede: string; submit: string }> = {
   signin: {
-    title: 'Welcome back',
+    title: ['Welcome', 'back'],
     lede: 'Sign in to manage your machines and looms.',
     submit: 'Sign in',
   },
   signup: {
-    title: 'Create your account',
+    title: ['Create your', 'account'],
     lede: 'Lend your machine to a loom and use its model for free.',
     submit: 'Create account',
   },
   reset: {
-    title: 'Reset your password',
+    title: ['Reset your', 'password'],
     lede: 'Enter your email and we’ll send you a link to choose a new one.',
     submit: 'Send reset link',
   },
@@ -52,7 +55,10 @@ const accountOptions: SegmentedOption<Mode>[] = [
   { value: 'signup', label: 'Create account' },
 ]
 
-/** The sign-in panel's contents: the Sign in / Create account switch, then the form for the mode. */
+/**
+ * The sign-in screen's two columns: the wordmark and the mode's title and lede, then the panel with the Sign in / Create
+ * account switch and the form. They live together because the title changes with the mode, and takes focus when it does.
+ */
 export function AuthForm() {
   const [mode, setMode] = useState<Mode>('signin')
   const [email, setEmail] = useState('')
@@ -172,27 +178,36 @@ export function AuthForm() {
     }
   }
 
-  const { title, lede, submit } = copy[mode]
+  const { title: [titleFirst, titleSecond], lede, submit } = copy[mode]
   const errorFor = (field: Field) => (message?.error && invalidField === field ? ids.message : undefined)
 
   return (
     <>
-      <Segmented
-        className="seg--inset"
-        label="Account"
-        value={mode === 'reset' ? 'signin' : mode}
-        options={accountOptions}
-        onChange={switchMode}
-      />
-      <div className="signin__body">
-        <h2 id="signin-title" ref={titleRef} tabIndex={-1}>
-          {title}
-        </h2>
-        <p className="lede">{lede}</p>
+      <div className="signin__left">
+        <span className="brand">
+          <Logo />
+        </span>
+        <div>
+          {/* The literal space keeps the name "Welcome back": a <br> adds none to it. */}
+          <h1 id="signin-title" className="display" ref={titleRef} tabIndex={-1}>
+            {titleFirst} <br />
+            <span className="dim">{titleSecond}</span>
+          </h1>
+          <p className="signin__lede">{lede}</p>
+        </div>
+      </div>
 
-        <form onSubmit={onSubmit} noValidate>
+      <main className="panel gl-light" aria-labelledby="signin-title">
+        <Segmented
+          label="Account"
+          value={mode === 'reset' ? 'signin' : mode}
+          options={accountOptions}
+          onChange={switchMode}
+        />
+
+        <form className="panel__b" onSubmit={onSubmit} noValidate>
           <div className="field">
-            <label htmlFor={ids.email}>Email</label>
+            <label className="label" htmlFor={ids.email}>Email</label>
             <input
               id={ids.email}
               ref={emailRef}
@@ -214,8 +229,8 @@ export function AuthForm() {
 
           {mode !== 'reset' && (
             <div className="field">
-              <label htmlFor={ids.password}>Password</label>
-              <div className="control">
+              <label className="label" htmlFor={ids.password}>Password</label>
+              <div className="pw">
                 <input
                   id={ids.password}
                   ref={passwordRef}
@@ -234,13 +249,12 @@ export function AuthForm() {
                 />
                 <button
                   type="button"
-                  className="eye"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   aria-pressed={showPassword}
                   aria-controls={ids.password}
                 >
-                  {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+                  <Icon name={showPassword ? 'eyeOff' : 'eye'} />
                 </button>
               </div>
               {mode === 'signup' && (
@@ -252,11 +266,11 @@ export function AuthForm() {
           )}
 
           {mode === 'signin' && (
-            <div className="row">
-              <label className="check">
+            <div className="row row--between">
+              <label className="chk">
                 <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-                <span className="box">
-                  <CheckIcon />
+                <span className="chk__b">
+                  <Icon name="check" size={13} bold />
                 </span>
                 Remember me
               </label>
@@ -266,28 +280,30 @@ export function AuthForm() {
             </div>
           )}
 
-          <div className="msgs" role="status">
+          <div role="status">
             {message && (
-              <p key={message.n} id={ids.message} className={message.error ? 'msg msg--error' : 'msg'}>
+              <p key={message.n} id={ids.message} className={message.error ? 'hint hint--warn' : 'hint'}>
                 {message.text}
               </p>
             )}
           </div>
 
           <button
-            className="btn btn--primary"
+            className="btn btn--ink"
+            style={{ justifyContent: 'space-between', minHeight: 48 }}
             type="submit"
             aria-disabled={submitting || undefined}
             aria-busy={submitting}
           >
             <span>{submit}</span>
-            <span className="arrow">{submitting ? <Spinner /> : <ArrowIcon />}</span>
+            {submitting ? <Spinner /> : <Icon name="arrow" />}
           </button>
           {mode !== 'reset' && (
             <>
               <div className="or">or</div>
               <button
-                className="btn btn--glass"
+                className="btn btn--line"
+                style={{ minHeight: 48 }}
                 type="button"
                 onClick={onGoogle}
                 aria-disabled={submitting || undefined}
@@ -304,46 +320,17 @@ export function AuthForm() {
             </button>
           )}
         </form>
-      </div>
+
+        {!isFirebaseConfigured && (
+          <p className="hint hint--warn">Firebase isn’t configured. Copy .env.example to .env.local.</p>
+        )}
+      </main>
     </>
   )
 }
 
 function Spinner() {
-  return <span className="spinner" aria-hidden="true" />
-}
-
-function ArrowIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M7 17 17 7M8 7h9v9" />
-    </svg>
-  )
-}
-
-function CheckIcon() {
-  return (
-    <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2.5 6.2 5 8.6 9.6 3.6" />
-    </svg>
-  )
-}
-
-function EyeIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  )
-}
-
-function EyeOffIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.6 6.6C3.9 8.4 2 12 2 12s3.6 7 10 7c1.8 0 3.4-.5 4.8-1.3M9.9 9.9a3 3 0 0 0 4.2 4.2" />
-    </svg>
-  )
+  return <span className="spin" aria-hidden="true" />
 }
 
 function GoogleIcon() {

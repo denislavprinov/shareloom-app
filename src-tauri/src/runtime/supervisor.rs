@@ -4,9 +4,9 @@
 //! the events.
 //!
 //! Per synced loom, in this order: the model (unknown → `error`), the allowlist and the transport
-//! modes (for every loom at once, before any runner), the gate (`paused`), the download (one task per
-//! model, shared by the looms that use it) and the runner. A loom that left the sync is stopped at
-//! once, without a drain, and its files stay.
+//! modes (for every loom at once, before any runner), the gate (`paused`, or waiting for room under
+//! the machine's limit), the download (one task per model, shared by the looms that use it) and the
+//! runner. A loom that left the sync is stopped at once, without a drain, and its files stay.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -39,7 +39,9 @@ use tokio_util::sync::CancellationToken;
 use super::EndpointInfo;
 use super::catalogue::{self, CatalogueModel};
 use super::endpoint::{self, PREFERRED_PORT, bind_with_fallback};
-use super::engine::{ENGINE_BUILD, Engine, EngineDevice, ensure_cuda_pack, wants_cuda_pack};
+use super::engine::{
+    ENGINE_BUILD, Engine, EngineDevice, ensure_cuda_pack, first_accelerator, wants_cuda_pack,
+};
 use super::gate::{self, Gate, PowerProbe as _, PowerState, SAMPLE_EVERY, SystemPower};
 use super::internet::{
     InternetRunner, LoadMeter, OwnServing, PeerLoads, PeerStatus, STATUS_POLL, SpawnServer, Target,
@@ -62,10 +64,12 @@ use super::transport::{
 };
 use super::types::{
     Layout, LoomState, LoomStatus, NetworkMode, RuntimeLoom, RuntimeStatus,
-    reasons::{DOWNLOAD_RETRY, NO_DISK, NOT_SERVING, UNKNOWN_MODEL},
+    reasons::{DOWNLOAD_RETRY, NO_DISK, NOT_SERVING, UNKNOWN_MODEL, WAITS_FOR_ROOM},
 };
 use super::usage::UsageBook;
 use crate::error::CommandError;
+use crate::machine::gpu::nvml_vram_gb;
+use crate::machine::probe::{gib_rounded, memory_limit_gb, usable_model_memory_gb};
 use crate::machine::{disk, identity};
 use crate::paths::AppPaths;
 
@@ -269,6 +273,8 @@ pub trait Deps: Send + Sync + 'static {
     /// The power and input-idle state. It makes system calls: the supervisor calls it on a
     /// blocking thread.
     fn power(&self) -> PowerState;
+    /// The most memory this machine's looms may take together.
+    fn memory_limit_gb(&self) -> f64;
     fn emit(&self, event: &'static str, payload: Value);
     /// A loom's entry stopped (it left the sync, or its network or layout changed), after its runner
     /// stopped and before a replacement runner is made. It runs under the `reconciling` lock: no
@@ -482,14 +488,63 @@ impl<D: Deps> Supervisor<D> {
         }
         self.cancel_unused_downloads(&looms);
         let power = *lock(&self.power);
-        join_all(looms.iter().map(|loom| self.reconcile_loom(loom, &power))).await;
+        let gates = self.plan_gates(&looms, &power);
+        join_all(
+            looms
+                .iter()
+                .map(|loom| self.reconcile_loom(loom, gates[&loom.loom_id])),
+        )
+        .await;
     }
 
-    async fn reconcile_loom(&self, loom: &RuntimeLoom, power: &PowerState) {
+    /// Every loom's gate: `decide`, then `admit` over the looms it lets run, so a loom past the
+    /// machine's limit waits. It keeps no state: what runs now is the looms whose last plan ran, and
+    /// a loom that left has no entry. A copy counts at the model's memory, a split at the person's
+    /// amount, and a loom with an unknown model takes no room.
+    fn plan_gates(&self, looms: &[RuntimeLoom], power: &PowerState) -> HashMap<String, Gate> {
+        let mut gates: HashMap<String, Gate> = looms
+            .iter()
+            .map(|loom| {
+                let gate = gate::decide(loom.config.paused, loom.config.run_when, power);
+                (loom.loom_id.clone(), gate)
+            })
+            .collect();
+        let admitted: HashSet<String> = lock(&self.looms)
+            .iter()
+            .filter(|(_, entry)| lock(&entry.plan).gate == Gate::Run)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let wants: Vec<(String, f64)> = looms
+            .iter()
+            .filter(|loom| gates[&loom.loom_id] == Gate::Run)
+            .filter_map(|loom| {
+                let model = self.model(&loom.model_id)?;
+                let gb = if loom.is_split() {
+                    loom.config.memory_gb
+                } else {
+                    model.memory_gb
+                };
+                Some((loom.loom_id.clone(), gb))
+            })
+            .collect();
+        let fits = gate::admit(self.deps.memory_limit_gb(), &admitted, &wants);
+        for (id, _) in &wants {
+            if !fits.contains(id) {
+                gates.insert(
+                    id.clone(),
+                    Gate::Pause {
+                        reason: Some(WAITS_FOR_ROOM),
+                    },
+                );
+            }
+        }
+        gates
+    }
+
+    async fn reconcile_loom(&self, loom: &RuntimeLoom, gate: Gate) {
         let Some(model) = self.model(&loom.model_id) else {
             return;
         };
-        let gate = gate::decide(loom.config.paused, loom.config.run_when, power);
         let ready = self.deps.model_ready(model);
         if !ready && gate == Gate::Run {
             self.ensure_download(model);
@@ -596,6 +651,13 @@ impl<D: Deps> Supervisor<D> {
         self.stale.store(true, Ordering::Relaxed);
         self.kick.notify_one();
         self.changed.notify_one();
+    }
+
+    /// The machine's limit changed: reconcile now, so a loom doesn't sit paused at the old limit until
+    /// the next sample.
+    fn limit_changed(&self) {
+        self.stale.store(true, Ordering::Relaxed);
+        self.kick.notify_one();
     }
 
     /// Emits `model://progress` at most every 250 ms per model, and always the last step.
@@ -746,11 +808,11 @@ impl<D: Deps> Supervisor<D> {
             return;
         };
         *lock(&self.power) = power;
-        let changed = lock(&self.desired).iter().any(|loom| {
-            self.entry_of(&loom.loom_id).is_some_and(|entry| {
-                lock(&entry.plan).gate
-                    != gate::decide(loom.config.paused, loom.config.run_when, &power)
-            })
+        let looms = lock(&self.desired).clone();
+        let gates = self.plan_gates(&looms, &power);
+        let changed = looms.iter().any(|loom| {
+            self.entry_of(&loom.loom_id)
+                .is_some_and(|entry| lock(&entry.plan).gate != gates[&loom.loom_id])
         });
         if changed || self.stale.load(Ordering::Relaxed) {
             self.reconcile().await;
@@ -1319,10 +1381,7 @@ async fn local_gpu(engine: &Engine) -> Option<String> {
             return None;
         }
     };
-    devices
-        .into_iter()
-        .find(EngineDevice::is_accelerator)
-        .map(|d| d.name)
+    first_accelerator(&devices).map(|d| d.name.clone())
 }
 
 /// A split loom runner's environment: the real tunnels (over the loom's transport `mode`), engine,
@@ -1473,6 +1532,8 @@ struct AppDeps {
     ctx: Arc<EngineCtx>,
     store: Arc<ModelStore>,
     emitter: Emitter,
+    /// The machine's memory limit in tenths of a GB, never 0.
+    limit_tenths: Arc<AtomicU64>,
 }
 
 impl Deps for AppDeps {
@@ -1592,6 +1653,10 @@ impl Deps for AppDeps {
         SystemPower.sample()
     }
 
+    fn memory_limit_gb(&self) -> f64 {
+        self.limit_tenths.load(Ordering::Relaxed) as f64 / 10.0
+    }
+
     fn emit(&self, event: &'static str, payload: Value) {
         (self.emitter)(event, payload);
     }
@@ -1605,6 +1670,58 @@ pub struct TestDirs {
     pub model_dir: PathBuf,
     pub log_dir: PathBuf,
     pub models: Vec<CatalogueModel>,
+    /// The machine's memory limit, so what a test syncs doesn't depend on the runner's RAM.
+    pub memory_limit_gb: f64,
+}
+
+/// Whether the GPU shares the RAM, as `gpu::detect` says without waiting for `system_profiler`.
+const UNIFIED_MEMORY: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// This machine's RAM, as the probe reports it.
+fn machine_ram_gb() -> f64 {
+    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    gib_rounded(sys.total_memory())
+}
+
+/// The machine's memory limit from the RAM and NVML alone, until the engine's device list answers:
+/// `gpu::detect` can block for 5 s, and until this is set a limit of 0 would pause every loom and
+/// release its head.
+fn seed_limit_tenths() -> u64 {
+    gate::tenths(usable_model_memory_gb(
+        machine_ram_gb(),
+        nvml_vram_gb(),
+        UNIFIED_MEMORY,
+    ))
+}
+
+/// Stores the limit; whether that changed it.
+fn store_limit(limit_tenths: &AtomicU64, gb: f64) -> bool {
+    let tenths = gate::tenths(gb);
+    limit_tenths.swap(tenths, Ordering::Relaxed) != tenths
+}
+
+/// Replaces the limit with the one from the engine's device list; whether that changed it. A failed
+/// list leaves the seed. Can take 60 s and holds a global lock, so `Runtime::start` never awaits it.
+async fn set_limit_from_engine(
+    engine: &Engine,
+    ram_gb: f64,
+    unified: bool,
+    limit_tenths: &AtomicU64,
+) -> bool {
+    match engine.devices().await {
+        Ok(devices) => {
+            let accel = first_accelerator(&devices);
+            store_limit(limit_tenths, memory_limit_gb(ram_gb, accel, unified, false))
+        }
+        Err(e) => {
+            log::warn!("engine devices: {e:#}");
+            false
+        }
+    }
 }
 
 /// Everything `wire` needs, from the app or a test.
@@ -1618,6 +1735,7 @@ struct Wiring {
     emitter: Emitter,
     dev_origin: Option<String>,
     spawn: Spawn,
+    limit_tenths: Arc<AtomicU64>,
 }
 
 /// The runtime as the commands see it: the supervisor, the local endpoint and the background work.
@@ -1676,6 +1794,7 @@ impl Runtime {
             spawn: |task| {
                 tauri::async_runtime::spawn(task);
             },
+            limit_tenths: Arc::new(AtomicU64::new(seed_limit_tenths())),
         };
         let secret = identity.secret_key;
         let runtime = wire(wiring, move |allow, inbound| {
@@ -1684,7 +1803,16 @@ impl Runtime {
         .await?;
         let sup = Arc::downgrade(&runtime.sup);
         let stop = runtime.stop.child_token();
-        tauri::async_runtime::spawn(fetch_cuda_pack(engine, data_dir, sup, stop));
+        tauri::async_runtime::spawn(fetch_cuda_pack(engine.clone(), data_dir, sup.clone(), stop));
+        let limit_tenths = runtime.sup.deps.limit_tenths.clone();
+        let ram_gb = machine_ram_gb();
+        tauri::async_runtime::spawn(async move {
+            if set_limit_from_engine(&engine, ram_gb, UNIFIED_MEMORY, &limit_tenths).await
+                && let Some(sup) = sup.upgrade()
+            {
+                sup.limit_changed();
+            }
+        });
         Ok(runtime)
     }
 
@@ -1717,6 +1845,7 @@ impl Runtime {
             spawn: |task| {
                 tokio::spawn(task);
             },
+            limit_tenths: Arc::new(AtomicU64::new(gate::tenths(dirs.memory_limit_gb))),
         };
         let relay = relay.unwrap_or_else(iroh_relay_url);
         wire(wiring, move |allow, inbound| {
@@ -1736,6 +1865,19 @@ impl Runtime {
 
     pub fn endpoint_info(&self) -> EndpointInfo {
         self.info.clone()
+    }
+
+    /// The engine's devices (`Engine::devices`): cached once it has succeeded, and a failure is tried
+    /// again on the next call.
+    pub async fn engine_devices(&self) -> anyhow::Result<Vec<EngineDevice>> {
+        self.sup.deps.ctx.engine.devices().await
+    }
+
+    /// Sets the machine's limit from a probe that read the device list; a change applies at once.
+    pub fn set_memory_limit(&self, gb: f64) {
+        if store_limit(&self.sup.deps.limit_tenths, gb) {
+            self.sup.limit_changed();
+        }
     }
 
     /// The runtime's iroh transport.
@@ -1847,6 +1989,7 @@ async fn wire(
         ctx: ctx.clone(),
         store,
         emitter: w.emitter,
+        limit_tenths: w.limit_tenths,
     };
     let sup = Supervisor::new(
         deps,
@@ -2149,6 +2292,7 @@ mod tests {
         power: PowerState,
         /// Its runners serve while the model isn't ready.
         serve_unready: bool,
+        limit_tenths: Arc<AtomicU64>,
     }
 
     impl FakeDeps {
@@ -2254,6 +2398,10 @@ mod tests {
             self.power
         }
 
+        fn memory_limit_gb(&self) -> f64 {
+            self.limit_tenths.load(Ordering::Relaxed) as f64 / 10.0
+        }
+
         fn emit(&self, event: &'static str, payload: Value) {
             record(&self.record).events.push((event, payload));
         }
@@ -2263,7 +2411,14 @@ mod tests {
         sup: Arc<Supervisor<FakeDeps>>,
         record: Shared,
         models: PathBuf,
+        limit_tenths: Arc<AtomicU64>,
         _dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn set_limit(&self, gb: f64) {
+            self.limit_tenths.store(gate::tenths(gb), Ordering::Relaxed);
+        }
     }
 
     /// `ready` models are on disk; `probes` are the nodes `Call` reports admission for.
@@ -2286,6 +2441,8 @@ mod tests {
         }
         let record = Shared::default();
         let allow: SharedAllowlist = Arc::new(RwLock::new(Allowlist::default()));
+        // Above any looms' total here, until a test sets its own.
+        let limit_tenths = Arc::new(AtomicU64::new(gate::tenths(1000.0)));
         let deps = FakeDeps {
             dir: models.clone(),
             record: record.clone(),
@@ -2293,6 +2450,7 @@ mod tests {
             probes,
             power,
             serve_unready,
+            limit_tenths: limit_tenths.clone(),
         };
         let sup = Supervisor::new(
             deps,
@@ -2305,6 +2463,7 @@ mod tests {
             sup,
             record,
             models,
+            limit_tenths,
             _dir: dir,
         }
     }
@@ -2375,6 +2534,286 @@ mod tests {
 
     fn file_exists(dir: &Path, model_id: &str) -> bool {
         dir.join(format!("{model_id}.gguf")).is_file()
+    }
+
+    const WAITING: Gate = Gate::Pause {
+        reason: Some(WAITS_FOR_ROOM),
+    };
+
+    fn applies(r: &Shared) -> usize {
+        record(r)
+            .calls
+            .iter()
+            .filter(|c| matches!(c, Call::Apply { .. }))
+            .count()
+    }
+
+    #[test]
+    fn admit_counts_a_copy_at_model_memory() {
+        let f = fixture(&[GPT], vec![], PowerState::default());
+        // The model's 13.6 GB, not the config's 16.
+        let copy = [loom(
+            LOOM_A,
+            NetworkMode::Internet,
+            Layout::Copies,
+            GPT,
+            vec![],
+        )];
+        let power = PowerState::default();
+
+        f.set_limit(14.0);
+        assert_eq!(f.sup.plan_gates(&copy, &power)[LOOM_A], Gate::Run);
+        f.set_limit(13.5);
+        assert_eq!(f.sup.plan_gates(&copy, &power)[LOOM_A], WAITING);
+    }
+
+    #[test]
+    fn admit_counts_a_split_at_its_amount() {
+        let f = fixture(&[GPT], vec![], PowerState::default());
+        // The config's 16 GB, not the model's 13.6.
+        let split = [loom(LOOM_A, NetworkMode::Lan, Layout::Split, GPT, vec![])];
+        let power = PowerState::default();
+
+        f.set_limit(16.0);
+        assert_eq!(f.sup.plan_gates(&split, &power)[LOOM_A], Gate::Run);
+        f.set_limit(15.9);
+        assert_eq!(f.sup.plan_gates(&split, &power)[LOOM_A], WAITING);
+    }
+
+    #[test]
+    fn an_unknown_model_takes_no_room() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.set_limit(16.0);
+        let looms = [
+            loom(
+                LOOM_A,
+                NetworkMode::Lan,
+                Layout::Split,
+                "no-such-model",
+                vec![],
+            ),
+            loom(LOOM_B, NetworkMode::Lan, Layout::Split, QWEN, vec![]),
+        ];
+
+        let gates = f.sup.plan_gates(&looms, &PowerState::default());
+        assert_eq!(gates[LOOM_B], Gate::Run);
+    }
+
+    #[test]
+    fn a_gated_off_loom_keeps_its_reason_and_takes_no_room() {
+        let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
+        f.set_limit(16.0);
+        let mut on_battery = loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]);
+        on_battery.config.run_when = RunWhen::PluggedIn;
+        let looms = [
+            on_battery,
+            paused(loom(LOOM_B, NetworkMode::Lan, Layout::Split, QWEN, vec![])),
+            loom("LM-CCCC-CCCC", NetworkMode::Lan, Layout::Split, GPT, vec![]),
+        ];
+        let power = PowerState {
+            on_battery: Some(true),
+            idle_secs: None,
+        };
+
+        let gates = f.sup.plan_gates(&looms, &power);
+        assert_eq!(
+            gates[LOOM_A],
+            Gate::Pause {
+                reason: Some(ON_BATTERY)
+            }
+        );
+        assert_eq!(gates[LOOM_B], Gate::Pause { reason: None });
+        assert_eq!(gates["LM-CCCC-CCCC"], Gate::Run);
+    }
+
+    #[tokio::test]
+    async fn loom_past_the_limit_waits_then_starts_when_one_pauses() {
+        let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
+        f.set_limit(20.0);
+        let a = loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]);
+        let b = loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![]);
+        let waits = (LoomState::Paused, Some(WAITS_FOR_ROOM.to_owned()));
+
+        f.sup.sync(vec![a.clone(), b.clone()]).await;
+        assert_eq!(states(&f.sup), [(LoomState::Serving, None), waits.clone()]);
+        assert!(record(&f.record).calls.contains(&Call::Apply {
+            loom: LOOM_B.into(),
+            gate: WAITING,
+            ready: true,
+            admitted: vec![],
+        }));
+
+        f.sup.sync(vec![paused(a.clone()), b.clone()]).await;
+        assert_eq!(
+            states(&f.sup),
+            [(LoomState::Paused, None), (LoomState::Serving, None)]
+        );
+
+        // Resumed, it waits: the loom running now keeps its place.
+        f.sup.sync(vec![a, b]).await;
+        assert_eq!(states(&f.sup), [waits, (LoomState::Serving, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_loom_downloads_nothing_until_it_fits() {
+        let f = fixture(&[QWEN], vec![], PowerState::default());
+        f.set_limit(20.0);
+        let a = loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]);
+        let b = loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![]);
+
+        f.sup.sync(vec![a.clone(), b.clone()]).await;
+        settle().await;
+        assert!(record(&f.record).downloads.is_empty());
+
+        f.sup.sync(vec![paused(a), b]).await;
+        settle().await;
+        assert_eq!(record(&f.record).downloads, [GPT]);
+        assert_eq!(
+            states(&f.sup),
+            [(LoomState::Paused, None), (LoomState::Downloading, None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_loom_that_left_frees_its_room() {
+        let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
+        f.set_limit(20.0);
+        let a = loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]);
+        let b = loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![]);
+
+        f.sup.sync(vec![a, b.clone()]).await;
+        f.sup.sync(vec![b]).await;
+        assert_eq!(states(&f.sup), [(LoomState::Serving, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_loom_doesnt_reconcile_every_sample() {
+        let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
+        f.set_limit(20.0);
+        f.sup
+            .sync(vec![
+                loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]),
+                loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![]),
+            ])
+            .await;
+        let before = applies(&f.record);
+
+        f.sup.sample_power().await;
+        f.sup.sample_power().await;
+
+        assert_eq!(applies(&f.record), before, "no extra Apply");
+    }
+
+    #[tokio::test]
+    async fn a_new_limit_takes_effect_at_the_next_sample() {
+        let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
+        f.set_limit(20.0);
+        f.sup
+            .sync(vec![
+                loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]),
+                loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![]),
+            ])
+            .await;
+
+        f.set_limit(40.0);
+        f.sup.sample_power().await;
+        assert_eq!(
+            states(&f.sup),
+            [(LoomState::Serving, None), (LoomState::Serving, None)]
+        );
+
+        f.set_limit(20.0);
+        f.sup.sample_power().await;
+        assert_eq!(
+            states(&f.sup),
+            [
+                (LoomState::Serving, None),
+                (LoomState::Paused, Some(WAITS_FOR_ROOM.to_owned()))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_limit_reconciles_at_once() {
+        let f = fixture(&[QWEN, GPT], vec![], PowerState::default());
+        f.set_limit(20.0);
+        f.sup
+            .sync(vec![
+                loom(LOOM_A, NetworkMode::Lan, Layout::Split, QWEN, vec![]),
+                loom(LOOM_B, NetworkMode::Lan, Layout::Split, GPT, vec![]),
+            ])
+            .await;
+        let stop = CancellationToken::new();
+        tokio::spawn(on_change(f.sup.clone(), stop.clone()));
+
+        f.set_limit(40.0);
+        f.sup.limit_changed();
+        // No sample runs here: only the kick can reconcile.
+        for _ in 0..200 {
+            settle().await;
+            if states(&f.sup) == [(LoomState::Serving, None), (LoomState::Serving, None)] {
+                break;
+            }
+        }
+        stop.cancel();
+        assert_eq!(
+            states(&f.sup),
+            [(LoomState::Serving, None), (LoomState::Serving, None)]
+        );
+    }
+
+    #[test]
+    fn the_seed_limit_is_never_zero() {
+        assert!(seed_limit_tenths() > 0);
+    }
+
+    /// An engine whose `llama-server` lists one 8 GiB card, and whose files aren't real otherwise.
+    #[cfg(unix)]
+    fn listing_engine(dir: &Path) -> Engine {
+        use std::os::unix::fs::PermissionsExt;
+
+        let server = dir.join("llama-server");
+        std::fs::write(
+            &server,
+            "#!/bin/sh\n\
+             echo 'Available devices:'\n\
+             echo '  Vulkan0: Fake (8192 MiB, 8000 MiB free)'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Engine {
+            server,
+            rpc: dir.join("rpc-server"),
+            lib_dir: dir.to_owned(),
+            backend: "vulkan".into(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn limit_follows_the_engine_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = listing_engine(dir.path());
+
+        // The seed a 16 GB CPU PC starts with.
+        let limit = AtomicU64::new(96);
+        assert!(set_limit_from_engine(&engine, 16.0, false, &limit).await);
+        assert_eq!(limit.load(Ordering::Relaxed), 80);
+        // The same value again isn't a change, so nothing reconciles for it.
+        assert!(!set_limit_from_engine(&engine, 16.0, false, &limit).await);
+        assert_eq!(limit.load(Ordering::Relaxed), 80);
+
+        let missing = Engine {
+            server: dir.path().join("no-such-server"),
+            ..engine
+        };
+        let limit = AtomicU64::new(96);
+        assert!(!set_limit_from_engine(&missing, 16.0, false, &limit).await);
+        assert_eq!(
+            limit.load(Ordering::Relaxed),
+            96,
+            "a failed list leaves the seed"
+        );
     }
 
     #[tokio::test]

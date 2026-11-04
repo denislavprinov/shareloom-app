@@ -7,7 +7,7 @@ import { subscribeMyLooms } from '../data/looms'
 import { subscribeOwnerPendingRequests } from '../data/requests'
 import { ensureUserDoc } from '../data/users'
 import { clearMocks, mockCommands } from '../ipc/mocks'
-import { internetPublic, requests } from '../views/common/fixtures'
+import { internetPublic, members, requests } from '../views/common/fixtures'
 import { SignedInShell } from './SignedInShell'
 
 // Every data export the providers, the background hooks and the views call: a factory without one throws
@@ -29,6 +29,7 @@ vi.mock('../data/acl', () => ({ reconcileAcl: vi.fn(), subscribeAcl: vi.fn(() =>
 vi.mock('../data/looms', () => ({
   subscribeMyLooms: sub(1, []), subscribePublicLooms: sub(0, []), subscribeLoom: sub(1, null),
   getLoom: vi.fn(async () => null), createLoom: write(), updateLoom: write(), transferOwnership: write(), closeLoom: write(),
+  stampGiven: write(),
 }))
 vi.mock('../data/requests', () => ({
   subscribeMyPendingRequests: sub(1, []), subscribeOwnerPendingRequests: sub(1, []), subscribePendingRequests: sub(1, []),
@@ -95,6 +96,10 @@ describe('SignedInShell', () => {
   it('shows the verify-email banner for unverified password users', async () => {
     const { rerender } = render(<SignedInShell user={userOf({ emailVerified: false, providerData: [{ providerId: 'password' }] as User['providerData'] })} />)
     expect(screen.getByText(BANNER)).toBeInTheDocument()
+    // A solid row under the bar, not a line in the view.
+    expect(screen.getByText(BANNER).closest('.topbar')).not.toBeNull()
+    expect(screen.getByText(BANNER)).toHaveClass('topbar__note')
+    expect(screen.getByRole('main')).not.toContainElement(screen.getByText(BANNER))
 
     rerender(<SignedInShell user={userOf({ emailVerified: true, providerData: [{ providerId: 'password' }] as User['providerData'] })} />)
     expect(screen.queryByText(BANNER)).toBeNull()
@@ -104,9 +109,21 @@ describe('SignedInShell', () => {
     await waitFor(() => expect(reconcileAcl).toHaveBeenCalled())
   })
 
-  it('shows my looms count, the requests waiting and this machine in the sidebar', async () => {
+  it('the shell is the one .app root, with the bar and the view straight inside it', async () => {
+    history.replaceState(null, '', '#discover')
+    render(<SignedInShell user={userOf()} />)
+    const shell = document.querySelector('.shell')
+    expect(shell).toHaveClass('app')
+    expect(shell).not.toHaveClass('shell--over')
+    expect(document.querySelectorAll('.app')).toHaveLength(1)
+    expect(document.querySelector('.topbar')!.parentElement).toBe(shell)
+    expect(document.querySelector('.view')!.parentElement).toBe(screen.getByRole('main'))
+    await waitFor(() => expect(reconcileAcl).toHaveBeenCalled())
+  })
+
+  it('shows my looms count, the requests waiting and this machine in the top bar', async () => {
     vi.mocked(subscribeMyLooms).mockImplementationOnce((_uid, cb) => {
-      cb([{ loom: internetPublic, role: 'owner' }])
+      cb([{ loom: internetPublic, role: 'owner', member: members[1] }])
       return () => {}
     })
     vi.mocked(subscribeOwnerPendingRequests).mockImplementationOnce((_uid, cb) => {
@@ -116,7 +133,7 @@ describe('SignedInShell', () => {
     render(<SignedInShell user={userOf()} />)
     // The count joins the link's name, hence the prefix match.
     const link = screen.getByRole('link', { name: /^My looms/ })
-    expect(link.querySelector('.nav__count')).toHaveTextContent('1')
+    expect(link.querySelector('.nav__n')).toHaveTextContent('1')
     expect(within(link).getByLabelText('1 join requests waiting')).toHaveTextContent('1')
     expect(await screen.findByRole('link', { name: 'Mira’s MacBook Pro · Online' })).toHaveAttribute('href', '#machine')
   })

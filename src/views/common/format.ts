@@ -1,7 +1,7 @@
 // Text for numbers, dates, devices and keys, as the mockup writes them.
 import type { MachineSnapshot } from '../../data/types'
 
-export { gbText, orList, osName } from '../../checks/evaluate'
+export { gbText, orList, osName } from '../../checks/text'
 
 const MIN = 60_000
 const HOUR = 60 * MIN

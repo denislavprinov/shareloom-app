@@ -2,14 +2,13 @@
 // requests. Node-safe (the flow test runs in `node`): no React, Testing Library or IPC mock imports.
 // Every snapshot passes firestore.rules; names and numbers are illustrative.
 import { Timestamp } from 'firebase/firestore'
-import { modelById, type CatalogueModel } from '../../catalogue/catalogue'
-import { evaluateChecks } from '../../checks/evaluate'
-import type { JoinRequest, Loom, MachineSnapshot, Member, Minimums } from '../../data/types'
+import { catalogue, modelById, type CatalogueModel } from '../../catalogue/catalogue'
+import { evaluateFit } from '../../checks/fit'
+import type { JoinRequest, Loom, MachineSnapshot, Member } from '../../data/types'
 
 const at = Timestamp.fromMillis(Date.UTC(2026, 9, 31, 9, 12))
 const created = Timestamp.fromMillis(Date.UTC(2026, 9, 1, 12, 0))
 const NETWORK_ID = '3f9a1c0d5e7b2a46'
-const ALL_OS: Minimums['os'] = ['macos', 'windows', 'linux']
 
 /** The mockup's machine: `sampleProbe` plus `sampleSpeed` (src/ipc/mocks.ts), copied, not imported. */
 export const apple36: MachineSnapshot = {
@@ -46,25 +45,21 @@ export const cpu16: MachineSnapshot = {
 /** Two real catalogue entries (the rules accept only catalogue IDs): the smallest, and the largest, for lan splits. */
 export const models: CatalogueModel[] = [modelById('qwen3-8b-q4km')!, modelById('qwen3-32b-q8')!]
 
-const internetMinimums: Minimums = {
-  cpuCores: 8, gpu: 'vram', vramGB: 16, ramGB: 32, os: ALL_OS, downMbps: 100, upMbps: 20, latencyMs: 100,
-}
-const lanMinimums: Minimums = {
-  cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, os: ALL_OS, downMbps: null, upMbps: null, latencyMs: null,
-}
+/** Every catalogue model, in catalogue order. */
+export const allModels: CatalogueModel[] = catalogue
 
 const loom = (l: Omit<Loom, 'status' | 'createdAt' | 'updatedAt'>): Loom => ({ ...l, status: 'open', createdAt: created, updatedAt: created })
 
 export const internetPublic: Loom = loom({
   id: 'LM-T4GN-8RVA', name: 'Translators’ Guild', description: 'First drafts and terminology checks.',
   modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies', visibility: 'public', cap: 12, memberCount: 2,
-  minimums: internetMinimums, ownerUid: 'u-sofia', ownerName: 'Sofia Marchetti',
+  ownerUid: 'u-sofia', ownerName: 'Sofia Marchetti',
 })
 
 export const lanPublic: Loom = loom({
   id: 'LM-F3BA-6PKW', name: 'Kreuzberg Flatshare', description: 'A home server for the flat.',
   modelId: 'qwen3-32b-q8', network: 'lan', layout: 'split', visibility: 'public', cap: 6, memberCount: 3,
-  minimums: lanMinimums, ownerUid: 'u-lena', ownerName: 'Lena Vogel',
+  ownerUid: 'u-lena', ownerName: 'Lena Vogel',
 })
 
 /**
@@ -78,14 +73,13 @@ export const splitPublic: Loom = {
 export const privateLoom: Loom = loom({
   id: 'LM-R8WD-5KTP', name: 'Saturday Robotics Club', description: 'Build logs, parts lists, Arduino help.',
   modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies', visibility: 'private', cap: 8, memberCount: 4,
-  minimums: { ...internetMinimums, cpuCores: 4, gpu: 'none', vramGB: null, ramGB: 16, downMbps: 50, upMbps: 10, latencyMs: 150 },
   ownerUid: 'u-tobias', ownerName: 'Tobias Klein',
 })
 
 export const fullLoom: Loom = loom({
   id: 'LM-Q3NE-6TXN', name: 'Indie Game Writers', description: 'Dialogue, quests and lore checks.',
   modelId: 'qwen3-8b-q4km', network: 'internet', layout: 'copies', visibility: 'public', cap: 4, memberCount: 4,
-  minimums: { ...internetMinimums, ramGB: 16 }, ownerUid: 'u-elena', ownerName: 'Elena Petrova',
+  ownerUid: 'u-elena', ownerName: 'Elena Petrova',
 })
 
 const memberMachine = ({ name, os, cpuModel, gpuModel, ramGB, usableModelMemoryGB }: MachineSnapshot): Member['machine'] =>
@@ -118,9 +112,8 @@ export const requests: JoinRequest[] = [
     uid: 'u-clara', loomId: internetPublic.id, ownerUid: internetPublic.ownerUid, status: 'pending',
     displayName: 'Clara Neumann', nodeId: 'c4a8e2f60b1d3c5e7a9b0d2f4e6a8c0b1d3e5f7a9c0e2b4d6f8a0c1e3b5d7f9a',
     machine: clara,
-    checks: evaluateChecks({
-      network: 'internet', layout: 'copies', minimums: internetMinimums, model: models[0], machine: clara, modelOnDiskGB: 0,
-      sameNetwork: null,
+    checks: evaluateFit({
+      network: 'internet', layout: 'copies', model: models[0], machine: clara, modelOnDiskGB: 0, sameNetwork: null, giveGB: models[0].memoryGB,
     }).checks,
     allPass: true, createdAt: at, decidedAt: null,
   },

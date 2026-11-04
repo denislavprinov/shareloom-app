@@ -5,10 +5,10 @@ import { modelById, type CatalogueModel } from '../../catalogue/catalogue'
 import { subscribeConfigs } from '../../data/configs'
 import { getLoom, subscribeMyLooms } from '../../data/looms'
 import { subscribeMyPendingRequests, subscribeOwnerPendingRequests } from '../../data/requests'
-import type { JoinRequest, Loom, ModelConfig, RuntimeStatus } from '../../data/types'
+import type { JoinRequest, Loom, Member, ModelConfig, RuntimeStatus } from '../../data/types'
 import { modelDelete, modelDiskUsage, onModelProgress, onRuntimeStatus, runtimeStatus, type ModelFile } from '../../ipc/commands'
 
-export interface MyLoom { loom: Loom; role: 'owner' | 'member'; model: CatalogueModel | undefined; config: ModelConfig | null; runtime: RuntimeStatus['looms'][number] | null }
+export interface MyLoom { loom: Loom; role: 'owner' | 'member'; model: CatalogueModel | undefined; config: ModelConfig | null; member: Member | null; runtime: RuntimeStatus['looms'][number] | null }
 export interface LoomsState {
   ready: boolean
   configsReady: boolean                                  // first subscribeConfigs snapshot for this machineId arrived
@@ -27,7 +27,7 @@ export interface LoomsState {
 // oxlint-disable-next-line react/only-export-components
 export const LoomsContext = createContext<LoomsState | null>(null)
 
-type Membership = { loom: Loom; role: MyLoom['role'] }
+type Membership = { loom: Loom; role: MyLoom['role']; member: Member }
 
 const warn = (what: string) => (e: unknown) => console.warn(`${what} failed`, e)
 
@@ -125,8 +125,8 @@ function Looms({ uid, machineId, children }: { uid: string; machineId: string | 
   const byLoom = configsReady ? configs?.byLoom : undefined
 
   const mine = useMemo(
-    () => (memberships ?? []).map(({ loom, role }): MyLoom => ({
-      loom, role, model: modelById(loom.modelId), config: byLoom?.[loom.id] ?? null,
+    () => (memberships ?? []).map(({ loom, role, member }): MyLoom => ({
+      loom, role, model: modelById(loom.modelId), config: byLoom?.[loom.id] ?? null, member,
       runtime: status?.looms.find((r) => r.loomId === loom.id) ?? null,
     })).sort(ownerFirstThenName),
     [memberships, byLoom, status],
