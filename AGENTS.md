@@ -42,6 +42,7 @@ pressure at 80%, and an old app beside a new one).
 npm install
 cp .env.example .env.local   # works as is against production; add VITE_USE_EMULATORS=1 for the emulators
 npm run tauri dev            # the desktop app on the Vite dev server (port 1420)
+npm run dev:mac              # macOS: the same, after fixing PATH for the pinned Rust (Homebrew's `rust` shadows rustup), nvm's .nvmrc, .env.local, npm install and the sidecars
 npm test                     # unit tests (Vitest project `unit`, jsdom)
 npm run test:emulator        # rules and data layer tests on the Firebase emulators
 npm run emulators            # Auth, Firestore and RTDB emulators for local dev (VITE_USE_EMULATORS=1)
