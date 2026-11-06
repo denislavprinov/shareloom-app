@@ -50,16 +50,11 @@ const CRASH_RESPLITS: u32 = 2;
 const THROTTLE_EVERY: Duration = Duration::from_millis(250);
 const HELLO_V: u8 = 1;
 
-/// A worker whose tunnel isn't open within this long is left out of the split: 10 s on a lan; 7 min
-/// for a split internet loom, whose worker answers the `Hello` only after it pre-seeded (the 30 s
-/// dial plus the 6 min RPC `reply_timeout`).
-pub fn tunnel_timeout(split_internet: bool) -> Duration {
-    if split_internet {
-        Duration::from_secs(7 * 60)
-    } else {
-        Duration::from_secs(10)
-    }
-}
+/// A worker whose tunnel isn't open within this long is left out of the split: 7 min, lan or
+/// internet, because a worker answers the `Hello` only after it pre-seeded (the dial, 10 s on a lan
+/// or 30 s over the internet, plus the 6 min RPC `reply_timeout`). A worker that is gone fails
+/// sooner: its dial or its connection's 60 s idle timeout ends the wait.
+const TUNNEL_TIMEOUT: Duration = Duration::from_secs(7 * 60);
 
 /// `--rpc … --list-devices` reaches every worker through its tunnel: 30 s on a lan; 120 s for a split
 /// internet loom, where it handshakes every worker over relay round trips.
@@ -84,10 +79,10 @@ pub fn traffic_window(split_internet: bool) -> Duration {
 
 /// A worker whose assignment's pipes all stayed closed this long isn't used by its head (it went
 /// short, ran alone, or split without it): long enough for a head's reload between two
-/// `llama-server`s, i.e. the debounce, the tunnels and the device listing (45 s on a lan, 9 min 5 s
-/// for a split internet loom).
+/// `llama-server`s, i.e. the debounce, the tunnels and the device listing (7 min 35 s on a lan,
+/// 9 min 5 s for a split internet loom).
 fn head_gone_after(split_internet: bool) -> Duration {
-    DEBOUNCE + tunnel_timeout(split_internet) + rpc_list_timeout(split_internet)
+    DEBOUNCE + TUNNEL_TIMEOUT + rpc_list_timeout(split_internet)
 }
 /// Memory amounts are tenths of a GB; differences below this are rounding.
 const GB_EPSILON: f64 = 1e-6;
@@ -587,7 +582,8 @@ pub trait LanEnv: Send + Sync {
     /// The ready model file, `<model_dir>/<modelId>.gguf`.
     fn model_path(&self, model: &CatalogueModel) -> PathBuf;
     /// Pre-seeds the engine's tensor cache with `set`'s tensors from this machine's copy of `model`, so
-    /// the head doesn't upload them (a split internet loom's worker, before it answers the `Hello`).
+    /// the head doesn't upload them (a split loom's worker, lan or internet, before it answers the
+    /// `Hello`).
     fn preseed(
         &self,
         model: &CatalogueModel,
@@ -1100,9 +1096,10 @@ impl<E: LanEnv + 'static> LanRunner<E> {
 
     /// A stream from the loom's head (the transport checked who sent it): records `hello.layers`, then
     /// pipes the stream to the local `rpc-server` until it closes. `Err(NOT_SERVING)` before any reply
-    /// while paused or without a ready `rpc-server`. A split internet loom's worker pre-seeds an
-    /// assignment's layers before it answers (once per layer set); a standby notice is answered and
-    /// ends there. The future doesn't borrow the runner, so a long-lived stream never holds it.
+    /// while paused or without a ready `rpc-server`. A worker, lan or split internet, pre-seeds an
+    /// assignment's layers before it answers (once per layer set), so the head doesn't upload them; a
+    /// standby notice is answered and ends there. The future doesn't borrow the runner, so a
+    /// long-lived stream never holds it.
     pub fn on_rpc_stream(
         &self,
         hello: Hello,
@@ -1123,7 +1120,7 @@ impl<E: LanEnv + 'static> LanRunner<E> {
                 Some(worker) if working && worker.health == Proc::Ready => {
                     let assigned = hello.layers.is_some() || hello.output;
                     let seed = match &state.model {
-                        Some(model) if state.split_internet && assigned => {
+                        Some(model) if assigned => {
                             worker.standby = false;
                             worker.layers = hello.layers;
                             worker.output = hello.output;
@@ -1324,8 +1321,8 @@ struct Reload {
 }
 
 impl Reload {
-    /// The layers llama.cpp gives each of `n` workers of a split internet loom under `plan`: worker `i`
-    /// is `-dev` device `i`, after the head's GPU when it has one.
+    /// The layers llama.cpp gives each of `n` workers under `plan`: worker `i` is `-dev` device `i`,
+    /// after the head's GPU when it has one.
     fn worker_sets(&self, plan: &SplitPlan, head_has_gpu: bool, n: usize) -> Vec<LayerSet> {
         (0..n)
             .map(|i| {
@@ -1684,8 +1681,7 @@ fn tell_standby<E: LanEnv + 'static>(
         };
         tokio::spawn(async move {
             let name = &member.machine_id;
-            // Only a split internet loom has standbys.
-            let timeout = tunnel_timeout(true);
+            let timeout = TUNNEL_TIMEOUT;
             match tokio::time::timeout(timeout, env.open_tunnel(&member.peer, hello)).await {
                 Ok(Ok(port)) => {
                     env.close_tunnel(port);
@@ -1737,10 +1733,7 @@ async fn any_accepts<E: LanEnv + 'static>(
             output: false,
             standby: false,
         };
-        tokio::time::timeout(
-            tunnel_timeout(job.split_internet),
-            env.open_tunnel(&worker.peer, hello),
-        )
+        tokio::time::timeout(TUNNEL_TIMEOUT, env.open_tunnel(&worker.peer, hello))
     });
     let mut accepted = false;
     for (worker, opened) in workers.iter().zip(join_all(probes).await) {
@@ -1759,7 +1752,7 @@ async fn any_accepts<E: LanEnv + 'static>(
 }
 
 /// Steps 1–2: a tunnel to each worker with its layers in the `Hello`. The workers that refuse or fail
-/// within `tunnel_timeout` are left out and the rest split once more, their tunnels reopened for their new
+/// within `TUNNEL_TIMEOUT` are left out and the rest split once more, their tunnels reopened for their new
 /// layers; a worker that fails that second round is left out without reopening the others. Returns
 /// the plan, the open tunnels and the workers they reach, in split order. A split internet loom works
 /// as `open_split_internet` does instead.
@@ -1841,18 +1834,13 @@ async fn open_tunnels<E: LanEnv + 'static>(
     plan: &SplitPlan,
     head_has_gpu: bool,
 ) -> (Tunnels, Vec<LanWorker>) {
-    let assigned: Vec<(Option<[u32; 2]>, bool)> = if job.split_internet {
-        job.worker_sets(plan, head_has_gpu, workers.len())
-            .iter()
-            .map(|set| (range_of(set), set.output))
-            .collect()
-    } else {
-        plan.ranges[1..]
-            .iter()
-            .map(|&(_, range)| (Some(range), false))
-            .collect()
-    };
-    let timeout = tunnel_timeout(job.split_internet);
+    // What llama.cpp places on each worker, so each pre-seeds exactly that.
+    let assigned: Vec<(Option<[u32; 2]>, bool)> = job
+        .worker_sets(plan, head_has_gpu, workers.len())
+        .iter()
+        .map(|set| (range_of(set), set.output))
+        .collect();
+    let timeout = TUNNEL_TIMEOUT;
     let mut opening: FuturesUnordered<_> = workers
         .iter()
         .zip(assigned)
@@ -3193,12 +3181,28 @@ mod tests {
         let (mut head_side, hello, worker_side) = link.stream(Some([18, 35])).await;
         let served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
         let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+        let acked = Instant::now();
         assert_eq!(reply, HelloReply::Ok);
         assert_eq!(
             runner.status(),
             (LoomState::Serving, Some([18, 35]), false, None)
         );
-        assert!(calls(&log).preseeded.is_empty(), "a lan worker never seeds");
+        {
+            let calls = calls(&log);
+            assert_eq!(
+                calls.preseeded.len(),
+                1,
+                "a lan worker seeds its layers too"
+            );
+            assert_eq!(
+                calls.preseeded[0].1,
+                LayerSet {
+                    layers: (18..=35).collect(),
+                    output: false,
+                }
+            );
+            assert!(calls.preseeded[0].2 < acked, "seeded before the Ok");
+        }
 
         // The stream reaches the rpc-server's port, where the fake echoes.
         head_side.write_all(b"tensor bytes").await.unwrap();
@@ -3210,6 +3214,39 @@ mod tests {
             .unwrap();
         assert_eq!(back, b"tensor bytes");
         assert_eq!(served.await.unwrap(), Ok(()));
+        runner.stop().await;
+    }
+
+    /// A lan worker seeds like a split internet one: a probe's `Hello` (no layers) seeds nothing, a
+    /// layer set is seeded once, and a new set is seeded again.
+    #[tokio::test]
+    async fn lan_worker_seeds_once_per_layer_set_and_never_for_a_probe() {
+        let (env, log) = FakeEnv::new(Some("MTL0"), &[]);
+        let mut runner = LanRunner::new(LOOM.into(), env);
+        let loom = lan_loom(
+            Some("machine-head"),
+            vec![peer("machine-head", Some(16.0), true)],
+        );
+        runner
+            .apply(&loom, &model(36, 20.0), &Gate::Run, false)
+            .await;
+        assert!(eventually(|| runner.status() == (LoomState::Idle, None, false, None)).await);
+
+        let link = Link::new().await;
+        let mut streams = Vec::new();
+        for layers in [None, Some([18, 35]), Some([18, 35]), Some([12, 35])] {
+            let (mut head_side, hello, worker_side) = link.stream(layers).await;
+            let served = tokio::spawn(runner.on_rpc_stream(hello, worker_side));
+            let reply: HelloReply = read_frame(&mut head_side.recv).await.unwrap();
+            assert_eq!(reply, HelloReply::Ok, "{layers:?}");
+            streams.push((head_side, served));
+        }
+        let seeded: Vec<Vec<u32>> = calls(&log)
+            .preseeded
+            .iter()
+            .map(|(_, set, _)| set.layers.clone())
+            .collect();
+        assert_eq!(seeded, [(18..=35).collect::<Vec<_>>(), (12..=35).collect()]);
         runner.stop().await;
     }
 
@@ -3227,7 +3264,8 @@ mod tests {
 
     /// A worker whose head stopped using it (the head went short, ran alone, or split without it)
     /// says it waits for a head once its assignment's pipes stayed closed past a head's reload:
-    /// on a lan, the 5 s debounce, the 10 s tunnels and the 30 s device listing.
+    /// on a lan, the 5 s debounce, the 7 min tunnels (a worker pre-seeds before it answers) and the
+    /// 30 s device listing.
     #[tokio::test]
     async fn worker_reports_waiting_for_head_after_its_head_lets_go() {
         let (env, _log) = FakeEnv::new(Some("MTL0"), &[]);
@@ -3251,7 +3289,7 @@ mod tests {
         assert_eq!(runner.status(), serving, "a reload's gap");
 
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(44)).await;
+        tokio::time::advance(Duration::from_secs(454)).await;
         assert_eq!(runner.status(), serving);
         tokio::time::advance(Duration::from_secs(2)).await;
         assert_eq!(
@@ -3759,6 +3797,15 @@ mod tests {
                 calls(&log).heads[0].extra,
                 ["-ot".to_owned(), format!("^output\\.weight$={device}")]
             );
+            // The worker hears the layers llama.cpp places on it (it pre-seeds them), and no output.
+            assert!(eventually(|| runner.status().0 == LoomState::Serving).await);
+            let [_, head_last] = runner.status().1.unwrap();
+            let (to_b, _) = last_tunnel(&calls(&log), "machine-b");
+            assert_eq!(
+                to_b,
+                (node("machine-b"), Some([head_last + 1, 35]), false, false),
+                "{device}"
+            );
             runner.stop().await;
         }
     }
@@ -3855,24 +3902,33 @@ mod tests {
         }
     }
 
+    /// Lan and split internet alike: the last worker hears it holds the output, so it seeds it.
     #[tokio::test(start_paused = true)]
     async fn head_without_an_output_tensor_leaves_it_on_the_last_worker() {
-        let (mut env, log) = FakeEnv::new(Some("MTL0"), &[]);
-        env.output = None;
-        let mut runner = LanRunner::new(LOOM.into(), env);
-        let loom = split_loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
-        runner
-            .apply(&loom, &model(36, 20.0), &Gate::Run, true)
-            .await;
-        tokio::time::sleep(Duration::from_millis(5_100)).await;
-        settle().await;
-        {
-            let calls = calls(&log);
-            assert_eq!(calls.heads[0].extra, Vec::<String>::new());
-            let (to_b, _) = last_tunnel(&calls, "machine-b");
-            assert_eq!(to_b, (node("machine-b"), Some([18, 35]), true, false));
+        type Loom = fn(Option<&str>, Vec<Peer>) -> RuntimeLoom;
+        for loom in [lan_loom as Loom, split_loom] {
+            let (mut env, log) = FakeEnv::new(Some("MTL0"), &[]);
+            env.output = None;
+            let mut runner = LanRunner::new(LOOM.into(), env);
+            let loom = loom(Some(ME), vec![peer("machine-b", Some(16.0), true)]);
+            runner
+                .apply(&loom, &model(36, 20.0), &Gate::Run, true)
+                .await;
+            tokio::time::sleep(Duration::from_millis(5_100)).await;
+            settle().await;
+            {
+                let calls = calls(&log);
+                assert_eq!(calls.heads[0].extra, Vec::<String>::new());
+                let (to_b, _) = last_tunnel(&calls, "machine-b");
+                assert_eq!(
+                    to_b,
+                    (node("machine-b"), Some([18, 35]), true, false),
+                    "{:?}",
+                    loom.network
+                );
+            }
+            runner.stop().await;
         }
-        runner.stop().await;
     }
 
     /// A split internet head and `machine-b`, each giving 16 GB (the `g` of the tests below), with an

@@ -65,7 +65,7 @@ function offerFor(a: { draft: Draft; layout: Layout; cap: number; model: Catalog
   const split = layout === 'split'
   const blocked = split ? !ok : !fullCopyFits(limitGB, model.memoryGB)
   const giveGB = !split ? model.memoryGB : ok ? Math.min(draft.giveGB ?? fairGB, max) : 0
-  const need = diskNeedGB({ network: draft.network, layout, sizeGB: model.sizeGB }, giveGB)
+  const need = diskNeedGB({ layout, sizeGB: model.sizeGB }, giveGB)
   return { fairGB, blocked, giveGB, diskShortGB: blocked ? 0 : Math.max(0, tenths(need - machine.freeDiskGB - a.onDiskGB)) }
 }
 

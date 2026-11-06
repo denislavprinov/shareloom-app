@@ -95,7 +95,7 @@ or `untested` and never block. The hook evaluates at the 1 GB floor; `JoinCheck`
 Blocks: Copies that won't fit, disk short at 1 GB, wrong network, limit under 1 GB ("This machine can't give 1 GB").
 Doesn't block: a failed speed test (row "Couldn't test", `speed: null` sent). A full loom keeps its `full` stage and Discover shows no Join:
 seats are the owner's control. Disk short at the chosen amount only: stays `choosing`, Request disabled, "Disk is 3 GB short at this amount. Give 5 GB or less."
-Disk need: split internet `sizeGB + min(sizeGB, giveGB)`; lan `sizeGB`; Copies `sizeGB`.
+Disk need: split, lan or internet, `sizeGB + min(sizeGB, giveGB)` (lan since 2026-11-06, when lan workers began to pre-seed); Copies `sizeGB`.
 
 The request writes today's fields, `checks` with fit rows only, `allPass: true`, `offer`. Approval copies the offer to the member doc and adds to the total.
 `approveJoinRequest` takes the `createdAt` the owner saw and throws `offer-changed` if the request was re-sent since.

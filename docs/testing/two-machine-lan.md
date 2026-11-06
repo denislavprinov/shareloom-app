@@ -36,7 +36,10 @@ result; file a bug for any mismatch and fix it in the owning task's code before 
 3. **A head is elected.**
    - Expected: the machine with more given memory (B) claims `head/{loomId}` in RTDB (the other
      waits 3 s first) and runs `shareloom-llama-server`; the other runs `shareloom-rpc-server`.
-     Both reach `serving`.
+     Both reach `serving`. Before it answers the head, the worker's log shows
+     `split loom <loomId>: pre-seeded N tensors (…)`: it writes its layers' tensor cache from its own
+     file, so the head uploads only the small tensors (watch the head's upload rate: a few MB, not
+     the worker's share of the model).
 4. **The split.** Open the loom's Overview.
    - Expected: the Model split draws 36 ticks with one avatar per machine, and the two ranges (hover
      an avatar, or read "Your layers" on each machine) cover layers 0–35 with no gap or overlap, in

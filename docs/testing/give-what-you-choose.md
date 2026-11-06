@@ -14,8 +14,8 @@ result; file a bug for any mismatch and fix it in the owning code before the rel
   made with it, with at least one other member, for step 3. Make that loom before step 1: a public
   split internet loom, so it shows on Discover with its total.
 - **The model:** `qwen3-8b-q4km` (a 5 GB file, 7.3 GB of memory, 36 layers), unless a step names
-  another. On a split internet loom, each machine's Disk row asks for the file plus the layer cache
-  for the amount it gives.
+  another. On a split loom, lan or internet, each machine's Disk row asks for the file plus the layer
+  cache for the amount it gives.
 - **Log and data:** the app log is `~/Library/Logs/app.shareloom.desktop/Shareloom.log` on macOS. To
   read a member doc or the loom's `givenTotalTenths`, use the Firebase console's Firestore page.
 
@@ -65,7 +65,7 @@ result; file a bug for any mismatch and fix it in the owning code before the rel
      seats drop, A re-plans, and the loom goes back to waiting. C's `shareloom-rpc-server` is gone
      within 6 s of the removal reaching C's app (the sidecar stop bound). If C's app can't hear it (offline), its engine stops when the
      app next syncs; until then a worker whose pipes stay closed reports "Needs 4.3 GB more online"
-     after 5 s on a short loom, or "Waiting for a head" after 45 s on a lan loom and 9 min 5 s on a
+     after 5 s on a short loom, or "Waiting for a head" after 7 min 35 s on a lan loom and 9 min 5 s on a
      split internet loom.
 6. **Two looms past the limit.** Use a machine with a known limit (This machine shows it, say 11.8
    GB) and a model that isn't on its disk yet for the second loom. Join loom X, giving most of the

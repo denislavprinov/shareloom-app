@@ -74,13 +74,13 @@ pub fn dial_timeout(mode: Mode) -> Duration {
     }
 }
 
-/// How long the opening side waits for a stream's `HelloReply`. A split internet loom's worker
-/// pre-seeds its tensor cache from its own GGUF before it answers the head's RPC `Hello`, so an
-/// internet RPC stream gets 6 min.
+/// How long the opening side waits for a stream's `HelloReply`. A split loom's worker (lan or
+/// internet) pre-seeds its tensor cache from its own GGUF before it answers the head's RPC `Hello`,
+/// so an RPC stream gets 6 min in both modes.
 pub fn reply_timeout(mode: Mode, alpn: &[u8]) -> Duration {
     match mode {
+        _ if alpn == ALPN_RPC => Duration::from_secs(6 * 60),
         Mode::Lan => Duration::from_secs(10),
-        Mode::Internet if alpn == ALPN_RPC => Duration::from_secs(6 * 60),
         Mode::Internet => Duration::from_secs(30),
     }
 }
@@ -2103,6 +2103,16 @@ mod tests {
         assert!(PeerAddr::from_peer(&peer).is_err());
         peer.node_id = "not a node id".into();
         assert!(PeerAddr::from_peer(&peer).is_err());
+    }
+
+    /// Every split worker, lan or internet, pre-seeds before it answers an RPC `Hello`.
+    #[test]
+    fn rpc_replies_wait_for_a_pre_seed_in_both_modes() {
+        let secs = |mode, alpn| reply_timeout(mode, alpn).as_secs();
+        assert_eq!(secs(Mode::Lan, ALPN_RPC), 6 * 60);
+        assert_eq!(secs(Mode::Internet, ALPN_RPC), 6 * 60);
+        assert_eq!(secs(Mode::Lan, ALPN_HTTP), 10);
+        assert_eq!(secs(Mode::Internet, ALPN_HTTP), 30);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // What a person gives a loom: the slider's stops, the suggestion, the notes beside it and the disk it needs.
 // Pure: no IPC, no Firebase, no clock.
-import type { Layout, NetworkMode } from '../data/types'
+import type { Layout } from '../data/types'
 import { gte, tenths } from './memory'
 import { gbText } from './text'
 
@@ -87,13 +87,12 @@ export function fullCopyFits(limitGB: number, memoryGB: number): boolean {
   return gte(limitGB, memoryGB)
 }
 
-/** Split internet also holds the pre-seeded layer cache, at most the file again; lan and copies hold the file. */
-export function diskNeedGB(a: { network: NetworkMode; layout: Layout; sizeGB: number }, giveGB: number): number {
-  const splitInternet = a.network === 'internet' && a.layout === 'split'
-  return splitInternet ? tenths(a.sizeGB + Math.min(a.sizeGB, giveGB)) : a.sizeGB
+/** A split loom, lan or internet, also holds the pre-seeded layer cache, at most the file again; copies hold the file. */
+export function diskNeedGB(a: { layout: Layout; sizeGB: number }, giveGB: number): number {
+  return a.layout === 'split' ? tenths(a.sizeGB + Math.min(a.sizeGB, giveGB)) : a.sizeGB
 }
 
-/** The most a split internet member can give before the cache runs out of disk. */
+/** The most a split member can give before the cache runs out of disk. */
 export function maxGiveForDisk(a: { freeDiskGB: number; onDiskGB: number; sizeGB: number }): number {
   return Math.max(0, tenths(a.freeDiskGB + a.onDiskGB - a.sizeGB))
 }

@@ -1,11 +1,12 @@
 //! A split loom worker's llama.cpp tensor cache. `rpc-server -c` keeps each weight tensor over
 //! `HASH_THRESHOLD` that a head uploads as `<LLAMA_CACHE>/rpc/<16-hex FNV-1a of its bytes>`, and a
 //! head first asks for a tensor by that hash (`SET_TENSOR_HASH`) and sends the bytes only on a miss.
-//! A split internet loom's worker pre-seeds that cache from its own GGUF, so the head doesn't upload
-//! the worker's layers over the internet: `read_tensor_table` reads the GGUF's tensor table,
+//! A split loom's worker (lan or internet) pre-seeds that cache from its own GGUF, so the head doesn't
+//! upload the worker's layers over the network: `read_tensor_table` reads the GGUF's tensor table,
 //! `device_layers` mirrors llama.cpp's layer placement, `select` picks the tensors the engine hashes,
 //! `seed` writes them, and `prune` deletes the ones this app wrote (listed in `seeded.json`) that no
-//! loom keeps. Files the engine wrote itself (a lan head's uploads) are never listed.
+//! loom keeps. Files the engine wrote itself (a head's uploads, of tensors a pre-seed missed) are
+//! never listed.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
@@ -535,7 +536,7 @@ pub fn prune(dir: &Path, keep: &HashSet<String>) -> io::Result<usize> {
 
 /// Removes what the engine wrote itself under `cache_root` (`<data_dir>/rpc-cache`, its `LLAMA_CACHE`):
 /// everything but the `rpc/` dir, and inside it every hash-named file `seeded.json` doesn't list (a
-/// lan head's uploads). The pre-seeded files, the index and the dot-files (`prune` owns the `.part`s)
+/// head's uploads). The pre-seeded files, the index and the dot-files (`prune` owns the `.part`s)
 /// stay. Returns the bytes freed; a missing dir frees nothing.
 pub fn remove_engine_files(cache_root: &Path) -> io::Result<u64> {
     let entries = match fs::read_dir(cache_root) {

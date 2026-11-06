@@ -17,7 +17,7 @@ export interface FitInput {
   sameNetwork: boolean | null                     // lan: null while scanning; ignored for internet
   speedError?: boolean                            // true when the speed test failed: speed rows read "Couldn't test"
   scanError?: boolean                             // lan: true when the LAN scan failed: Same network reads "Couldn't test"
-  giveGB: number                                  // split internet: the disk also holds the layer cache for this much
+  giveGB: number                                  // split: the disk also holds the layer cache for this much
 }
 export interface FitRow {
   id: CheckId; group: FitGroup
@@ -85,8 +85,8 @@ export function evaluateFit(input: FitInput): FitEvaluation {
   }
   rows.push(hardware('os', 'Operating system', m.osVersion, null))
   const onDisk = m.freeDiskGB + modelOnDiskGB
-  const diskNeed = diskNeedGB({ network: input.network, layout: input.layout, sizeGB: model.sizeGB }, input.giveGB)
-  const holdsCache = internet && input.layout === 'split'
+  const diskNeed = diskNeedGB({ layout: input.layout, sizeGB: model.sizeGB }, input.giveGB)
+  const holdsCache = input.layout === 'split'
   rows.push(fit({
     id: 'disk', label: 'Disk',
     value: `${gb(m.freeDiskGB)} free`, detail: `Needs ${gb(diskNeed)}${holdsCache ? ': the model and its layer cache' : ''}`,

@@ -149,16 +149,14 @@ describe('fullCopyFits', () => {
 })
 
 describe('diskNeedGB', () => {
-  const need = (network: 'lan' | 'internet', layout: 'split' | 'copies', sizeGB: number, give: number) =>
-    diskNeedGB({ network, layout, sizeGB }, give)
+  const need = (layout: 'split' | 'copies', sizeGB: number, give: number) => diskNeedGB({ layout, sizeGB }, give)
 
-  it('split internet: the file plus the pre-seeded cache, at most the file again', () => {
-    expect(need('internet', 'split', 19, 2.5)).toBe(21.5)
-    expect(need('internet', 'split', 19, 27)).toBe(38)
+  it('split, lan or internet: the file plus the pre-seeded cache, at most the file again', () => {
+    expect(need('split', 19, 2.5)).toBe(21.5)
+    expect(need('split', 19, 27)).toBe(38)
   })
-  it('lan: the file only', () => { expect(need('lan', 'split', 25.1, 2.5)).toBe(25.1) })
-  it('copies: the file only', () => { expect(need('internet', 'copies', 34.8, 2.5)).toBe(34.8) })
-  it('prints no float noise', () => { expect(need('internet', 'split', 19.2, 2.5)).toBe(21.7) })
+  it('copies: the file only', () => { expect(need('copies', 34.8, 2.5)).toBe(34.8) })
+  it('prints no float noise', () => { expect(need('split', 19.2, 2.5)).toBe(21.7) })
 })
 
 describe('maxGiveForDisk', () => {

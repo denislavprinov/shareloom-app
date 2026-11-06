@@ -48,7 +48,7 @@ interface Choice {
   machine: MachineSnapshot
   offer: { memoryGB: number; computePct: number }
   evaluation: FitEvaluation
-  diskRoomGB: number                                 // the most the disk holds on split internet, 0 when it can't hold the file
+  diskRoomGB: number                                 // the most the disk holds on a split loom, 0 when it can't hold the file
   otherLoomsGB: number
   suggestion: { gb: number; text: string }
 }
@@ -104,7 +104,7 @@ function choiceFor(a: {
   const { max, stops } = memoryBounds({ limitGB, memoryGB: model.memoryGB })
   const diskRoomGB = maxGiveForDisk({ freeDiskGB: machine.freeDiskGB, onDiskGB, sizeGB: model.sizeGB })
   // A disk that holds the top amount limits nothing: past the file's own size the cache stops growing, which the room above doesn't know.
-  const diskHoldsTop = gte(machine.freeDiskGB + onDiskGB, diskNeedGB({ network: loom.network, layout: loom.layout, sizeGB: model.sizeGB }, max))
+  const diskHoldsTop = gte(machine.freeDiskGB + onDiskGB, diskNeedGB({ layout: loom.layout, sizeGB: model.sizeGB }, max))
   const { gb, why } = suggestGive({
     memoryGB: model.memoryGB, peersGB: givenTotalGB(loom), machines: loom.cap, freeGB: freeGB(limitGB, otherLoomsGB),
     topGB: diskHoldsTop ? max : stops.findLast((stop) => gte(diskRoomGB, stop)) ?? stops[0],

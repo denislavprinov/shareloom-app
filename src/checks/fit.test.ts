@@ -112,8 +112,11 @@ describe('evaluateFit', () => {
     expect(row(splitInternet({ giveGB: 30 }), 'disk')).toMatchObject({ detail: 'Needs 38 GB: the model and its layer cache', need: '38 GB' })
   })
 
-  it('lan and copies disks need the file alone, whatever the give', () => {
-    expect(row(lan({ giveGB: 19 }), 'disk')).toMatchObject({ detail: 'Needs 19 GB', need: '19 GB' })
+  it('a lan disk holds the layer cache too', () => {
+    expect(row(lan({ giveGB: 19 }), 'disk')).toMatchObject({ detail: 'Needs 38 GB: the model and its layer cache', need: '38 GB' })
+  })
+
+  it('a copies disk needs the file alone, whatever the give', () => {
     expect(row(copies({ giveGB: 19 }), 'disk')).toMatchObject({ detail: 'Needs 34.8 GB', need: '34.8 GB' })
   })
 
@@ -125,8 +128,8 @@ describe('evaluateFit', () => {
   })
 
   it('counts the model already here toward the disk', () => {
-    const e = lan({ machine: { ...apple36, freeDiskGB: 0.1 }, modelOnDiskGB: 19 })
-    expect(row(e, 'disk')).toMatchObject({ value: '0.1 GB free', detail: 'Needs 19 GB', status: 'pass', gap: null })
+    const e = lan({ machine: { ...apple36, freeDiskGB: 1.1 }, modelOnDiskGB: 19 })
+    expect(row(e, 'disk')).toMatchObject({ value: '1.1 GB free', detail: 'Needs 20 GB: the model and its layer cache', status: 'pass', gap: null })
   })
 
   it('checks.minimum holds the need string', () => {
