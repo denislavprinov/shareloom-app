@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "dev:mac": "scripts/dev-mac.sh",
+    "build:mac": "scripts/build-mac.sh",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "lint": "oxlint",
