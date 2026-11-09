@@ -95,6 +95,21 @@ it('sends the loom ID as model', async () => {
   expect(JSON.parse(String(init?.body))).toEqual({ model: LOOM, messages, stream: true, return_progress: true })
 })
 
+it('merges extra body fields under the fixed ones', async () => {
+  const s = sse()
+  const fetch = answer(() => new Response(s.body, { status: 200 }))
+  s.push(DONE)
+  s.close()
+  const messages = [{ role: 'user' as const, content: 'Hello' }]
+  await streamChat({
+    url: URL, apiKey: KEY, loomId: LOOM, messages, onDelta: () => {},
+    extra: { chat_template_kwargs: { enable_thinking: false }, stream: false, model: 'other' },
+  })
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    model: LOOM, messages, stream: true, return_progress: true, chat_template_kwargs: { enable_thinking: false },
+  })
+})
+
 it('reports prompt progress, then thinking once, and never as text', async () => {
   const s = sse()
   answer(() => new Response(s.body, { status: 200 }))

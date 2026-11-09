@@ -14,6 +14,7 @@ import { CopyButton } from '../common/CopyButton'
 import { maskKey } from '../common/format'
 import { Hint } from '../common/Hint'
 import { useLooms } from '../common/LoomsContext'
+import { defaultThinking, readThinking, writeThinking } from './thinking'
 
 const machines = (n: number) => `${n} ${n === 1 ? 'machine' : 'machines'}`
 
@@ -52,6 +53,7 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
   const [streaming, setStreaming] = useState(false)
   const [wait, setWait] = useState<ChatStatus | null>(null)
   const [chatError, setChatError] = useState<string | null>(null)
+  const [thinking, setThinking] = useState(() => readThinking(loom.id, defaultThinking(loom)))
   const reply = useRef<AbortController | null>(null)
   const logEl = useRef<HTMLOListElement>(null)
 
@@ -81,6 +83,11 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
   const canChat = serving > 0 || iServe
   const thread = threadOf(model.id)
 
+  const toggle = (on: boolean) => {
+    setThinking(on)
+    writeThinking(loom.id, on)
+  }
+
   async function send(text: string) {
     const history: ChatMessage[] = [...log, { role: 'user', content: text }]
     setLog([...history, { role: 'assistant', content: '' }])
@@ -94,6 +101,7 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
       const info = endpoint ?? (await endpointInfo())
       await streamChat({
         url: info.url, apiKey: info.apiKey, loomId: loom.id, messages: history, signal: ac.signal, onStatus: setWait,
+        extra: thinking ? undefined : model.thinkingOff,
         onDelta: (text) => setLog((cur) => {
           const last = cur.at(-1)
           return last?.role === 'assistant' ? [...cur.slice(0, -1), { ...last, content: last.content + text }] : cur
@@ -124,9 +132,26 @@ export function UseTab({ loom, model }: { loom: Loom; model: CatalogueModel }) {
       <section className={['card chat', thread !== null && `t${thread}`].filter(Boolean).join(' ')} aria-label={`Try ${model.name}`}>
         <div className="chead" style={{ marginBottom: 0 }}>
           <MChip model={model} />
-          <span className="row">
-            <span className="hint">{canChat ? `${machines(serving)} serving` : 'Chat starts when this loom serves.'}</span>
-            <Hint about="the chat">The machine that answers can read your prompt.</Hint>
+          {/* Not on the canvas yet: the switch sits with the header's other controls, wrapping below the chip when narrow. */}
+          <span className="row" style={{ columnGap: 16 }}>
+            {model.thinkingOff && (
+              <span className="row">
+                <label className="sw">
+                  <input type="checkbox" role="switch" checked={thinking} onChange={(e) => toggle(e.target.checked)} />
+                  <span className="sw__t" aria-hidden="true" />
+                  Thinking
+                </label>
+                <Hint about="thinking">
+                  {model.id === 'gpt-oss-20b-mxfp4'
+                    ? 'gpt-oss always thinks a little. Off thinks less.'
+                    : 'Off answers sooner. On reasons first: better on maths and code.'}
+                </Hint>
+              </span>
+            )}
+            <span className="row">
+              <span className="hint">{canChat ? `${machines(serving)} serving` : 'Chat starts when this loom serves.'}</span>
+              <Hint about="the chat">The machine that answers can read your prompt.</Hint>
+            </span>
           </span>
         </div>
         {log.length === 0 ? (

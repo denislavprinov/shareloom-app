@@ -197,15 +197,55 @@ owning task's code before the release.
       bytes_in,bytes_out -p <pid>`, once a second).
     - Expected after: no 48 MB bursts on a direct worker; first token about 6–15 s (modelled);
       `predicted_per_token_ms` unchanged.
-    - Then measure the cost: send 4 follow-ups in one chat from the Use tab and record each first-token
-      time and the chat's tokens (`usage.prompt_tokens` from the same curl with the history). Expect
-      it to grow with the chat, about 40–70 ms per token on that loom (modelled), so it passes the old
-      127–207 s near 3,000 tokens.
-    - In the Use tab, the reply's bubble says "Reading the chat, N%", then "Thinking", until the first
-      word.
+    - Then measure the cost: with the Thinking switch on, send 4 follow-ups in one chat from the Use
+      tab and record each first-token time and the chat's tokens (`usage.prompt_tokens` from the same
+      curl with the history). Expect it to grow with the chat, about 40–70 ms per token on that loom
+      (modelled), so it passes the old 127–207 s near 3,000 tokens.
+    - In the Use tab, with the switch on, the reply's bubble says "Reading the chat, N%", then
+      "Thinking", until the first word.
     - Bursts still there: the head isn't running the flags, or another member holds the head. Record
       the path, the machines and each first-token time under the Runs table, in the row "Split (no
       state saves, same path)".
+20. **Thinking switch, follow-ups and quality.** On `qwen3.8-27b-q4km`, two machines on the direct
+    path, the head on the build with the switch and **giving under 22.2 GB**, so the loom is a split
+    with a worker (after the placement plan a covering head serves alone and this step would test the
+    wrong thing). `ps ax | grep -- --ctx-checkpoints` on the head shows `--ctx-checkpoints 0`.
+    - **First word.** From a worker's Use tab, switch on: ask "What is the longest river in Europe?
+      Answer in a few words." Record the time from Send to the first visible word. Measured 2026-11-02 on
+      this pair with thinking on: 9.15 s (28 tokens, 24 reasoning chunks; about 6.4 s after taking out
+      that probe's first-request paging), 11.7 s (51 tokens, 45 reasoning chunks), none within 14 s on
+      three turns still thinking at 60. Switch off, new chat, same question: expected within about 2 s
+      (measured 0.66–1.19 s on 18–22-token prompts with `enable_thinking: false`).
+    - **Follow-ups.** Switch off. With curl as the Use tab sends it (`stream: true`,
+      `return_progress: true`, `chat_template_kwargs: {"enable_thinking": false}`), run one chat of
+      six turns, each turn carrying every visible reply so far: (1) the river question, (2) "Which sea
+      does it flow into?", (3) "Write 300 words on the history of that sea." with `max_tokens: 600`,
+      (4) "Which city on it is the largest?", (5) a question you Stop (Ctrl-C the curl) after about 20
+      tokens, then (6) "Which country is that city in?" carrying what you saw of (5). From each final
+      chunk record `prompt_n`, `cache_n` and the first-token time.
+    - Scoring: turn 1 can't hit. Turns 2, 3, 4 and 6 are hits when `cache_n` ≈ the previous
+      `prompt_tokens` + `completion_tokens` (if the stream has no `usage`, use `timings`:
+      `prompt_n + cache_n` and `predicted_n`) and the first token comes within about 1.5 s plus 8 ms
+      per new token; turn 4, after the 300-word reply, is the decider (a long reply is where
+      retokenising fails). Turn 6 is expected to miss (the Stop left the client a token short): record
+      it, it isn't a bug. Write "N of 4 hits, turn 4 hit/miss".
+    - Decision: turn 4 hits and at least 3 of 4 → the recurrent-model prefix question is closed;
+      otherwise checkpoints on the worker come back on the table.
+    - **Qwen3 8B, once.** On any loom running `qwen3-8b-q4km`, one prompt with the switch off: the
+      stream carries no `reasoning_content`.
+    - **Quality**, driving the switch's default. The same five prompts at off, at `reasoning_effort:
+      "low"` (switch on, `"reasoning_effort": "low"` in the body) and at the default (switch on,
+      nothing added), `max_tokens: 1500`, recording whether the answer is right and the time to the
+      first visible word: (a) "What is 17 × 23 − 19 × 12?" (235); (b) "A train leaves at 9:40 and
+      arrives at 13:05. How long is the journey in minutes?" (205); (c) "Write a Python function that
+      returns the second-largest distinct value in a list, or None if there isn't one." (test it on
+      [3, 1, 3, 2] → 2 and [5] → None); (d) "If all bloops are razzies and no razzies are lazzies, can
+      a bloop be a lazzie? Answer yes or no, then one sentence." (no); (e) "Sort these by length,
+      shortest first: kiwi, fig, banana, apple." (fig, kiwi, apple, banana). Record 15 rows. If off
+      gets 4 or 5 right, the default stands; if off drops 2 or more against the default, the owner picks
+      on, or `low` as a third state with its numbers.
+    - Record each first-word time, the hits, the Qwen3 check and the quality rows under the Runs
+      table, in the rows "Split (thinking off, same path)".
 
 The app data dir is `~/Library/Application Support/app.shareloom.desktop` (macOS),
 `%APPDATA%\app.shareloom.desktop` (Windows) or `~/.local/share/app.shareloom.desktop` (Linux).
@@ -249,7 +289,7 @@ code, its own plan). If it stays relayed: go to step 12.
 
 Record each run: the date, the three machines (model, OS, memory given), the networks, the build,
 each step's result (match, or the bug filed), and one table with the copies numbers from
-`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13, 14 and 15:
+`two-machine-internet.md` beside the split numbers from steps 3–5, 11, 13, 14, 15 and 20:
 
 | Mode | Time to headers | Tokens/s | First-load time |
 |---|---|---|---|
@@ -263,6 +303,7 @@ each step's result (match, or the bug filed), and one table with the copies numb
 | Split (output on worker, same path) | | | |
 | Split (output on head, same path) | | | |
 | Split (no state saves, same path) | | | |
+| Split (thinking off, same path) | | | |
 
 - Step 11: the path type, the RTT and ms/token.
 - Step 11: also the `upnpc` result and the outcome's name from Reading step 11.
@@ -273,4 +314,6 @@ each step's result (match, or the bug filed), and one table with the copies numb
   and after.
 - Step 15: the path, each first-token time before and after, and each follow-up's first-token time
   with the chat's tokens.
-- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6; step 14: the output-on-head plan, Task 4).
+- Step 20: each first-word time on and off, the follow-up hits with turn 4's result, the Qwen3 check,
+  and the 15 quality rows.
+- _Not run on real machines yet._ (owner step: the internet split plan, Task 13; step 11: the worker hold plan, Task 6; step 14: the output-on-head plan, Task 4; step 20: the speed-beyond-placement plan, Task 6).

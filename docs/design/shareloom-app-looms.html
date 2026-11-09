@@ -864,13 +864,13 @@ const DATA = {
 
   // Thread colours are CSS tokens (--p0 to --p5). `needGB` is memory across the whole loom.
   models: {
-    'qwen-3.8': { name: 'Qwen 3.8', thread: 'p0', params: '235B MoE', quant: '4-bit', downloadGB: 132, needGB: 150, layers: 94 },
-    'deepseek-v3.1': { name: 'DeepSeek V3.1', thread: 'p1', params: '671B MoE', quant: '4-bit', downloadGB: 377, needGB: 420, layers: 61 },
+    'qwen-3.8': { name: 'Qwen 3.8', thread: 'p0', params: '235B MoE', quant: '4-bit', downloadGB: 132, needGB: 150, layers: 94, thinks: true },
+    'deepseek-v3.1': { name: 'DeepSeek V3.1', thread: 'p1', params: '671B MoE', quant: '4-bit', downloadGB: 377, needGB: 420, layers: 61, thinks: true },
     'gemma-3-27b': { name: 'Gemma 3 27B', thread: 'p2', params: '27B', quant: '16-bit', downloadGB: 54, needGB: 62, layers: 62 },
     'llama-4-scout': { name: 'Llama 4 Scout', thread: 'p3', params: '109B MoE', quant: '8-bit', downloadGB: 108, needGB: 125, layers: 48 },
     'mistral-small-3.2': { name: 'Mistral Small 3.2', thread: 'p4', params: '24B', quant: '16-bit', downloadGB: 48, needGB: 55, layers: 40 },
-    'gpt-oss-120b': { name: 'gpt-oss 120B', thread: 'p5', params: '117B MoE', quant: 'MXFP4', downloadGB: 65, needGB: 80, layers: 36 },
-    'qwen-3-14b': { name: 'Qwen 3 14B', thread: 'p6', params: '14B', quant: '4-bit', downloadGB: 9, needGB: 12, layers: 40 },
+    'gpt-oss-120b': { name: 'gpt-oss 120B', thread: 'p5', params: '117B MoE', quant: 'MXFP4', downloadGB: 65, needGB: 80, layers: 36, thinks: true },
+    'qwen-3-14b': { name: 'Qwen 3 14B', thread: 'p6', params: '14B', quant: '4-bit', downloadGB: 9, needGB: 12, layers: 40, thinks: true },
     'gemma-3-12b': { name: 'Gemma 3 12B', thread: 'p7', params: '12B', quant: '8-bit', downloadGB: 13, needGB: 16, layers: 48 },
   },
 
@@ -1817,6 +1817,10 @@ const TABS = {
           <div class="chat__head">
             ${modelChip(m)}
             <span class="hint">${serving} machines serving${st && st.kind !== 'serving' ? ` · yours ${st.kind === 'paused' ? 'paused' : 'not yet'}` : ''}</span>
+            ${m.thinks ? `<span class="label-row">
+              <label class="switch" for="think-${m.id}"><input type="checkbox" role="switch" id="think-${m.id}"${loom.network === 'internet' && loom.layout === 'split' ? '' : ' checked'}><span class="switch__track" aria-hidden="true"></span>Thinking</label>
+              ${tip(m.id === 'gpt-oss-120b' ? 'gpt-oss always thinks a little. Off thinks less.' : 'Off answers sooner. On reasons first: better on maths and code.', 'thinking')}
+            </span>` : ''}
           </div>
           <ol class="chat__log" id="chat-log">${DATA.chat.map((x) => chatMsg(x, m)).join('')}</ol>
           <form class="chat__form" id="chat-form">
@@ -1862,10 +1866,13 @@ const TABS = {
         log.insertAdjacentHTML('beforeend', chatMsg({ from: 'you', text }, m));
         log.insertAdjacentHTML('beforeend', `<li class="msg msg--model" id="typing" style="--c: var(--${m.thread})"><span class="msg__who"><i class="dot"></i>${esc(m.name)}</span><span class="bubble typing"><span class="typing__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing__label" role="status">Reading the chat, 40%</span></span></li>`);
         log.scrollTop = log.scrollHeight;
-        later(() => {
-          const status = $('#typing .typing__label', log);
-          if (status) status.textContent = 'Thinking';
-        }, reducedMotion.matches ? 0 : 450);
+        // With the switch off, or on a model that never thinks, the label goes straight to the reply.
+        if ($('.chat__head .switch input', panel)?.checked) {
+          later(() => {
+            const status = $('#typing .typing__label', log);
+            if (status) status.textContent = 'Thinking';
+          }, reducedMotion.matches ? 0 : 450);
+        }
         later(() => {
           $('#typing', log)?.remove();
           log.insertAdjacentHTML('beforeend', chatMsg({ from: 'model', text: 'Mockup: no model runs here. In the app, the loom answers.' }, m));

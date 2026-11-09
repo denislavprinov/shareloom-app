@@ -57,6 +57,7 @@ async function errorOf(res: Response): Promise<ChatError> {
  * Streams one reply. `messages` is the conversation so far, ending with the new user message; the request's `model`
  * is the loom ID. Only `delta.content` reaches `onDelta`. `onStatus` hears the engine's prompt progress and, once, that
  * the model started thinking (Qwen3's `reasoning_content` comes first; its text is dropped).
+ * `extra` adds request fields, such as a model's `thinkingOff`; the fixed fields win.
  * Throws `ChatError`: the endpoint's code, `aborted` once `signal` aborts, `network` when the endpoint can't be reached.
  */
 export async function streamChat(o: {
@@ -64,6 +65,7 @@ export async function streamChat(o: {
   apiKey: string
   loomId: string
   messages: ChatMessage[]
+  extra?: Record<string, unknown>
   signal?: AbortSignal
   onDelta: (text: string) => void
   onStatus?: (status: ChatStatus) => void
@@ -75,7 +77,7 @@ export async function streamChat(o: {
     res = await fetch(`${o.url}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${o.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: o.loomId, messages: o.messages, stream: true, return_progress: true }),
+      body: JSON.stringify({ ...o.extra, model: o.loomId, messages: o.messages, stream: true, return_progress: true }),
       signal,
     })
   } catch (e) {
